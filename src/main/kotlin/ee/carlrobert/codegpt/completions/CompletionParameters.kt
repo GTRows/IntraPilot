@@ -1,11 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.message.Message
-import ee.carlrobert.codegpt.mcp.McpTool
 import ee.carlrobert.codegpt.psistructure.models.ClassStructure
 import ee.carlrobert.codegpt.settings.configuration.ChatMode
 import ee.carlrobert.codegpt.settings.prompts.PersonaDetails
@@ -29,8 +31,6 @@ class ChatCompletionParameters private constructor(
     var referencedFiles: List<ReferencedFile>?,
     var personaDetails: PersonaDetails?,
     var psiStructure: Set<ClassStructure>?,
-    var mcpAttachedServerIds: List<String>?,
-    var mcpTools: List<McpTool>?,
     var toolApprovalMode: ToolApprovalMode,
     var toolResults: List<Pair<ChatToolCall, String>>? = null,
     var chatMode: ChatMode = ChatMode.ASK,
@@ -44,11 +44,10 @@ class ChatCompletionParameters private constructor(
             conversationType(this@ChatCompletionParameters.conversationType)
             retry(this@ChatCompletionParameters.retry)
             imageDetails(this@ChatCompletionParameters.imageDetails)
+            history(this@ChatCompletionParameters.history)
             referencedFiles(this@ChatCompletionParameters.referencedFiles)
             personaDetails(this@ChatCompletionParameters.personaDetails)
             psiStructure(this@ChatCompletionParameters.psiStructure)
-            mcpAttachedServerIds(this@ChatCompletionParameters.mcpAttachedServerIds)
-            mcpTools(this@ChatCompletionParameters.mcpTools)
             toolApprovalMode(this@ChatCompletionParameters.toolApprovalMode)
             toolResults(this@ChatCompletionParameters.toolResults)
             chatMode(this@ChatCompletionParameters.chatMode)
@@ -71,8 +70,6 @@ class ChatCompletionParameters private constructor(
         private var personaDetails: PersonaDetails? = null
         private var psiStructure: Set<ClassStructure>? = null
         private var gitDiff: String = ""
-        private var mcpAttachedServerIds: List<String>? = null
-        private var mcpTools: List<McpTool>? = null
         private var toolApprovalMode: ToolApprovalMode = ToolApprovalMode.AUTO_APPROVE
         private var toolResults: List<Pair<ChatToolCall, String>>? = null
         private var chatMode: ChatMode = ChatMode.ASK
@@ -87,6 +84,7 @@ class ChatCompletionParameters private constructor(
         fun imageDetails(imageDetails: ImageDetails?) = apply { this.imageDetails = imageDetails }
         fun imageDetailsFromPath(path: String?) = apply {
             if (!path.isNullOrEmpty()) {
+                ModelFileAccess.requireAllowed(path)
                 this.imageDetails = ImageDetails(
                     FileUtil.getImageMediaType(path),
                     Files.readAllBytes(Path.of(path))
@@ -107,10 +105,6 @@ class ChatCompletionParameters private constructor(
         fun psiStructure(psiStructure: Set<ClassStructure>?) =
             apply { this.psiStructure = psiStructure }
 
-        fun mcpAttachedServerIds(serverIds: List<String>?) =
-            apply { this.mcpAttachedServerIds = serverIds }
-
-        fun mcpTools(tools: List<McpTool>?) = apply { this.mcpTools = tools }
         fun toolApprovalMode(mode: ToolApprovalMode) = apply { this.toolApprovalMode = mode }
         fun toolResults(results: List<Pair<ChatToolCall, String>>?) =
             apply { this.toolResults = results }
@@ -134,8 +128,6 @@ class ChatCompletionParameters private constructor(
                 referencedFiles,
                 personaDetails,
                 psiStructure,
-                mcpAttachedServerIds,
-                mcpTools,
                 toolApprovalMode,
                 toolResults,
                 chatMode,

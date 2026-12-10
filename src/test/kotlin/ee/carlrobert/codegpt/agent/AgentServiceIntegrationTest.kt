@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.core.agent.AIAgent
@@ -11,6 +13,8 @@ import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.snapshot.feature.AgentCheckpointData
 import ai.koog.agents.snapshot.feature.isTombstone
 import ai.koog.agents.snapshot.feature.tombstoneCheckpoint
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.agents.snapshot.providers.filters.AgentCheckpointPredicateFilter
 import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
 import ai.koog.prompt.dsl.ModerationResult
 import ai.koog.prompt.dsl.Prompt
@@ -447,9 +451,9 @@ class AgentServiceIntegrationTest : IntegrationTest() {
                 "First request"
             )
 
-            panel.javaClass.getDeclaredMethod("markActiveRunCompleted").apply {
+            panel.javaClass.getDeclaredMethod("markActiveRunCompleted", Boolean::class.javaPrimitiveType).apply {
                 isAccessible = true
-                invoke(panel)
+                invoke(panel, true)
             }
 
             panel.javaClass.getDeclaredMethod(
@@ -558,7 +562,7 @@ private class RecordingRuntimeFactory(
 
     override fun create(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -579,7 +583,7 @@ private class ControlledCancellationRuntimeFactory(
 
     override fun create(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -605,7 +609,7 @@ private class TombstoneRuntimeFactory(
 
     override fun create(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -631,7 +635,7 @@ private class DelayedCompletionRuntimeFactory(
 
     override fun create(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -650,7 +654,7 @@ private class DelayedCompletionRuntimeFactory(
 }
 
 private class FakeManagedAgentService(
-    private val checkpointStorage: JVMFilePersistenceStorageProvider,
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
     model: LLModel,
     private val sessionId: String,
     private val pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>
@@ -705,7 +709,7 @@ private class FakeManagedAgentService(
 }
 
 private class ControlledCancellationManagedAgentService(
-    private val checkpointStorage: JVMFilePersistenceStorageProvider,
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
     model: LLModel,
     private val sessionId: String,
     private val pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>
@@ -770,7 +774,7 @@ private class ControlledCancellationManagedAgentService(
 }
 
 private class TombstoneManagedAgentService(
-    private val checkpointStorage: JVMFilePersistenceStorageProvider,
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
     model: LLModel,
     private val sessionId: String,
     private val pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>
@@ -824,7 +828,7 @@ private class TombstoneManagedAgentService(
 }
 
 private class DelayedCompletionManagedAgentService(
-    private val checkpointStorage: JVMFilePersistenceStorageProvider,
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
     model: LLModel,
     private val sessionId: String,
     private val pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>
@@ -890,7 +894,7 @@ private class ControlledCancellationManagedAgent(
     override val id: String,
     override val agentConfig: AIAgentConfig,
     private val owner: ControlledCancellationManagedAgentService,
-    private val checkpointStorage: JVMFilePersistenceStorageProvider
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>
 ) : AIAgent<MessageWithContext, String>() {
 
     override suspend fun run(agentInput: MessageWithContext, sessionId: String?): String {
@@ -957,7 +961,7 @@ private class TombstoneManagedAgent(
     override val id: String,
     override val agentConfig: AIAgentConfig,
     private val owner: TombstoneManagedAgentService,
-    private val checkpointStorage: JVMFilePersistenceStorageProvider
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>
 ) : AIAgent<MessageWithContext, String>() {
 
     override suspend fun run(agentInput: MessageWithContext, sessionId: String?): String {
@@ -1016,7 +1020,7 @@ private class DelayedCompletionManagedAgent(
     override val id: String,
     override val agentConfig: AIAgentConfig,
     private val owner: DelayedCompletionManagedAgentService,
-    private val checkpointStorage: JVMFilePersistenceStorageProvider
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>
 ) : AIAgent<MessageWithContext, String>() {
 
     override suspend fun run(agentInput: MessageWithContext, sessionId: String?): String {
@@ -1076,7 +1080,7 @@ private class FakeManagedAgent(
     override val id: String,
     override val agentConfig: AIAgentConfig,
     private val owner: FakeManagedAgentService,
-    private val checkpointStorage: JVMFilePersistenceStorageProvider
+    private val checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>
 ) : AIAgent<MessageWithContext, String>() {
 
     override suspend fun run(agentInput: MessageWithContext, sessionId: String?): String {

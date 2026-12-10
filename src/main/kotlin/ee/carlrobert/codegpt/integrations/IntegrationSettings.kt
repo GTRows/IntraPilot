@@ -1,0 +1,77 @@
+package ee.carlrobert.codegpt.integrations
+
+import com.intellij.openapi.components.BaseState
+import com.intellij.openapi.components.RoamingType
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.SimplePersistentStateComponent
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+import ee.carlrobert.codegpt.credentials.CredentialsStore.CredentialKey
+
+internal enum class IntegrationProvider(val label: String, val scopeExample: String) {
+    BITBUCKET("Bitbucket", "PROJECT/repository"),
+    CONFLUENCE("Confluence", "SPACE"),
+    GITHUB("GitHub", "owner/repository"),
+    GITLAB("GitLab", "group/project");
+
+    val credentialKey: CredentialKey
+        get() = CredentialKey.InternalIntegration(name)
+
+    override fun toString(): String = label
+}
+
+internal data class IntegrationConnection(
+    val enabled: Boolean = false,
+    val baseUrl: String = "",
+    val scope: String = "",
+    val readResource: Boolean = true,
+    val searchSpace: Boolean = true
+) {
+    fun allowsRead(provider: IntegrationProvider, search: Boolean): Boolean =
+        enabled && if (search) provider == IntegrationProvider.CONFLUENCE && searchSpace else readResource
+}
+
+internal class IntegrationConnectionState : BaseState() {
+    var enabled by property(false)
+    var baseUrl by string()
+    var scope by string()
+    var readResource by property(true)
+    var searchSpace by property(true)
+
+    fun snapshot() = IntegrationConnection(enabled, baseUrl.orEmpty(), scope.orEmpty(), readResource, searchSpace)
+
+    fun set(connection: IntegrationConnection) {
+        enabled = connection.enabled
+        baseUrl = connection.baseUrl.takeIf(String::isNotEmpty)
+        scope = connection.scope.takeIf(String::isNotEmpty)
+        readResource = connection.readResource
+        searchSpace = connection.searchSpace
+    }
+}
+
+internal class IntegrationSettingsState : BaseState() {
+    var bitbucket by property(IntegrationConnectionState())
+    var confluence by property(IntegrationConnectionState())
+    var github by property(IntegrationConnectionState())
+    var gitlab by property(IntegrationConnectionState())
+
+    operator fun get(provider: IntegrationProvider) = when (provider) {
+        IntegrationProvider.BITBUCKET -> bitbucket
+        IntegrationProvider.CONFLUENCE -> confluence
+        IntegrationProvider.GITHUB -> github
+        IntegrationProvider.GITLAB -> gitlab
+    }
+}
+
+@Service
+@State(name = "IntraPilot_Integrations", storages = [Storage("IntraPilot_Integrations.xml", roamingType = RoamingType.DISABLED)])
+internal class IntegrationSettings : SimplePersistentStateComponent<IntegrationSettingsState>(IntegrationSettingsState()) {
+
+    @Synchronized
+    fun connection(provider: IntegrationProvider): IntegrationConnection = state[provider].snapshot()
+
+    @Synchronized
+    fun save(connections: Map<IntegrationProvider, IntegrationConnection>) {
+        connections.forEach { (provider, connection) -> state[provider].set(connection) }
+    }
+}

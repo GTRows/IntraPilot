@@ -1,24 +1,30 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.snapshot.feature.AgentCheckpointData
-import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.agents.snapshot.providers.filters.AgentCheckpointPredicateFilter
 import ai.koog.prompt.llm.LLMCapability
+import ai.koog.prompt.message.Message
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgentService
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
+import ee.carlrobert.codegpt.agent.history.AgentContextCompaction
 import ee.carlrobert.codegpt.agent.history.AgentMessageHistorySanitizer
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
+import ee.carlrobert.codegpt.settings.GeneralSettings
+import ee.carlrobert.codegpt.settings.GeneralSettingsState.ResponseLanguage
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.agent.AgentSession
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
-import ee.carlrobert.codegpt.ui.textarea.header.tag.McpTagDetails
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -28,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal fun interface AgentRuntimeFactory {
     fun create(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -48,7 +54,6 @@ class AgentService(private val project: Project) {
         val service: AIAgentService<MessageWithContext, String, out AIAgent<MessageWithContext, String>>,
         val provider: ServiceType,
         val modelSignature: ModelRuntimeSignature,
-        val selectedServerIds: Set<String>,
         val events: AgentEvents
     )
 
@@ -58,9 +63,12 @@ class AgentService(private val project: Project) {
         val contextLength: Long?,
         val maxOutputTokens: Long?,
         val usesResponsesApi: Boolean,
+        val responseLanguage: ResponseLanguage,
     )
 
     private val sessionJobs = ConcurrentHashMap<String, Job>()
+    private val compactionJobs = ConcurrentHashMap<String, Job>()
+    private val compactedContexts = ConcurrentHashMap<String, List<Message>>()
     private val pendingMessages = ConcurrentHashMap<String, ArrayDeque<MessageWithContext>>()
     private val pendingRunContinuations = ConcurrentHashMap<String, PendingRunContinuation>()
     private val sessionAgents = ConcurrentHashMap<String, AIAgent<MessageWithContext, String>>()
@@ -85,9 +93,12 @@ class AgentService(private val project: Project) {
 
     fun addToQueue(message: MessageWithContext, sessionId: String) {
         val queue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
-        queue.add(message)
+        val queueSize = synchronized(queue) {
+            queue.add(message)
+            queue.size
+        }
         logger.debug(
-            "Queued agent message for session=$sessionId queueSize=${queue.size} uiVisible=${message.uiVisible} messageId=${message.id}"
+            "Queued agent message for session=$sessionId queueSize=$queueSize uiVisible=${message.uiVisible} messageId=${message.id}"
         )
     }
 
@@ -130,8 +141,50 @@ class AgentService(private val project: Project) {
         return latest
     }
 
+    internal fun isSessionCompacting(sessionId: String): Boolean = compactionJobs.containsKey(sessionId)
+
+    internal fun clearCompactedContext(sessionId: String) {
+        compactedContexts.remove(sessionId)
+    }
+
+    internal suspend fun compactContext(sessionId: String): Boolean {
+        val job = currentCoroutineContext().job
+        check(!isSessionRunning(sessionId) && compactionJobs.putIfAbsent(sessionId, job) == null)
+        try {
+            val manager = project.service<AgentToolWindowContentManager>()
+            val session = manager.getSession(sessionId) ?: return false
+            val previous = compactedContexts[sessionId]
+            val history = previous ?: getCheckpoint(sessionId)?.messageHistory ?: session.seededMessageHistory
+                ?: return false
+            val selection = service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT)
+            val available = (selection.llmModel.contextLength ?: 128_000L) - (selection.llmModel.maxOutputTokens ?: 0L)
+            val pinned = session.pinnedContext
+            val effectiveHistory = if (pinned == null) history else
+                ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(history, pinned)
+            val plan = AgentContextCompaction.plan(effectiveHistory, (available - 512L).coerceIn(0L, 24_000L).toInt())
+                ?: return false
+            currentCoroutineContext().ensureActive()
+            val executor = AgentFactory.createExecutor(selection.provider, selection = selection)
+            val summary = try {
+                withTimeoutOrNull(60_000) {
+                    executor.execute(plan.createSummaryPrompt(), selection.llmModel, emptyList())
+                        .filterIsInstance<Message.Assistant>().joinToString("\n") { it.content }
+                } ?: return false
+            } finally {
+                executor.close()
+            }
+            val compacted = plan.withSummary(summary) ?: return false
+            currentCoroutineContext().ensureActive()
+            if (manager.getSession(sessionId) !== session || isSessionRunning(sessionId)) return false
+            if (previous == null) return compactedContexts.putIfAbsent(sessionId, compacted) == null
+            return compactedContexts.replace(sessionId, previous, compacted)
+        } finally {
+            compactionJobs.remove(sessionId, job)
+        }
+    }
+
     fun submitMessage(message: MessageWithContext, events: AgentEvents, sessionId: String) {
-        val selectedServerIds = updateMcpContext(sessionId, message)
+        if (isSessionCompacting(sessionId)) return
 
         if (isSessionRunning(sessionId)) {
             addToQueue(message, sessionId)
@@ -141,21 +194,13 @@ class AgentService(private val project: Project) {
         val provider = service<ModelSettings>().getServiceForFeature(FeatureType.AGENT)
         val contentManager = project.service<AgentToolWindowContentManager>()
         val session = contentManager.getSession(sessionId) ?: return
-        if (!session.externalAgentId.isNullOrBlank()) {
-            if (session.shouldRecreateExternalAgentSession(selectedServerIds)) {
-                project.service<ExternalAcpAgentService>().closeSession(sessionId)
-                session.externalAgentSessionId = null
-                session.externalAgentMcpServerIds = emptySet()
-            }
-            submitExternalMessage(session, message, events, provider)
-            return
-        }
 
-        val agentId = contentManager.getSession(sessionId)?.agentId
+
+        val agentId = session.agentId ?: session.temporaryAgentId
         val runtime = runCatching {
-            ensureSessionRuntime(sessionId, provider, events)
+            ensureSessionRuntime(session, provider, events)
         }.onFailure { ex ->
-            logger.warn("Failed to initialize runtime for session=$sessionId", ex)
+            logger.warn("Failed to initialize runtime for session=$sessionId type=${ex.javaClass.simpleName}")
             events.onAgentException(provider, ex)
         }.getOrNull() ?: return
 
@@ -164,7 +209,7 @@ class AgentService(private val project: Project) {
                 runtime.service.createAgent(id = agentId)
             }
         }.onFailure { ex ->
-            logger.warn("Failed to create managed agent for session=$sessionId", ex)
+            logger.warn("Failed to create managed agent for session=$sessionId type=${ex.javaClass.simpleName}")
             events.onAgentException(provider, ex)
         }.getOrNull() ?: return
 
@@ -174,146 +219,88 @@ class AgentService(private val project: Project) {
             prepareContinuationForRun(sessionId, agent.id, message)
         }
         val koogRunId = stableKoogRunId(session, agent)
-        sessionJobs[sessionId] = CoroutineScope(Dispatchers.IO).launch {
+        val priorCheckpoint = session.resumeCheckpointRef
+        val compactedContext = compactedContexts[sessionId]
+        val registered = CompletableDeferred<Unit>()
+        val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
+            val completedJob = coroutineContext.job
+            var completed = false
             try {
+                registered.await()
                 agent.run(message, koogRunId)
+                completed = true
             } catch (_: CancellationException) {
                 return@launch
             } catch (ex: Throwable) {
-                logger.error(ex)
+                logger.warn("Agent run failed type=${ex.javaClass.simpleName}")
                 events.onAgentException(provider, ex)
             } finally {
-                withContext(NonCancellable) {
-                    clearPendingRunContinuation(sessionId)
-                    val ref = refreshSessionResumeCheckpoint(sessionId, agent.id)
-                    events.onRunCheckpointUpdated(message.id, ref)
-                    sessionAgents.remove(sessionId, agent)
-                    runCatching { runtime.service.removeAgentWithId(agent.id) }
-                        .onFailure { ex ->
-                            logger.warn(
-                                "Failed removing managed agent for session=$sessionId agentId=${agent.id}",
-                                ex
-                            )
+                try {
+                    withContext(NonCancellable) {
+                        clearPendingRunContinuation(sessionId)
+                        val ref = refreshSessionResumeCheckpoint(sessionId, agent.id)
+                        if (completed && compactedContext != null && ref != null && ref != priorCheckpoint) {
+                            compactedContexts.remove(sessionId, compactedContext)
                         }
-                    sessionJobs.remove(sessionId)
-                    startNextQueuedMessage(sessionId, events)
+                        events.onRunCheckpointUpdated(message.id, ref)
+                        sessionAgents.remove(sessionId, agent)
+                        runCatching { runtime.service.removeAgentWithId(agent.id) }
+                            .onFailure { ex ->
+                                logger.warn(
+                                    "Failed removing managed agent for session=$sessionId type=${ex.javaClass.simpleName}"
+                                )
+                            }
+                    }
+                } finally {
+                    ApplicationManager.getApplication().invokeLater {
+                        // Queue handoff and the Agent panel's Stop action share the UI thread.
+                        if (sessionJobs.remove(sessionId, completedJob) && !project.isDisposed) {
+                            startNextQueuedMessage(sessionId, events)
+                        }
+                    }
                 }
             }
         }
+        sessionJobs[sessionId] = job
+        registered.complete(Unit)
     }
 
     fun cancelCurrentRun(sessionId: String) {
-        val session = project.service<AgentToolWindowContentManager>().getSession(sessionId)
-        if (session?.externalAgentId != null) {
-            runCatching {
-                runBlocking {
-                    project.service<ExternalAcpAgentService>()
-                        .cancelSession(sessionId, session.externalAgentSessionId)
-                }
-            }.onFailure { ex ->
-                logger.warn("Failed cancelling external ACP session for session=$sessionId", ex)
-            }
-        }
+        clearPendingMessages(sessionId)
         sessionJobs[sessionId]?.cancel()
+        compactionJobs[sessionId]?.cancel()
     }
+
 
     fun removeSession(sessionId: String) {
         cancelCurrentRun(sessionId)
         sessionJobs.remove(sessionId)
         pendingMessages.remove(sessionId)
+        compactedContexts.remove(sessionId)
         pendingRunContinuations.remove(sessionId)
         sessionAgents.remove(sessionId)
         sessionRuntimes.remove(sessionId)
-        project.service<ExternalAcpAgentService>().closeSession(sessionId)
-        project.service<AgentToolWindowContentManager>()
-            .getSession(sessionId)
-            ?.also {
-                it.externalAgentSessionId = null
-                it.externalAgentMcpServerIds = emptySet()
-            }
-        project.service<AgentMcpContextService>().clear(sessionId)
+
     }
 
     fun isSessionRunning(sessionId: String): Boolean {
-        return sessionJobs[sessionId]?.isCompleted == false
+        return sessionJobs.containsKey(sessionId)
     }
 
     fun getPendingMessages(sessionId: String): List<MessageWithContext> {
-        return pendingMessages[sessionId]?.toList() ?: emptyList()
+        val queue = pendingMessages[sessionId] ?: return emptyList()
+        return synchronized(queue) { queue.toList() }
     }
 
     fun clearPendingMessages(sessionId: String) {
-        pendingMessages[sessionId]?.clear()
+        val queue = pendingMessages[sessionId] ?: return
+        synchronized(queue) { queue.clear() }
     }
 
     fun getAgentForSession(sessionId: String): AIAgent<MessageWithContext, String>? {
         return sessionAgents[sessionId]
     }
 
-    private fun submitExternalMessage(
-        session: AgentSession,
-        message: MessageWithContext,
-        events: AgentEvents,
-        provider: ServiceType
-    ) {
-        logger.debug(
-            "Starting external ACP run for session=${session.sessionId} externalAgent=${session.externalAgentId} messageId=${message.id}"
-        )
-        sessionJobs[session.sessionId] = CoroutineScope(Dispatchers.IO).launch {
-            try {
-                project.service<ExternalAcpAgentService>()
-                    .runPromptLoop(
-                        session = session,
-                        firstMessage = message,
-                        events = events,
-                        pollNextQueued = {
-                            val queue =
-                                pendingMessages[session.sessionId] ?: return@runPromptLoop null
-                            if (queue.isEmpty()) {
-                                logger.debug("No queued ACP follow-up message for session=${session.sessionId}")
-                                null
-                            } else {
-                                queue.removeFirst().also { next ->
-                                    logger.debug(
-                                        "Dequeued ACP follow-up message for session=${session.sessionId} queueRemaining=${queue.size} messageId=${next.id} uiVisible=${next.uiVisible}"
-                                    )
-                                }
-                            }
-                        }
-                    )
-            } catch (_: CancellationException) {
-                return@launch
-            } catch (ex: Throwable) {
-                logger.error(ex)
-                events.onAgentException(provider, ex)
-            } finally {
-                events.onRunCheckpointUpdated(message.id, null)
-                sessionJobs.remove(session.sessionId)
-                startNextQueuedMessage(session.sessionId, events)
-            }
-        }
-    }
-
-    private fun updateMcpContext(sessionId: String, message: MessageWithContext): Set<String> {
-        val selectedServerIds = message.tags
-            .filterIsInstance<McpTagDetails>()
-            .filter { it.selected }
-            .map { it.serverId }
-            .toSet()
-
-        val existingConversationId = project.service<AgentMcpContextService>()
-            .get(sessionId)
-            ?.conversationId
-        val conversationId = project.service<AgentToolWindowContentManager>()
-            .getSession(sessionId)
-            ?.conversation
-            ?.id
-            ?: existingConversationId
-
-        project.service<AgentMcpContextService>()
-            .update(sessionId, conversationId, selectedServerIds, message.tags)
-        return selectedServerIds
-    }
 
     private suspend fun refreshSessionResumeCheckpoint(
         sessionId: String,
@@ -346,10 +333,14 @@ class AgentService(private val project: Project) {
         val resumeSource = session.resumeCheckpointRef
             ?.let { historyService.loadResumeCheckpoint(it) }
             ?: historyService.loadLatestResumeCheckpoint(agentId)
-        val messageHistory = resumeSource?.messageHistory
+        val messageHistory = compactedContexts[sessionId]
+            ?: resumeSource?.messageHistory
             ?: session.seededMessageHistory
             ?: return clearPendingRunContinuation(sessionId)
-        val sanitizedHistory = AgentMessageHistorySanitizer.sanitizeForNewUserTurn(messageHistory)
+        val historyWithPins = message.pinnedContext?.let {
+            ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(messageHistory, it)
+        } ?: messageHistory
+        val sanitizedHistory = AgentMessageHistorySanitizer.sanitizeForNewUserTurn(historyWithPins)
         if (sanitizedHistory.isEmpty() && messageHistory.isNotEmpty()) {
             return clearPendingRunContinuation(sessionId)
         }
@@ -377,34 +368,24 @@ class AgentService(private val project: Project) {
 
     private fun startNextQueuedMessage(sessionId: String, events: AgentEvents) {
         val queue = pendingMessages[sessionId] ?: return
-        if (queue.isEmpty()) {
-            return
+        val next = synchronized(queue) { queue.pollFirst() } ?: return
+        if (next.uiVisible) {
+            events.onQueuedMessagesResolved(next)
         }
-        val next = queue.removeFirst()
-
-        CoroutineScope(Dispatchers.IO).launch {
-            if (next.uiVisible) {
-                events.onQueuedMessagesResolved(next)
-            }
-
-            submitMessage(next, events, sessionId)
-        }
+        submitMessage(next, events, sessionId)
     }
 
     private fun ensureSessionRuntime(
-        sessionId: String,
+        session: AgentSession,
         provider: ServiceType,
         events: AgentEvents
     ): SessionRuntime {
+        val sessionId = session.sessionId
         val modelSignature = currentModelSignature()
-        val selectedServerIds =
-            project.service<AgentMcpContextService>().get(sessionId)?.selectedServerIds
-                ?: emptySet()
         val existing = sessionRuntimes[sessionId]
         if (existing != null &&
             existing.provider == provider &&
             existing.modelSignature == modelSignature &&
-            existing.selectedServerIds == selectedServerIds &&
             existing.events === events
         ) {
             return existing
@@ -415,7 +396,7 @@ class AgentService(private val project: Project) {
         val created = SessionRuntime(
             service = runtimeFactory.create(
                 project = project,
-                checkpointStorage = checkpointStorage,
+                checkpointStorage = session.temporaryCheckpointStorage ?: checkpointStorage,
                 provider = provider,
                 events = events,
                 sessionId = sessionId,
@@ -424,7 +405,6 @@ class AgentService(private val project: Project) {
             ),
             provider = provider,
             modelSignature = modelSignature,
-            selectedServerIds = selectedServerIds,
             events = events
         )
         sessionRuntimes[sessionId] = created
@@ -439,14 +419,14 @@ class AgentService(private val project: Project) {
             modelId = model.id,
             contextLength = model.contextLength,
             maxOutputTokens = model.maxOutputTokens,
-            usesResponsesApi = model.supports(LLMCapability.OpenAIEndpoint.Responses)
+            usesResponsesApi = model.supports(LLMCapability.OpenAIEndpoint.Responses),
+            responseLanguage = GeneralSettings.getCurrentState().responseLanguage
         )
     }
 
     private fun logCheckpointLoadFailure(sessionId: String, agentId: String, ex: Throwable) {
-        logger.error(
-            "Agent checkpoints: failed to load for sessionId=$sessionId agentId=$agentId error=${ex.message}",
-            ex
+        logger.warn(
+            "Agent checkpoints: failed to load for sessionId=$sessionId agentId=$agentId type=${ex.javaClass.simpleName}"
         )
     }
 }

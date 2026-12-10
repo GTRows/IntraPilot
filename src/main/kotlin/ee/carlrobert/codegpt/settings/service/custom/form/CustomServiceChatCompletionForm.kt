@@ -1,36 +1,108 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom.form
 
-import com.intellij.openapi.ui.MessageType
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import ee.carlrobert.codegpt.CodeGPTBundle
-import ee.carlrobert.codegpt.completions.CancellableRequest
-import ee.carlrobert.codegpt.completions.CompletionError
-import ee.carlrobert.codegpt.completions.CompletionStreamEventListener
+import ee.carlrobert.codegpt.agent.clients.CatalogModel
+import ee.carlrobert.codegpt.agent.clients.ModelCatalogNotApproved
+import ee.carlrobert.codegpt.agent.clients.ModelDiscovery
 import ee.carlrobert.codegpt.completions.CompletionRequestService
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletionSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceFormTabbedPane
+import ee.carlrobert.codegpt.settings.service.custom.DetectedModelContext
 import ee.carlrobert.codegpt.settings.service.custom.form.model.CustomServiceChatCompletionSettingsData
-import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.ui.URLTextField
+import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
+import java.awt.Component
+import javax.swing.DefaultComboBoxModel
+import javax.swing.DefaultListCellRenderer
 import javax.swing.JButton
+import javax.swing.JList
 import javax.swing.JPanel
+import javax.swing.JToggleButton
+import javax.swing.event.DocumentEvent
 
-class CustomServiceChatCompletionForm(
+class CustomServiceChatCompletionForm internal constructor(
     state: CustomServiceChatCompletionSettingsData,
-    val getApiKey: () -> String?
+    private val scope: CoroutineScope,
+    private val getServiceId: () -> String?,
+    private val canLoadCatalog: (String) -> Boolean = { true },
+    private val listModels: suspend (String, String) -> List<CatalogModel> = ModelDiscovery::listModels
 ) {
 
     private val urlField = URLTextField(state.url, 30)
-    private val tabbedPane = CustomServiceFormTabbedPane(state.headers, state.body)
-    private val testConnectionButton = JButton(
-        CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
-    )
+    private val modelField = JBTextField(state.body["model"]?.toString().orEmpty(), 30)
+    private val tabbedPane = CustomServiceFormTabbedPane(state.headers, state.body - "model")
+    private val connectionTest = ConnectionTestControl()
+    private val loadModels = JButton(CodeGPTBundle.get("ui.connection.loadModels"))
+    private val catalogStatus = JBLabel()
+    private val availableModels = ComboBox<String>().apply {
+        isVisible = false
+        accessibleContext.accessibleName = CodeGPTBundle.get("ui.connection.availableModels")
+        renderer = object : DefaultListCellRenderer() {
+            init {
+                putClientProperty("html.disable", true)
+            }
+
+            override fun getListCellRendererComponent(
+                list: JList<*>?, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean
+            ): Component = super.getListCellRendererComponent(
+                list, value ?: "Choose a listed model", index, isSelected, cellHasFocus
+            )
+        }
+    }
+    private var catalogRequest: Job? = null
+    private var catalogModels: List<CatalogModel>? = null
+    internal var onDetectedContextChanged: () -> Unit = {}
+    internal var detectedContext: DetectedModelContext? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            onDetectedContextChanged()
+        }
 
     init {
-        testConnectionButton.addActionListener {
-            testConnection()
+        connectionTest.button.addActionListener {
+            if (!connectionTest.cancel()) testConnection()
         }
+        loadModels.addActionListener {
+            if (catalogRequest != null) {
+                clearCatalog()
+                catalogStatus.text = "Model loading canceled."
+            } else {
+                loadCatalog()
+            }
+        }
+        availableModels.addActionListener {
+            val selection = availableModels.selectedItem as? String ?: return@addActionListener
+            modelField.text = selection
+            availableModels.selectedIndex = -1
+        }
+        urlField.document.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(event: DocumentEvent) {
+                cancelConnectionOperations()
+                detectedContext = null
+            }
+        })
+        modelField.document.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(event: DocumentEvent) {
+                connectionTest.clear()
+                updateDetectedContext()
+            }
+        })
+        tabbedPane.onRequestChanged(connectionTest::clear)
     }
 
     var url: String
@@ -46,104 +118,144 @@ class CustomServiceChatCompletionForm(
         }
 
     var body: MutableMap<String, Any>
-        get() = tabbedPane.body
+        get() = tabbedPane.body.apply {
+            remove("model")
+            modelField.text.trim().takeIf { it.isNotEmpty() }?.let { put("model", it) }
+        }
         set(value) {
-            tabbedPane.body = value
+            modelField.text = value["model"]?.toString().orEmpty()
+            tabbedPane.body = (value - "model").toMutableMap()
         }
 
     val form: JPanel
-        get() = FormBuilder.createFormBuilder()
+        get() {
+            tabbedPane.isVisible = false
+            val advanced = JToggleButton("Advanced request options").apply {
+                addActionListener {
+                    tabbedPane.isVisible = isSelected
+                    parent?.revalidate()
+                }
+            }
+            return FormBuilder.createFormBuilder()
             .addVerticalGap(8)
             .addLabeledComponent(
                 CodeGPTBundle.get("settingsConfigurable.service.custom.openai.url.label"),
                 JPanel(BorderLayout(8, 0)).apply {
                     add(urlField, BorderLayout.CENTER)
-                    add(testConnectionButton, BorderLayout.EAST)
+                    add(connectionTest.button, BorderLayout.EAST)
                 }
             )
+            .addLabeledComponent(CodeGPTBundle.get("ui.connection.modelId"), JPanel(BorderLayout(8, 0)).apply {
+                add(modelField, BorderLayout.CENTER)
+                add(loadModels, BorderLayout.EAST)
+            })
+            .addComponentToRightColumn(availableModels)
+            .addComponentToRightColumn(catalogStatus)
+            .addComponentToRightColumn(connectionTest.status)
+            .addComponentToRightColumn(advanced)
             .addComponent(tabbedPane)
             .addComponentFillVertically(JPanel(), 0)
             .panel
+        }
 
     fun resetForm(settings: CustomServiceChatCompletionSettingsState) {
         urlField.text = settings.url
         tabbedPane.headers = settings.headers
-        tabbedPane.body = settings.body
+        body = settings.body
+    }
+
+    private fun loadCatalog() {
+        val serviceId = getServiceId()
+        val endpoint = urlField.text.trim()
+        if (serviceId.isNullOrBlank() || endpoint.isEmpty()) {
+            catalogStatus.text = "Select a connection and enter its endpoint."
+            return
+        }
+        if (!canLoadCatalog(serviceId)) {
+            catalogStatus.text = CodeGPTBundle.get("ui.connection.context.saveCredentials")
+            return
+        }
+
+        clearCatalog()
+        detectedContext = null
+        loadModels.text = "Cancel Loading"
+        catalogStatus.text = "Loading available models..."
+        catalogRequest = scope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
+            try {
+                val models = listModels(serviceId, endpoint)
+                ensureActive()
+                if (getServiceId() != serviceId || urlField.text.trim() != endpoint || !canLoadCatalog(serviceId)) {
+                    return@launch
+                }
+                catalogModels = models
+                updateDetectedContext()
+                availableModels.model = DefaultComboBoxModel(models.map(CatalogModel::id).toTypedArray()).apply {
+                    selectedItem = null
+                }
+                availableModels.isVisible = models.isNotEmpty()
+                catalogStatus.text = if (models.isEmpty()) "No approved models were listed." else ""
+            } catch (_: ModelCatalogNotApproved) {
+                ensureActive()
+                catalogStatus.text = "Model listing is not enabled for this connection."
+            } catch (failure: ee.carlrobert.codegpt.agent.clients.ModelCatalogHttpError) {
+                ensureActive()
+                catalogStatus.text = CodeGPTBundle.get("ui.connection.diagnostics.catalog", failure.status)
+            } catch (_: Exception) {
+                ensureActive()
+                catalogStatus.text = "Could not load models. Check approval, the catalog endpoint, and saved credentials."
+            } finally {
+                if (isActive) {
+                    catalogRequest = null
+                    loadModels.text = CodeGPTBundle.get("ui.connection.loadModels")
+                }
+            }
+        }
+        catalogRequest?.start()
+    }
+
+    private fun clearCatalog() {
+        catalogRequest?.cancel()
+        catalogRequest = null
+        catalogModels = null
+        availableModels.model = DefaultComboBoxModel()
+        availableModels.isVisible = false
+        catalogStatus.text = ""
+        loadModels.text = CodeGPTBundle.get("ui.connection.loadModels")
+    }
+
+    private fun updateDetectedContext() {
+        val endpoint = urlField.text.trim()
+        val model = modelField.text.trim()
+        val models = catalogModels
+        detectedContext = if (models == null) {
+            detectedContext?.takeIf { it.matches(endpoint, model) }
+        } else {
+            models.firstOrNull { it.id == model }?.contextWindow?.let { DetectedModelContext(endpoint, model, it) }
+        }
     }
 
     private fun testConnection() {
-        testConnectionButton.isEnabled = false
-        testConnectionButton.text = "Testing..."
-
+        val serviceId = getServiceId()
+        val modelId = modelField.text.trim()
+        if (serviceId.isNullOrBlank() || modelId.isEmpty() || urlField.text.isBlank()) {
+            connectionTest.status.text = CodeGPTBundle.get("ui.connection.enterAnEndpointAndModelId")
+            return
+        }
         val settings = CustomServiceChatCompletionSettingsState().apply {
-            url = urlField.text
+            url = urlField.text.trim()
             headers.clear()
             headers.putAll(tabbedPane.headers)
             body.clear()
-            body.putAll(tabbedPane.body)
+            body.putAll(this@CustomServiceChatCompletionForm.body)
         }
 
-        val listener = TestConnectionEventListener()
-        val request = CompletionRequestService.testCustomServiceConnectionAsync(
-            settings = settings,
-            apiKey = getApiKey.invoke(),
-            modelId = settings.body["model"]?.toString(),
-            eventListener = listener
-        )
-        listener.attachRequest(request)
+        connectionTest.start { listener ->
+            CompletionRequestService.testCustomServiceConnectionAsync(settings, serviceId, modelId, listener)
+        }
     }
 
-    internal inner class TestConnectionEventListener : CompletionStreamEventListener {
-        private var responseReceived = false
-        private var request: CancellableRequest? = null
-
-        fun attachRequest(request: CancellableRequest) {
-            this.request = request
-        }
-
-        override fun onMessage(message: String) {
-            if (!responseReceived && message.isNotBlank()) {
-                responseReceived = true
-                testConnectionButton.isEnabled = true
-                testConnectionButton.text =
-                    CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
-                OverlayUtil.showBalloon(
-                    "Connection successful!",
-                    MessageType.INFO,
-                    testConnectionButton
-                )
-                request?.cancel()
-            }
-        }
-
-        override fun onError(error: CompletionError, ex: Throwable) {
-            testConnectionButton.isEnabled = true
-            testConnectionButton.text =
-                CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
-            OverlayUtil.showBalloon(
-                "Connection failed: ${error.message}",
-                MessageType.ERROR,
-                testConnectionButton
-            )
-        }
-
-        override fun onComplete(messageBuilder: StringBuilder) {
-            if (!responseReceived) {
-                testConnectionButton.isEnabled = true
-                testConnectionButton.text =
-                    CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
-                OverlayUtil.showBalloon(
-                    "Connection successful!",
-                    MessageType.INFO,
-                    testConnectionButton
-                )
-            }
-        }
-
-        override fun onCancelled(messageBuilder: StringBuilder) {
-            testConnectionButton.isEnabled = true
-            testConnectionButton.text =
-                CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
-        }
+    fun cancelConnectionOperations() {
+        connectionTest.clear()
+        clearCatalog()
     }
 }

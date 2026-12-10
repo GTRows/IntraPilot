@@ -1,6 +1,9 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service
 
 import com.intellij.openapi.options.Configurable
+import ee.carlrobert.codegpt.CodeGPTBundle
 import javax.swing.JComponent
 
 class ServiceConfigurable : Configurable {
@@ -8,7 +11,7 @@ class ServiceConfigurable : Configurable {
     private lateinit var component: ServiceConfigurableComponent
 
     override fun getDisplayName(): String {
-        return "ProxyAI: Services"
+        return CodeGPTBundle.get("ui.settings.connections")
     }
 
     override fun createComponent(): JComponent {

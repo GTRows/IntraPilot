@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 sealed interface ToolApprovalPayload
@@ -9,7 +11,8 @@ data class BashPayload(
 
 data class WritePayload(
     val filePath: String,
-    val content: String
+    val content: String,
+    val beforeContent: String
 ) : ToolApprovalPayload
 
 data class EditPayload(
@@ -17,5 +20,6 @@ data class EditPayload(
     val oldString: String,
     val newString: String,
     val replaceAll: Boolean,
-    val proposedContent: String? = null
+    val proposedContent: String,
+    val beforeContent: String
 ) : ToolApprovalPayload

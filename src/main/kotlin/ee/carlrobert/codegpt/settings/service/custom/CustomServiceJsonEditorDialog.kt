@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom
 
 import com.intellij.openapi.actionSystem.*
@@ -100,7 +102,7 @@ class CustomServiceJsonEditorDialog<T>(
                     highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(
                         editorProject,
                         PsiFileFactory.getInstance(editorProject).createFileFromText(
-                            "proxyai-custom-openai.json",
+                            "intrapilot-custom-openai.json",
                             jsonFileType,
                             jsonEditor.text,
                             System.currentTimeMillis(),
@@ -145,7 +147,7 @@ class CustomServiceJsonEditorDialog<T>(
     private fun reformatJsonWithProjectStyle() {
         try {
             val psiFile = PsiFileFactory.getInstance(editorProject).createFileFromText(
-                "proxyai-custom-openai.json",
+                "intrapilot-custom-openai.json",
                 jsonFileType,
                 jsonEditor.text,
                 System.currentTimeMillis(),

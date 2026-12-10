@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -162,7 +164,7 @@ class BashTool(
     ## Test plan
     [Bulleted markdown checklist of TODOs for testing the pull request...]
     
-    🤖 Generated with [ProxyAI](https://tryproxy.io/)
+    Generated with IntraPilot
     EOF
     )"
     </example>

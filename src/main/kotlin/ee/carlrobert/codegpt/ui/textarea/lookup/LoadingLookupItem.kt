@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.lookup
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementPresentation
 import com.intellij.ui.AnimatedIcon
@@ -8,7 +11,7 @@ class LoadingLookupItem(
     private val lookupString: String
 ) : AbstractLookupItem() {
 
-    override val displayName = "Searching..."
+    override val displayName = CodeGPTBundle.get("ui.context.searching")
     override val icon = AnimatedIcon.Default()
     override val enabled = false
 

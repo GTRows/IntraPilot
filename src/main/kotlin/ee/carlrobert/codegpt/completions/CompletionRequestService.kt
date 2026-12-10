@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
 import ai.koog.agents.core.tools.ToolDescriptor
@@ -32,7 +34,7 @@ object CompletionRequestService {
         modelSelection: ModelSelection,
         tools: List<ToolDescriptor> = emptyList()
     ): String {
-        val executor = AgentFactory.createExecutor(serviceType, featureType = featureType)
+        val executor = AgentFactory.createExecutor(serviceType, featureType = featureType, selection = modelSelection)
         return try {
             runBlocking {
                 val responses = executor.execute(prompt, modelSelection.llmModel, tools)
@@ -52,7 +54,7 @@ object CompletionRequestService {
         tools: List<ToolDescriptor> = emptyList()
     ): CancellableRequest {
         val request = CompletionRunnerRequest.Streaming(
-            executor = AgentFactory.createExecutor(serviceType, featureType = featureType),
+            executor = AgentFactory.createExecutor(serviceType, featureType = featureType, selection = modelSelection),
             model = modelSelection.llmModel,
             prompt = prompt,
             eventListener = eventListener,
@@ -76,7 +78,7 @@ object CompletionRequestService {
         val request = CompletionRunnerRequest.Chat(
             project = project,
             serviceType = serviceType,
-            executor = AgentFactory.createExecutor(serviceType, featureType = FeatureType.CHAT),
+            executor = AgentFactory.createExecutor(serviceType, featureType = FeatureType.CHAT, selection = modelSelection),
             model = modelSelection.llmModel,
             prompt = prompt,
             callParameters = callParameters,
@@ -88,38 +90,32 @@ object CompletionRequestService {
 
     fun testCustomServiceConnectionAsync(
         settings: CustomServiceChatCompletionSettingsState,
-        apiKey: String?,
+        serviceId: String?,
         modelId: String?,
         eventListener: CompletionStreamEventListener
     ): CancellableRequest {
+        val version = HttpClientProvider.configurationVersion()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val model = LLModel(
-            id = modelId.orEmpty(),
-            provider = CustomOpenAILLMClient.CustomOpenAI,
-            capabilities = listOf(
-                LLMCapability.Completion,
-                if (ResponsesApiUtil.isResponsesApiUrl(settings.url)) {
-                    LLMCapability.OpenAIEndpoint.Responses
-                } else {
-                    LLMCapability.OpenAIEndpoint.Completions
-                }
-            ),
-            contextLength = 128_000,
-            maxOutputTokens = 4_096
-        )
+        val model = internalConnectionTestModel(modelId.orEmpty(), settings.url)
         val testPrompt = prompt("custom-service-test-connection") {
             user("Test connection")
         }
 
         val job = scope.launch {
-            val client = CustomOpenAILLMClient.fromSettingsState(
-                apiKey.orEmpty(),
-                settings,
-                HttpClientProvider.createHttpClient()
-            )
+            var client: CustomOpenAILLMClient? = null
             val messageBuilder = StringBuilder()
-            eventListener.onOpen()
+            var failedStep = "approval"
             try {
+                val id = requireNotNull(serviceId)
+                val connection = ee.carlrobert.codegpt.agent.clients.ConnectionPolicy.approve(id, requireNotNull(settings.url))
+                require(modelId != null && modelId in connection.models)
+                failedStep = "credentials"
+                connection.credentialVersion?.let {
+                    ee.carlrobert.codegpt.credentials.CredentialsStore.requireCredentialVersion(id, it)
+                }
+                failedStep = "request"
+                client = CustomOpenAILLMClient.fromSettingsState(id, settings, configurationVersion = version)
+                eventListener.onOpen()
                 val responses = client.execute(testPrompt, model, emptyList())
                 val text = CompletionTextExtractor.extract(responses)
                 if (text.isNotBlank()) {
@@ -130,12 +126,13 @@ object CompletionRequestService {
             } catch (_: CancellationException) {
                 eventListener.onCancelled(StringBuilder(messageBuilder))
             } catch (exception: Throwable) {
-                eventListener.onError(
-                    CompletionError(exception.message ?: "Failed to complete request"),
-                    exception
-                )
+                val status = generateSequence(exception) { it.cause?.takeIf { cause -> cause !== it } }
+                    .take(8)
+                    .filterIsInstance<ai.koog.http.client.KoogHttpClientException>()
+                    .firstNotNullOfOrNull { it.statusCode }
+                eventListener.onError(CompletionError("Connection test failed", status?.toString() ?: failedStep), exception)
             } finally {
-                runCatching { client.close() }
+                runCatching { client?.close() }
                 scope.cancel()
             }
         }
@@ -143,3 +140,15 @@ object CompletionRequestService {
         return CancellableRequest { job.cancel() }
     }
 }
+
+internal fun internalConnectionTestModel(modelId: String, endpoint: String?): LLModel = LLModel(
+    id = modelId,
+    provider = CustomOpenAILLMClient.CustomOpenAI,
+    capabilities = listOf(
+        LLMCapability.Completion,
+        if (ResponsesApiUtil.isResponsesApiUrl(endpoint)) LLMCapability.OpenAIEndpoint.Responses
+        else LLMCapability.OpenAIEndpoint.Completions,
+    ),
+    contextLength = 128_000,
+    maxOutputTokens = 4_096
+)

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions.toolwindow;
 
 import com.intellij.icons.AllIcons;
@@ -6,7 +8,6 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.project.DumbAwareAction;
 import ee.carlrobert.codegpt.actions.ActionType;
 import ee.carlrobert.codegpt.actions.editor.EditorActionsUtil;
-import ee.carlrobert.codegpt.telemetry.TelemetryAction;
 import org.jetbrains.annotations.NotNull;
 
 public class ClearChatWindowAction extends DumbAwareAction {
@@ -24,9 +25,7 @@ public class ClearChatWindowAction extends DumbAwareAction {
     try {
       onActionPerformed.run();
     } finally {
-      TelemetryAction.IDE_ACTION.createActionMessage()
-          .property("action", ActionType.CLEAR_CHAT_WINDOW.name())
-          .send();
+
     }
   }
 

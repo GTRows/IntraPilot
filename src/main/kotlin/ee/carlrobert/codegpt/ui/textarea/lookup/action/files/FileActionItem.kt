@@ -11,7 +11,6 @@ import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
 import ee.carlrobert.codegpt.ui.textarea.FileSearchSource
 import ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.AbstractLookupActionItem
-import ee.carlrobert.codegpt.ui.textarea.lookup.action.contextSuggestionTypeText
 
 class FileActionItem(
     private val project: Project,
@@ -24,7 +23,13 @@ class FileActionItem(
 
     override fun setPresentation(element: LookupElement, presentation: LookupElementPresentation) {
         super.setPresentation(element, presentation)
-        presentation.typeText = contextSuggestionTypeText(project, file)
+
+        val projectDir = project.guessProjectDir()
+        presentation.typeText = if (projectDir != null) {
+            VfsUtil.getRelativePath(file, projectDir) ?: file.path
+        } else {
+            file.path
+        }
         presentation.isTypeGrayed = true
     }
 

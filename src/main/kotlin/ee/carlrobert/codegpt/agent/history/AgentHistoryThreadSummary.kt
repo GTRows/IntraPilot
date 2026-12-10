@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.history
 
 import kotlin.time.Instant
@@ -16,5 +18,6 @@ data class AgentHistoryThreadSummary(
     val runCount: Int,
     val title: String,
     val preview: String,
-    val searchText: String = ""
+    val searchText: String = "",
+    val pinned: Boolean = false
 )

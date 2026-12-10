@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ai.koog.prompt.dsl.Prompt
 import ai.koog.prompt.dsl.PromptBuilder
 import ai.koog.prompt.dsl.prompt
@@ -12,7 +15,6 @@ import ee.carlrobert.codegpt.completions.CompletionRequestFactory.Companion.MAX_
 import ee.carlrobert.codegpt.completions.CompletionRequestFactory.Companion.RECENTLY_VIEWED_LINES
 import ee.carlrobert.codegpt.completions.factory.*
 import ee.carlrobert.codegpt.conversations.message.Message
-import ee.carlrobert.codegpt.mcp.McpToolPromptFormatter
 import ee.carlrobert.codegpt.nextedit.NextEditPromptUtil
 import ee.carlrobert.codegpt.settings.configuration.ChatMode
 import ee.carlrobert.codegpt.settings.prompts.*
@@ -43,19 +45,12 @@ interface CompletionRequestFactory {
         const val RECENTLY_VIEWED_LINES = 200
 
         @JvmStatic
+
         fun getFactory(serviceType: ServiceType): CompletionRequestFactory {
-            return when (serviceType) {
-                ServiceType.PROXYAI -> CodeGPTRequestFactory()
-                ServiceType.OPENAI -> OpenAIRequestFactory()
-                ServiceType.CUSTOM_OPENAI -> CustomOpenAIRequestFactory()
-                ServiceType.ANTHROPIC -> ClaudeRequestFactory()
-                ServiceType.GOOGLE -> GoogleRequestFactory()
-                ServiceType.MISTRAL -> MistralRequestFactory()
-                ServiceType.OLLAMA -> OllamaRequestFactory()
-                ServiceType.LLAMA_CPP -> LlamaRequestFactory()
-                ServiceType.INCEPTION -> InceptionRequestFactory()
-            }
+            require(serviceType == ServiceType.CUSTOM_OPENAI)
+            return CustomOpenAIRequestFactory()
         }
+
     }
 }
 
@@ -70,18 +65,15 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
                 system(systemPrompt)
             }
 
-            val currentMessageId = currentMessage.id
-            callParameters.conversation.messages.forEach { msg ->
-                val isCurrent = msg.id == currentMessageId
-                if (isCurrent && callParameters.retry) {
-                    return@forEach
-                }
-                if (isCurrent) {
-                    return@forEach
-                }
-
-                appendUserPrompt(msg.prompt)
-                appendAssistantAndToolState(msg)
+            val messages = callParameters.conversation.messages.asSequence()
+            val history = if (callParameters.retry) {
+                messages.takeWhile { it.id != currentMessage.id }
+            } else {
+                messages.filter { it.id != currentMessage.id }
+            }
+            history.forEach { message ->
+                appendUserPrompt(message.prompt)
+                appendAssistantAndToolState(message)
             }
 
             when (callParameters.requestType) {
@@ -117,7 +109,11 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
         callParameters: ChatCompletionParameters
     ) {
         val promptWithContext = getPromptWithFilesContext(callParameters)
-        val imageDetails = callParameters.imageDetails
+        val imageDetails = callParameters.imageDetails?.takeIf {
+            callParameters.message.imageFilePath?.let { path ->
+                runCatching { ModelFileAccess.requireAllowed(path) }.isSuccess
+            } ?: true
+        }
         if (imageDetails != null) {
             val format = imageDetails.mediaType
                 .substringAfter('/')
@@ -184,7 +180,9 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
     private fun buildKoogSystemPrompt(callParameters: ChatCompletionParameters): String {
         val promptsSettings = service<PromptsSettings>().state
         val filteredPrompts = service<FilteredPromptsService>()
-        val systemParts = mutableListOf<String>()
+        val systemParts = mutableListOf(
+            ee.carlrobert.codegpt.settings.GeneralSettings.getCurrentState().responseLanguage.instruction()
+        )
 
         when (callParameters.conversationType) {
             ConversationType.DEFAULT -> {
@@ -226,15 +224,7 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
             systemParts.add("Conversation history:\n$history")
         }
 
-        if (!callParameters.mcpTools.isNullOrEmpty() &&
-            callParameters.toolApprovalMode != ToolApprovalMode.BLOCK_ALL
-        ) {
-            val toolsPrompt =
-                McpToolPromptFormatter().formatToolsForSystemPrompt(callParameters.mcpTools!!)
-            if (toolsPrompt.isNotBlank()) {
-                systemParts.add(toolsPrompt)
-            }
-        }
+
 
         return systemParts.joinToString("\n\n").trim()
     }
@@ -296,7 +286,7 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
             systemPrompt = systemPrompt.replace("\n{{PROJECT_CONTEXT}}\n", "")
         }
 
-        val currentFileContent = try {
+        val currentFileContent = params.selectedText ?: try {
             params.filePath?.let { filePath ->
                 val virtualFile = LocalFileSystem.getInstance().findFileByPath(filePath)
                 virtualFile?.let { EditorUtil.getFileContent(it) }
@@ -314,13 +304,13 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
         val externalContext = buildString {
             val unique = mutableSetOf<String>()
             val hasRefs = params.referencedFiles
-                ?.filter { it.filePath != filePath }
+                ?.filter { it.filePath != filePath && runCatching { ModelFileAccess.requireAllowed(it.filePath) }.isSuccess }
                 ?.any { !it.fileContent.isNullOrBlank() } == true
 
             if (hasRefs) {
                 append("\n\n### Referenced Files")
                 params.referencedFiles
-                    .filter { it.filePath != filePath }
+                    .filter { it.filePath != filePath && runCatching { ModelFileAccess.requireAllowed(it.filePath) }.isSuccess }
                     .forEach {
                         if (!it.fileContent.isNullOrBlank() && unique.add(it.filePath)) {
                             append("\n\n```${it.fileExtension}:${it.filePath}\n")

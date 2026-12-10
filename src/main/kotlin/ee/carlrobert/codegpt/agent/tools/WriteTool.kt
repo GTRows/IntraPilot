@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -13,9 +15,13 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.PsiDocumentManager
+import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.truncateToolResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -28,11 +34,11 @@ import java.nio.file.Paths
  * Writes content to files, creating new files or overwriting existing ones.
  *
  * Uses IntelliJ's Document API for proper IDE integration with undo/redo support.
- * Handles both project files and external files with appropriate project context.
+ * Limits writes to approved text files within the project root.
  */
 class WriteTool(
     private val project: Project,
-    sessionId: String,
+    private val sessionId: String,
     hookManager: HookManager,
 ) : BaseTool<WriteTool.Args, WriteTool.Result>(
     workingDirectory = project.basePath ?: System.getProperty("user.dir"),
@@ -40,7 +46,7 @@ class WriteTool(
     description = """
         Writes content to a file, creating it if it doesn't exist or overwriting if it does.
 
-        This tool creates parent directories if they don't exist and handles both
+        This tool requires an existing parent directory inside the project and handles both
         new file creation and existing file overwrites.
 
         Parameters:
@@ -49,7 +55,7 @@ class WriteTool(
 
         Important notes:
         - Always use absolute paths
-        - Parent directories are created automatically
+        - Parent directories must already exist; linked and protected paths are denied
         - Existing files will be overwritten completely
         - Uses UTF-8 encoding by default
         - Binary content should be handled differently
@@ -95,134 +101,63 @@ class WriteTool(
         ) : Result()
     }
 
+    private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
+
+    internal suspend fun prepareApproval(args: Args): ProjectFileAccess.Mutation = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val access = ProjectFileAccess(project.basePath)
+        require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
+        require(args.content.isNotEmpty()) { "Content field is required and cannot be empty" }
+        access.capture(project, args.filePath, args, true) { args.content }
+    }
+
+    internal suspend fun executeApproved(args: Args, mutation: ProjectFileAccess.Mutation): Result {
+        currentCoroutineContext().ensureActive()
+        approved[args] = mutation
+        return try { execute(args) } finally { approved.remove(args) }
+    }
+
     override suspend fun doExecute(args: Args): Result {
-        if (args.content.isBlank()) {
-            return Result.Error(
-                filePath = args.filePath,
-                error = "Content field is required and cannot be empty"
-            )
-        }
-
         return try {
-            val file = resolveWriteTarget(args.filePath)
-            val filePath = file.absolutePath
-            val svc = project.service<ProxyAISettingsService>()
-            if (svc.isPathIgnored(args.filePath) || svc.isPathIgnored(filePath)) {
-                return Result.Error(
-                    filePath = filePath,
-                    error = "File not found: $filePath"
-                )
-            }
-
-            val parent = file.parentFile
-            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
-                return Result.Error(
-                    filePath = filePath,
-                    error = "Failed to create parent directories: ${parent.absolutePath}"
-                )
-            }
-
-            val isNewFile = !file.exists()
-
-            if (file.exists() && !file.canWrite()) {
-                return Result.Error(
-                    filePath = filePath,
-                    error = "File is not writable: $filePath"
-                )
-            }
-
-            val bytesWritten = args.content.toByteArray(StandardCharsets.UTF_8).size
-            val projectToUse = project
-
-            val normalizedPath = filePath.replace("\\", "/")
-            val fileUrl = "file://$normalizedPath"
-
-            // Never do filesystem IO or synchronous VFS refreshes on the EDT.
-            // If we can resolve a VirtualFile+Document, use the Document API for proper IDE integration.
-            val vfm = VirtualFileManager.getInstance()
-            val virtualFile = if (!isNewFile) {
-                vfm.findFileByUrl(fileUrl) ?: vfm.refreshAndFindFileByUrl(fileUrl)
-            } else {
-                vfm.findFileByUrl(fileUrl)
-            }
-
-            if (virtualFile != null) {
-                val document = withContext(Dispatchers.Default) {
-                    runReadAction { FileDocumentManager.getInstance().getDocument(virtualFile) }
-                }
-                if (document != null) {
-                    runInEdt {
-                        runWriteAction {
-                            document.setText(StringUtil.convertLineSeparators(args.content))
-                            PsiDocumentManager.getInstance(projectToUse).commitDocument(document)
-                            FileDocumentManager.getInstance().saveDocument(document)
-                        }
+            val job = currentCoroutineContext()
+            job.ensureActive()
+            val mutation = requireNotNull(approved.remove(args)) { "Fresh approval is required" }
+            require(mutation.claim(args)) { "Approval already consumed" }
+            val access = ProjectFileAccess(project.basePath)
+            require(!project.service<ProxyAISettingsService>().isPathIgnored(mutation.path.toString())) { "File is ignored" }
+            if (mutation.disk.exists) {
+                ProjectFileAccess.onEdt {
+                    com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                        require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
+                        val document = requireNotNull(mutation.document)
+                        job.ensureActive()
+                        document.setText(mutation.after)
+                        FileDocumentManager.getInstance().saveDocument(document)
+                        project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                     }
-                } else {
-                    // For non-document-backed files, fall back to plain IO and refresh the specific VirtualFile.
-                    withContext(Dispatchers.IO) {
-                        file.writeBytes(args.content.toByteArray(StandardCharsets.UTF_8))
-                    }
-                    VfsUtil.markDirtyAndRefresh(true, false, false, virtualFile)
                 }
             } else {
-                // Fallback for files not present in VFS (e.g., newly created or external paths).
-                withContext(Dispatchers.IO) {
-                    file.writeText(
-                        StringUtil.convertLineSeparators(args.content),
-                        StandardCharsets.UTF_8
-                    )
-                }
-
-                val lfs = LocalFileSystem.getInstance()
-                val parentVf = file.parentFile?.let { parent ->
-                    lfs.findFileByIoFile(parent) ?: lfs.refreshAndFindFileByIoFile(parent)
-                }
-                if (parentVf != null) {
-                    // Reload the directory children so the newly created file shows up.
-                    VfsUtil.markDirtyAndRefresh(true, false, true, parentVf)
-                } else {
-                    // As a last resort, refresh just the file path.
-                    lfs.refreshAndFindFileByIoFile(file)
+                ProjectFileAccess.onEdt {
+                    require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
+                    job.ensureActive()
+                    java.nio.file.Files.write(mutation.path, mutation.after.toByteArray(Charsets.UTF_8),
+                        java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                 }
             }
-
-            val action = if (isNewFile) "created" else "overwritten"
-
-            Result.Success(
-                filePath = filePath,
-                bytesWritten = bytesWritten,
-                isNewFile = isNewFile,
-                message = "File $action successfully. $bytesWritten bytes written."
-            )
-
-        } catch (e: Exception) {
-            Result.Error(
-                filePath = args.filePath,
-                error = "Failed to write file: ${e.message}"
-            )
+            if (!mutation.disk.exists) withContext(Dispatchers.IO) {
+                LocalFileSystem.getInstance().refreshAndFindFileByNioFile(mutation.path)
+            }
+            Result.Success(mutation.path.toString(), mutation.after.toByteArray(Charsets.UTF_8).size,
+                !mutation.disk.exists, "File written successfully")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.Error(args.filePath, error.message ?: "File operation failed")
         }
     }
 
-    private fun resolveWriteTarget(requestedPath: String): File {
-        val normalized = requestedPath.replace("\\", "/")
-        val projectBase = project.basePath ?: return File(normalized)
-        val projectPath = Paths.get(projectBase)
-
-        if (!File(normalized).isAbsolute) {
-            return projectPath.resolve(normalized).normalize().toFile()
-        }
-
-        val relativePath = normalized.removePrefix("/")
-        val asProjectRelative = projectPath.resolve(relativePath).normalize().toFile()
-        val asAbsolute = File(normalized)
-
-        if (!asAbsolute.exists() && asProjectRelative.parentFile?.exists() == true) {
-            return asProjectRelative
-        }
-
-        return asAbsolute
-    }
 
     override fun createDeniedResult(
         originalArgs: Args,

@@ -1,4 +1,5 @@
-// Modified for IntraPilot; see NOTICE.
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat;
 
 import static java.util.Objects.requireNonNull;
@@ -6,6 +7,7 @@ import static java.util.Objects.requireNonNull;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.ui.ComponentContainer;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowAnchor;
@@ -22,6 +24,7 @@ import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.jetbrains.annotations.NotNull;
 
 @Service(Service.Level.PROJECT)
@@ -107,19 +110,33 @@ public final class ChatToolWindowContentManager {
         .map(component -> (ChatToolWindowPanel) component);
   }
 
+  public static void closeConversationInOpenProjects(UUID id) {
+    for (var project : ProjectManager.getInstance().getOpenProjects()) {
+      var toolWindow = ToolWindowManager.getInstance(project).getToolWindow("ProxyAI");
+      if (toolWindow == null) {
+        continue;
+      }
+      for (var content : toolWindow.getContentManager().getContents()) {
+        if (content.getComponent() instanceof ChatToolWindowPanel panel) {
+          panel.getChatTabbedPane().closeConversation(id);
+        }
+      }
+    }
+  }
+
   public void resetAll() {
     tryFindChatTabbedPane().ifPresent(ChatToolWindowTabbedPane::clearAll);
   }
 
   public @NotNull ToolWindow getToolWindow() {
     var toolWindowManager = ToolWindowManager.getInstance(project);
-    var toolWindow = toolWindowManager.getToolWindow("IntraPilot");
+    var toolWindow = toolWindowManager.getToolWindow("ProxyAI");
     if (toolWindow != null) {
       return toolWindow;
     }
 
     var registeredToolWindow = toolWindowManager.registerToolWindow(
-        "IntraPilot",
+        "ProxyAI",
         true,
         ToolWindowAnchor.RIGHT);
     registeredToolWindow.setIcon(Icons.DefaultSmall);
@@ -130,7 +147,7 @@ public final class ChatToolWindowContentManager {
 
   private Optional<Content> tryFindFirstChatTabContent() {
     return Arrays.stream(getToolWindow().getContentManager().getContents())
-        .filter(content -> "Chat".equals(content.getTabName()))
+        .filter(content -> content.getComponent() instanceof ChatToolWindowPanel)
         .findFirst();
   }
 

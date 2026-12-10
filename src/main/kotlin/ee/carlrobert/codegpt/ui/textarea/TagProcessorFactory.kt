@@ -1,20 +1,23 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
-import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.EncodingManager
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.ConversationsState
 import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.diagnostics.ProjectDiagnosticsService
+import ee.carlrobert.codegpt.diagnostics.DIAGNOSTICS_ACCESS_DENIED
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport
 import ee.carlrobert.codegpt.ui.textarea.header.tag.*
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
-import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.util.GitUtil
 import java.util.*
 
@@ -23,13 +26,15 @@ object TagProcessorFactory {
     fun getProcessor(project: Project, tagDetails: TagDetails): TagProcessor {
         return when (tagDetails) {
             is FileTagDetails -> FileTagProcessor(project, tagDetails)
-            is SelectionTagDetails -> SelectionTagProcessor(project, tagDetails)
-            is EditorSelectionTagDetails -> EditorSelectionTagProcessor(project, tagDetails)
+            is SelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText)
+            is EditorSelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText)
+            is ComposerSymbolTagDetails -> TagProcessor { _, builder ->
+                if (tagDetails.selected) builder.append(renderComposerSymbol(project, tagDetails))
+            }
             is HistoryTagDetails -> ConversationTagProcessor(tagDetails)
             is PersonaTagDetails -> PersonaTagProcessor(tagDetails)
             is FolderTagDetails -> FolderTagProcessor(project, tagDetails)
             is WebTagDetails -> WebTagProcessor()
-            is McpTagDetails -> McpTagProcessor()
             is GitCommitTagDetails -> GitCommitTagProcessor(project, tagDetails)
             is CurrentGitChangesTagDetails -> CurrentGitChangesTagProcessor(project)
             is EditorTagDetails -> EditorTagProcessor(project, tagDetails)
@@ -37,8 +42,27 @@ object TagProcessorFactory {
             is EmptyTagDetails -> TagProcessor { _, _ -> }
             is CodeAnalyzeTagDetails -> TagProcessor { _, _ -> }
             is DiagnosticsTagDetails -> DiagnosticsTagProcessor(project, tagDetails)
+            is SelectedProblemTagDetails -> TagProcessor { _, builder ->
+                val diagnostics = project.service<ProjectDiagnosticsService>()
+                if (tagDetails.selected && diagnostics.selectedProblemPath(tagDetails.virtualFile) == tagDetails.relativePath) {
+                    builder.append("\n## Selected IDE Problem\n")
+                        .append("Location: ").append(tagDetails.location).append('\n')
+                    tagDetails.severity?.let { builder.append("Severity: ").append(it).append('\n') }
+                    builder.append("Message: ").append(tagDetails.description).append('\n')
+                }
+            }
         }
     }
+
+    private fun selectionProcessor(project: Project, file: VirtualFile, selectedText: String?) =
+        TagProcessor { _, builder ->
+            if (!selectedText.isNullOrEmpty() && file.isValid && file.isInLocalFileSystem &&
+                project.service<ProxyAISettingsService>().isVirtualFileVisible(file) &&
+                ModelFileAccess.projectPath(project, file.path) != null
+            ) {
+                builder.append(CompletionRequestUtil.formatCode(selectedText, file.path))
+            }
+        }
 
     internal fun appendReferencedFilePaths(
         project: Project,
@@ -72,39 +96,6 @@ class EditorTagProcessor(
 ) : TagProcessor {
     override fun process(message: Message, promptBuilder: StringBuilder) {
         TagProcessorFactory.appendReferencedFilePaths(project, message, listOf(tagDetails.virtualFile))
-    }
-}
-
-class SelectionTagProcessor(
-    private val project: Project,
-    private val tagDetails: SelectionTagDetails,
-) : TagProcessor {
-
-    override fun process(message: Message, promptBuilder: StringBuilder) {
-        val selectedText = runReadAction { EditorUtil.getSelectedEditorSelectedText(project) }
-        if (selectedText.isNullOrEmpty()) {
-            return
-        }
-
-        promptBuilder.append(
-            CompletionRequestUtil.formatCode(selectedText, tagDetails.virtualFile.path)
-        )
-    }
-}
-
-class EditorSelectionTagProcessor(
-    private val project: Project,
-    private val tagDetails: EditorSelectionTagDetails,
-) : TagProcessor {
-    override fun process(message: Message, promptBuilder: StringBuilder) {
-        val selectedText = runReadAction { EditorUtil.getSelectedEditorSelectedText(project) }
-        if (selectedText.isNullOrEmpty()) {
-            return
-        }
-
-        promptBuilder.append(
-            CompletionRequestUtil.formatCode(selectedText, tagDetails.virtualFile.path)
-        )
     }
 }
 
@@ -190,9 +181,7 @@ class CurrentGitChangesTagProcessor(
     }
 }
 
-class McpTagProcessor : TagProcessor {
-    override fun process(message: Message, promptBuilder: StringBuilder) {}
-}
+
 
 class ImageTagProcessor(
     private val tagDetails: ImageTagDetails
@@ -248,6 +237,7 @@ class DiagnosticsTagProcessor(
 
     override fun process(message: Message, promptBuilder: StringBuilder) {
         val diagnostics = diagnosticsService.collect(tagDetails.virtualFile, tagDetails.filter)
+        if (diagnostics.error == DIAGNOSTICS_ACCESS_DENIED) return
         if (diagnostics.content.isBlank() && diagnostics.error == null) {
             return
         }

@@ -1,12 +1,14 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.state
 
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.completions.CancellableRequest
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel.Companion.RESPONSE_EDITOR_STATE_KEY
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel.Companion.RESPONSE_EDITOR_DIFF_VIEWER_KEY
@@ -159,6 +161,6 @@ class EditorStateManager(private val project: Project) {
     }
 
     private fun getVirtualFile(filePath: String?): VirtualFile? {
-        return filePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
+        return ModelFileAccess.findProjectFile(project, filePath)
     }
 }

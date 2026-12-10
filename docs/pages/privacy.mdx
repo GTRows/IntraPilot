@@ -1,34 +1,28 @@
 ---
-title: Privacy & Security
-description: How ProxyAI handles your data and code.
+title: IntraPilot Privacy and Security
+description: Data used by IntraPilot and where it is processed.
 ---
 
-# Privacy & Security
+{/* Modified by the IntraPilot contributors. */}
 
-Your privacy and the security of your code are important to us. This page explains how ProxyAI handles your data.
+# IntraPilot Privacy and Security
 
-**Your Code and Data Ownership**
+IntraPilot uses the model service your organization hosts and approves. The plugin sends the prompts, conversation context, and code or tool results needed for a request to that configured service. Your organization determines its service's logging, retention, and model training policies.
 
-Your code always belongs to you. We operate with Zero Data Retention for proprietary code by default, meaning we do not store it on our servers unless you explicitly opt in to specific improvement programs. By default, we do not use your code to train our AI models.
+Inline help defaults to the editor selection toolbar. Select code, open **IntraPilot**, and submit a request to send the selection and your instructions to the approved model. Under **Chat and Editor**, you can choose **Standalone line comments (automatic)** as the inline help trigger and enable Autocomplete for your connection. Typing a standalone line comment can then send nearby code to that model. Git diff context is a separate opt-in for these editor features.
 
-**How We Process Your Data**
+AI method name suggestions are off by default. You can enable them under **Chat and Editor** and select an approved **Name lookups** model. When IntelliJ asks for suggestions during a rename, the plugin can send the relevant method code from the current project to that model.
 
-Data handling varies depending on the feature you use:
+## Data on your workstation
 
-*   **Chat & Autocomplete:** When you use Chat or Autocomplete, we first route your input (messages or relevant code context) through our secure backend systems. Then, we send it to the AI model provider you selected (like OpenAI, Anthropic, or the default ProxyAI Cloud service). Responses are routed back through our system to you.
-*   **Next Edits:** For the Next Edits feature, we send relevant code snippets from your editor directly to an AI model that we host ourselves. These snippets are processed solely to generate suggestions.
+Regular Chat and Agent history stays in the IDE profile or project state, depending on the feature. Temporary sessions keep their session history in memory. File changes you approve during a temporary session still apply to the project. API keys are stored with the IDE's credential store when required by a connection.
 
-**Third-Party Provider Policies**
+If you enable collection, Usage keeps daily response counts and server-reported token totals on the workstation, grouped by model and feature. It does not store source code, prompts, responses, or credentials in the Usage ledger. The control is in **Settings > Tools > IntraPilot > Usage > Collection settings**. Disabling collection stops new records and preserves existing counts. IntraPilot does not transmit these records to the publisher.
 
-When you configure ProxyAI to use third-party AI providers (like OpenAI or Anthropic directly with your own API key), their specific data handling policies apply to the data sent to them (including Chat and Autocomplete data). You should review their terms:
+## Approved services
 
-*   **OpenAI:** May retain prompts for up to 30 days for trust and safety monitoring. Review [OpenAI’s enterprise privacy policy](https://openai.com/enterprise-privacy).
-*   **Anthropic:** May retain prompts if flagged during trust and safety reviews. Consult [Anthropic’s privacy policy](https://www.anthropic.com/legal/privacy).
+Optional context integrations read from separately approved self-hosted Bitbucket, Confluence, GitHub Enterprise Server, or GitLab instances. When you attach an integration result to a request, that context can be sent to your approved model service. The integration credential authenticates only to its integration service and is not part of the model request.
 
-**Usage Information and Product Improvement**
+IntraPilot has no public model provider, fallback service, publisher telemetry, or publisher account. The IDE, the model host, and any enabled integration service have their own data and network policies.
 
-To improve ProxyAI, we collect basic, non-identifying telemetry data, such as the number of requests made for different features. We analyze this usage data to enhance the product and prioritize new features.
-
-Separately, you have the option to help us improve our code assistance features. If you choose to opt-in to the setting "Help ProxyAI improve its products by sharing your code inputs and completions," we will collect code snippets you provide to **Next Edits**, along with the suggestions generated. We use this data solely to improve the quality and relevance of these specific features.
-
-**Important:** This opt-in data sharing setting **is disabled by default** and **only applies to Next Edits**. We **never** collect your chat messages for product improvement purposes, regardless of your opt-in preference for code assistance features.
+For plugin privacy and security questions, use the [IntraPilot project](https://github.com/GTRows/IntraPilot). Share only synthetic examples in public reports.

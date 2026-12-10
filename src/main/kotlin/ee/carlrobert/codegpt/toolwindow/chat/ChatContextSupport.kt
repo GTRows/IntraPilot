@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.CodeGPTKeys
@@ -45,7 +48,9 @@ object ChatContextSupport {
     @JvmStatic
     fun collectVisibleFiles(project: Project, inputFiles: List<VirtualFile>): List<VirtualFile> {
         val settingsService = project.getService(ProxyAISettingsService::class.java)
-        return collectVisibleFiles(inputFiles, settingsService)
+        val visibleFiles = LinkedHashSet<VirtualFile>()
+        inputFiles.forEach { appendVisibleFiles(project, it, settingsService, visibleFiles) }
+        return visibleFiles.toList()
     }
 
     @JvmStatic
@@ -61,30 +66,24 @@ object ChatContextSupport {
         }
     }
 
-    private fun collectVisibleFiles(
-        inputFiles: List<VirtualFile>,
-        settingsService: ProxyAISettingsService
-    ): List<VirtualFile> {
-        val visibleFiles = LinkedHashSet<VirtualFile>()
-        inputFiles.forEach { appendVisibleFiles(it, settingsService, visibleFiles) }
-        return visibleFiles.toList()
-    }
-
     private fun appendVisibleFiles(
+        project: Project,
         file: VirtualFile,
         settingsService: ProxyAISettingsService,
         output: LinkedHashSet<VirtualFile>
     ) {
-        if (!file.isValid || !settingsService.isVirtualFileVisible(file)) {
+        if (!file.isValid || !ModelFileAccess.isAllowed(file) || !settingsService.isVirtualFileVisible(file)) {
             return
         }
+        val isProjectRoot = file.isDirectory && file.path == project.basePath
+        if (!isProjectRoot && ModelFileAccess.projectPath(project, file.path) == null) return
         if (!file.isDirectory) {
             output.add(file)
             return
         }
 
         file.children.forEach { child ->
-            appendVisibleFiles(child, settingsService, output)
+            appendVisibleFiles(project, child, settingsService, output)
         }
     }
 

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.ui;
 
 import static ee.carlrobert.codegpt.util.MarkdownUtil.convertMdToHtml;
@@ -19,8 +21,6 @@ import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.VerticalFlowLayout;
 import com.intellij.openapi.util.Disposer;
-import com.intellij.openapi.util.io.FileUtil;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.components.JBLabel;
@@ -37,7 +37,7 @@ import ee.carlrobert.codegpt.settings.GeneralSettingsConfigurable;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
 import ee.carlrobert.codegpt.settings.models.ModelSettings;
 import ee.carlrobert.codegpt.settings.service.ServiceType;
-import ee.carlrobert.codegpt.telemetry.TelemetryAction;
+import ee.carlrobert.codegpt.toolwindow.chat.ChatFontSize;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.header.DefaultHeaderPanel;
@@ -53,14 +53,13 @@ import ee.carlrobert.codegpt.toolwindow.chat.parser.SseMessageParser;
 import ee.carlrobert.codegpt.toolwindow.chat.parser.Text;
 import ee.carlrobert.codegpt.toolwindow.chat.parser.Thinking;
 import ee.carlrobert.codegpt.toolwindow.ui.ResponseBodyProgressPanel;
-import ee.carlrobert.codegpt.toolwindow.ui.WebpageList;
-import ee.carlrobert.codegpt.ui.ThinkingPanel;
+import ee.carlrobert.codegpt.ui.ThoughtProcessPanel;
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess;
 import ee.carlrobert.codegpt.ui.UIUtil;
 import ee.carlrobert.codegpt.ui.hover.PsiLinkHoverPreview;
 import ee.carlrobert.codegpt.util.EditorUtil;
 import java.awt.BorderLayout;
 import java.util.Locale;
-import java.util.Objects;
 import javax.swing.DefaultListModel;
 import javax.swing.JComponent;
 import javax.swing.JEditorPane;
@@ -73,24 +72,23 @@ import org.jetbrains.annotations.NotNull;
 public class ChatMessageResponseBody extends JPanel {
 
   private static final Logger LOG = Logger.getInstance(ChatMessageResponseBody.class);
+  private static final int MAX_LIVE_THINKING_LENGTH = 12_000;
 
   private final Project project;
   private final Disposable parentDisposable;
   private final SseMessageParser streamOutputParser;
   private final boolean readOnly;
   private final boolean compact;
-  private final DefaultListModel<WebSearchEventDetails> webpageListModel = new DefaultListModel<>();
-  private final WebpageList webpageList = new WebpageList(webpageListModel);
+  private boolean useChatFontSize;
   private final ResponseBodyProgressPanel progressPanel = new ResponseBodyProgressPanel();
   private final JPanel contentPanel =
       new JPanel(new VerticalFlowLayout(VerticalFlowLayout.TOP, 0, 4, true, false));
   private final StringBuilder accumulatedThinking = new StringBuilder();
 
-  private ThinkingPanel currentThinkingPanel;
   private ResponseEditorPanel currentlyProcessedEditorPanel;
   private MermaidResponsePanel currentlyProcessedMermaidPanel;
   private JEditorPane currentlyProcessedTextPane;
-  private JPanel webpageListPanel;
+  private ThoughtProcessPanel activeThinkingPanel;
 
   public ChatMessageResponseBody(Project project, boolean compact, Disposable parentDisposable) {
     this(project, false, compact, false, false, false, parentDisposable);
@@ -116,17 +114,8 @@ public class ChatMessageResponseBody extends JPanel {
     contentPanel.setOpaque(false);
     add(contentPanel, BorderLayout.CENTER);
 
-    if (ModelSettings.getInstance().getServiceForFeature(FeatureType.CHAT)
-        == ServiceType.PROXYAI) {
-      if (withProgress) {
-        contentPanel.add(progressPanel);
-      }
+    if (withProgress) contentPanel.add(progressPanel);
 
-      if (webSearchIncluded) {
-        webpageListPanel = createWebpageListPanel(webpageList);
-        contentPanel.add(webpageListPanel);
-      }
-    }
   }
 
   public ChatMessageResponseBody withResponse(@NotNull String response) {
@@ -142,15 +131,20 @@ public class ChatMessageResponseBody extends JPanel {
         currentlyProcessedEditorPanel = null;
         currentlyProcessedMermaidPanel = null;
       }
-      finishThinkingSection(false);
+      finishCurrentThinking();
     } catch (Exception e) {
       LOG.error("Something went wrong while processing input", e);
     }
     return this;
   }
 
+  public ChatMessageResponseBody withChatFontSize() {
+    useChatFontSize = true;
+    return this;
+  }
+
   public void addToolStatusPanel(JComponent component) {
-    finishThinkingSection(false);
+    finishCurrentThinking();
     finishCurrentStreamingSection();
     streamOutputParser.startNewVisualSection();
     contentPanel.add(component);
@@ -169,15 +163,25 @@ public class ChatMessageResponseBody extends JPanel {
     }
   }
 
-  public void appendThinking(String partialThinking) {
-    if (partialThinking.isEmpty()) {
+  public void appendThinking(String text) {
+    if (text.isEmpty()) {
       return;
     }
+    appendThinkingDelta(accumulatedThinking.length() == 0 ? text : "\n" + text);
+  }
 
-    if (accumulatedThinking.length() > 0) {
-      accumulatedThinking.append('\n');
+  public void appendThinkingDelta(String text) {
+    int length = Math.min(text.length(), MAX_LIVE_THINKING_LENGTH - accumulatedThinking.length());
+    if (length <= 0) {
+      return;
     }
-    accumulatedThinking.append(partialThinking);
+    if (length < text.length() && Character.isHighSurrogate(text.charAt(length - 1))) {
+      length--;
+    }
+    if (length == 0) {
+      return;
+    }
+    accumulatedThinking.append(text, 0, length);
     processThinkingOutput(accumulatedThinking.toString());
     revalidate();
     repaint();
@@ -204,23 +208,11 @@ public class ChatMessageResponseBody extends JPanel {
   }
 
   public void displayQuotaExceeded() {
-    String message = "You exceeded your current quota, please check your plan and billing details, "
-        + "or <a href=\"#CHANGE_PROVIDER\">change</a> to a different LLM provider.";
-    displayErrorMessage(message, e -> {
-      if (e.getEventType() == ACTIVATED) {
-        ShowSettingsUtil.getInstance()
-            .showSettingsDialog(project, GeneralSettingsConfigurable.class);
-        TelemetryAction.IDE_ACTION.createActionMessage()
-            .property("action", ActionType.CHANGE_PROVIDER.name())
-            .send();
-      }
-    });
+    displayError("The configured internal server declined this request.");
   }
 
-  public void displayCreditsExhausted() {
-    String message = "You’ve used all your ProxyAI credits. <a href=\"https://tryproxy.io/dashboard/billing\">Get more credits</a> to continue.";
-    displayErrorMessage(message, UIUtil::handleHyperlinkClicked);
-  }
+
+
 
   public void displayError(String message) {
     displayErrorMessage(message, null);
@@ -229,19 +221,7 @@ public class ChatMessageResponseBody extends JPanel {
   public void handleCodeGPTEvent(CodeGPTEvent codegptEvent) {
     ApplicationManager.getApplication().invokeLater(() -> {
       var event = codegptEvent.getEvent();
-      if (event.getDetails() instanceof WebSearchEventDetails webSearchEventDetails) {
-        displayWebSearchItem(webSearchEventDetails);
-        return;
-      }
       switch (event.getType()) {
-        case WEB_SEARCH_ITEM -> {
-          if (event.getDetails() instanceof WebSearchEventDetails details) {
-            displayWebSearchItem(details);
-          }
-        }
-        case ANALYZE_WEB_DOC_STARTED -> showWebDocsProgress();
-        case ANALYZE_WEB_DOC_COMPLETED -> completeWebDocsProgress(event.getDetails());
-        case ANALYZE_WEB_DOC_FAILED -> failWebDocsProgress(event.getDetails());
         case PROCESS_CONTEXT -> progressPanel.updateProgressDetails(event.getDetails());
         default -> {
         }
@@ -256,16 +236,19 @@ public class ChatMessageResponseBody extends JPanel {
   }
 
   public void finishThinking() {
-    ApplicationManager.getApplication().invokeLater(() -> {
-      finishThinkingSection(false);
-    });
+    var application = ApplicationManager.getApplication();
+    if (application.isDispatchThread()) {
+      finishCurrentThinking();
+    } else {
+      application.invokeLater(this::finishCurrentThinking);
+    }
   }
 
   public void clear() {
     contentPanel.removeAll();
     streamOutputParser.clear();
+    activeThinkingPanel = null;
     accumulatedThinking.setLength(0);
-    currentThinkingPanel = null;
 
     // Reset for the next incoming message
     prepareProcessingText(true);
@@ -278,9 +261,6 @@ public class ChatMessageResponseBody extends JPanel {
 
   private void displayErrorMessage(String message, HyperlinkListener hyperlinkListener) {
     ApplicationManager.getApplication().invokeLater(() -> {
-      if (webpageListPanel != null) {
-        webpageListPanel.setVisible(false);
-      }
 
       String formattedMessage = format(
           "<html><p style=\"margin-top: 4px; margin-bottom: 8px;\">%s</p></html>", message);
@@ -310,26 +290,19 @@ public class ChatMessageResponseBody extends JPanel {
   private void processThinkingOutput(String thoughtProcess) {
     progressPanel.setVisible(false);
 
-    if (currentThinkingPanel == null || currentThinkingPanel.isFinished()) {
-      currentThinkingPanel = new ThinkingPanel();
-      contentPanel.add(currentThinkingPanel);
+    if (activeThinkingPanel == null) {
+      activeThinkingPanel = new ThoughtProcessPanel();
+      contentPanel.add(activeThinkingPanel);
     }
-    currentThinkingPanel.updateText(thoughtProcess);
-    contentPanel.revalidate();
-    contentPanel.repaint();
+    activeThinkingPanel.updateText(thoughtProcess);
   }
 
-  private void finishThinkingSection(boolean resetStreamingSection) {
-    if (currentThinkingPanel != null && !currentThinkingPanel.isFinished()) {
-      currentThinkingPanel.setFinished();
+  private void finishCurrentThinking() {
+    if (activeThinkingPanel != null) {
+      activeThinkingPanel.setFinished();
+      activeThinkingPanel = null;
     }
-    currentThinkingPanel = null;
     accumulatedThinking.setLength(0);
-    if (resetStreamingSection) {
-      finishCurrentStreamingSection();
-    }
-    contentPanel.revalidate();
-    contentPanel.repaint();
   }
 
   private void processResponse(Segment item, boolean caretVisible) {
@@ -338,9 +311,7 @@ public class ChatMessageResponseBody extends JPanel {
       return;
     }
 
-    if (currentThinkingPanel != null && !currentThinkingPanel.isFinished()) {
-      finishThinkingSection(true);
-    }
+    finishCurrentThinking();
 
     if (item instanceof CodeEnd) {
       if (currentlyProcessedEditorPanel != null) {
@@ -489,12 +460,6 @@ public class ChatMessageResponseBody extends JPanel {
     }
   }
 
-  private void displayWebSearchItem(WebSearchEventDetails details) {
-    webpageListModel.addElement(details);
-    webpageList.revalidate();
-    webpageList.repaint();
-  }
-
   private void showWebDocsProgress() {
     progressPanel.updateProgressContainer(
         CodeGPTBundle.get("chatMessageResponseBody.webDocs.startProgress.label"),
@@ -518,14 +483,20 @@ public class ChatMessageResponseBody extends JPanel {
 
   private JTextPane createTextPane(String text, boolean caretVisible) {
     var textPane = UIUtil.createTextPane(text, false, event -> {
-      if (FileUtil.exists(event.getDescription()) && ACTIVATED.equals(event.getEventType())) {
-        VirtualFile file = LocalFileSystem.getInstance().findFileByPath(event.getDescription());
-        FileEditorManager.getInstance(project).openFile(Objects.requireNonNull(file), true);
+      if (!ACTIVATED.equals(event.getEventType())) {
+        return;
+      }
+      VirtualFile file = ModelFileAccess.findProjectFile(project, event.getDescription());
+      if (file != null) {
+        FileEditorManager.getInstance(project).openFile(file, true);
         return;
       }
 
       UIUtil.handleHyperlinkClicked(event);
     });
+    if (useChatFontSize) {
+      ChatFontSize.enableFor(textPane);
+    }
     if (caretVisible) {
       textPane.getCaret().setVisible(true);
       textPane.setCaretPosition(textPane.getDocument().getLength());
@@ -565,18 +536,4 @@ public class ChatMessageResponseBody extends JPanel {
     ), ActionPlaces.EDITOR_POPUP);
   }
 
-  private static JPanel createWebpageListPanel(WebpageList webpageList) {
-    var title = new JPanel(new BorderLayout());
-    title.setOpaque(false);
-    title.setBorder(JBUI.Borders.empty(8, 0));
-    title.add(new JBLabel(CodeGPTBundle.get("chatMessageResponseBody.webPages.title"))
-        .withFont(JBUI.Fonts.miniFont()), BorderLayout.LINE_START);
-    var listPanel = new JPanel(new BorderLayout());
-    listPanel.add(webpageList, BorderLayout.LINE_START);
-
-    var panel = new JPanel(new BorderLayout());
-    panel.add(title, BorderLayout.NORTH);
-    panel.add(listPanel, BorderLayout.CENTER);
-    return panel;
-  }
 }

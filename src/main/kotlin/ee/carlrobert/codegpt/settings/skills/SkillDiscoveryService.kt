@@ -1,11 +1,18 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.skills
 
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
+import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
+import java.nio.ByteBuffer
+import java.nio.file.LinkOption
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 import kotlin.io.path.relativeToOrNull
 
@@ -15,32 +22,65 @@ class SkillDiscoveryService(private val project: Project) {
     companion object {
         private const val SKILLS_DIRECTORY = ".proxyai/skills"
         private const val SKILL_FILE_NAME = "SKILL.md"
+        private const val BUNDLED_SOURCE = "IntraPilot built-in"
+        private val projectSkillDirectories = listOf(SKILLS_DIRECTORY, ".intrapilot/skills", ".agents/skills")
+        private val builtInSkills = listOf(
+            SkillDescriptor("project-overview", "Project overview", "Explain the project with source evidence.",
+                "Read the README and relevant build manifests. Explain what the project does, its framework and entry points. Cite the files inspected.", BUNDLED_SOURCE),
+            SkillDescriptor("find-callers", "Find method callers", "Find resolved references to a named Java method.",
+                "Search the exact method name, read its declaration, and use IntelliJSearch in callers mode. Give file and line locations for resolved references.", BUNDLED_SOURCE),
+            SkillDescriptor("review-changes", "Review code changes", "Review an attached or selected diff.",
+                "Review the supplied diff for correctness, regressions, security issues, and missing tests. Report actionable findings with locations. Ask the user to attach the diff if it is missing.", BUNDLED_SOURCE)
+        )
     }
 
     private val logger = thisLogger()
 
-    fun listSkills(): List<SkillDescriptor> {
-        val rootPath = project.basePath?.let { Path.of(it) } ?: return emptyList()
-        val skillsRoot = rootPath.resolve(SKILLS_DIRECTORY)
-        if (!Files.exists(skillsRoot) || !Files.isDirectory(skillsRoot)) return emptyList()
+    fun listSkills(): List<SkillDescriptor> = listProjectSkills(listOf(SKILLS_DIRECTORY))
 
-        val skillFiles = Files.walk(skillsRoot).use { stream ->
-            stream
-                .filter { path ->
-                    Files.isRegularFile(path) &&
-                            path.fileName.toString().equals(SKILL_FILE_NAME, ignoreCase = true)
+    fun listAvailableSkills(): List<SkillDescriptor> =
+        (listProjectSkills(projectSkillDirectories) + builtInSkills)
+            .distinctBy { it.name.lowercase(Locale.ROOT) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+    internal fun slashCommands(prefix: String): List<SkillDescriptor> = listAvailableSkills().filter {
+        it.name.matches(Regex("[A-Za-z0-9_-]+")) && it.name.startsWith(prefix, ignoreCase = true)
+    }
+
+    private fun listProjectSkills(directories: List<String>): List<SkillDescriptor> {
+        val root = project.basePath?.let { Path.of(it) } ?: return emptyList()
+        fun isLocal(path: Path): Boolean = runCatching { ModelFileAccess.requireAllowed(path.toString()) }.isSuccess
+
+        fun discover(directory: Path): List<SkillDescriptor> {
+            if (!isLocal(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+            val children = try {
+                Files.list(directory).use { stream -> stream.sorted().toList() }
+            } catch (_: java.io.IOException) {
+                return emptyList()
+            }
+            return children.flatMap { path ->
+                if (!isLocal(path)) return@flatMap emptyList()
+                when {
+                    Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) -> discover(path)
+                    path.fileName.toString().equals(SKILL_FILE_NAME, ignoreCase = true) &&
+                        Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) -> listOfNotNull(parseSkillFile(path, root))
+                    else -> emptyList()
                 }
-                .toList()
+            }
         }
 
-        return skillFiles.mapNotNull { file ->
-            parseSkillFile(file, rootPath)
-        }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        return directories.flatMap { directory -> discover(root.resolve(directory)) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
     private fun parseSkillFile(skillFile: Path, projectRoot: Path): SkillDescriptor? {
         return try {
-            val raw = Files.readString(skillFile)
+            ModelFileAccess.requireAllowed(skillFile.toString())
+            val bytes = Files.newInputStream(skillFile, LinkOption.NOFOLLOW_LINKS).use {
+                it.readNBytes(ProjectFileAccess.MAX_BYTES + 1)
+            }
+            require(bytes.size <= ProjectFileAccess.MAX_BYTES) { "Skill file is too large" }
+            val raw = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
             val (frontmatter, body) = extractFrontmatter(raw)
             val name = frontmatter["name"]?.takeIf { it.isNotBlank() } ?: run {
                 logger.warn("Skipping skill without required 'name' in: $skillFile")
@@ -53,7 +93,7 @@ class SkillDiscoveryService(private val project: Project) {
             val title = frontmatter["title"]?.takeIf { it.isNotBlank() }
                 ?: extractTitleFromBody(body)
                 ?: name
-            val relativePath = skillFile.relativeToOrNull(projectRoot)?.toString() ?: skillFile.name
+            val relativePath = skillFile.relativeToOrNull(projectRoot)?.invariantSeparatorsPathString ?: skillFile.name
             SkillDescriptor(
                 name = name,
                 title = title,
@@ -62,7 +102,7 @@ class SkillDiscoveryService(private val project: Project) {
                 relativePath = relativePath
             )
         } catch (e: Exception) {
-            logger.warn("Failed to parse skill file: $skillFile", e)
+            logger.warn("Failed to parse skill file: ${e.javaClass.simpleName}")
             null
         }
     }

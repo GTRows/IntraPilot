@@ -1,8 +1,11 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.core.agent.GraphAIAgentService
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.dsl.extension.HistoryCompressionStrategy
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.features.tokenizer.feature.MessageTokenizer
@@ -15,12 +18,8 @@ import ee.carlrobert.codegpt.agent.AgentEvents
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.clients.shouldStream
 import ee.carlrobert.codegpt.agent.koogJsonSerializer
-import ee.carlrobert.codegpt.agent.strategy.CODE_AGENT_COMPRESSION
 import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
-import ee.carlrobert.codegpt.mcp.McpTool
-import ee.carlrobert.codegpt.mcp.McpToolAliasResolver
-import ee.carlrobert.codegpt.mcp.McpToolCallHandler
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
@@ -42,20 +41,9 @@ internal object AgentCompletionRunner : CompletionRunner {
     }
 
     private fun executeChat(request: CompletionRunnerRequest.Chat): CancellableRequest {
-        val availableTools = request.callParameters.mcpTools
-            ?.takeIf {
-                it.isNotEmpty() && request.callParameters.toolApprovalMode != ToolApprovalMode.BLOCK_ALL
-            }
-            ?: emptyList()
         val messageBuilder = StringBuilder()
         val stream = shouldStreamAgentToolLoop(request)
-        val toolCallHandler = request.project.let { McpToolCallHandler.getInstance(it) }
-        val toolRegistry = createToolRegistry(
-            callParameters = request.callParameters,
-            mcpTools = availableTools,
-            toolCallHandler = toolCallHandler,
-            onToolCallUIUpdate = request.onToolCallUIUpdate
-        )
+        val toolRegistry = ToolRegistry {}
 
         val events = object : AgentEvents {
             override fun onTextReceived(text: String) {
@@ -68,11 +56,7 @@ internal object AgentCompletionRunner : CompletionRunner {
             override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
         }
 
-        val asyncRequest = AsyncRequestContext {
-            val conversationId = request.callParameters.conversation.id
-            toolCallHandler.cancelPendingApprovals(conversationId)
-            toolCallHandler.cancelExecutions(conversationId)
-        }
+        val asyncRequest = AsyncRequestContext {}
         val scope = asyncRequest.scope
         request.eventListener.onOpen()
 
@@ -87,7 +71,7 @@ internal object AgentCompletionRunner : CompletionRunner {
                         pendingMessageQueue = ArrayDeque<MessageWithContext>(),
                         historyCompressionConfig = HistoryCompressionConfig(
                             isLimitExceeded = { _, _ -> false },
-                            compressionStrategy = CODE_AGENT_COMPRESSION
+                            compressionStrategy = HistoryCompressionStrategy.NoCompression
                         ),
                         events = events,
                         sessionId = request.callParameters.sessionId?.toString()
@@ -161,7 +145,6 @@ internal object AgentCompletionRunner : CompletionRunner {
             } finally {
                 runCatching {
                     request.executor.close()
-                    toolCallHandler.clearConversationState(request.callParameters.conversation.id)
                     scope.cancel()
                 }
             }
@@ -171,54 +154,9 @@ internal object AgentCompletionRunner : CompletionRunner {
         return asyncRequest.cancellableRequest
     }
 
-    internal fun shouldStreamAgentToolLoop(request: CompletionRunnerRequest.Chat): Boolean {
-        val provider = request.serviceType
-        return when (provider) {
-            ServiceType.CUSTOM_OPENAI -> {
-                val selectedServiceId = service<ModelSettings>()
-                    .getModelSelectionForFeature(request.callParameters.featureType)
-                    .serviceId
-                service<CustomServicesSettings>()
-                    .state.services
-                    .firstOrNull { it.id == selectedServiceId }
-                    ?.chatCompletionSettings
-                    ?.shouldStream()
-                    ?: false
-            }
-
-            ServiceType.GOOGLE -> false
-            else -> true
-        }
+    private fun shouldStreamAgentToolLoop(request:CompletionRunnerRequest.Chat):Boolean {
+        return service<CustomServicesSettings>().customServiceStateForFeatureType(ee.carlrobert.codegpt.settings.service.FeatureType.CHAT).chatCompletionSettings.shouldStream()
     }
 
-    private fun createToolRegistry(
-        callParameters: ChatCompletionParameters,
-        mcpTools: List<McpTool>,
-        toolCallHandler: McpToolCallHandler?,
-        onToolCallUIUpdate: (JPanel) -> Unit
-    ): ToolRegistry {
-        if (mcpTools.isEmpty() || toolCallHandler == null) {
-            return ToolRegistry {}
-        }
 
-        val aliases = McpToolAliasResolver.resolve(
-            items = mcpTools,
-            toolName = { it.name },
-            scopeName = { it.serverId }
-        )
-
-        return ToolRegistry {
-            aliases.forEach { (tool, alias) ->
-                tool(
-                    McpToolAdapter(
-                        tool = tool,
-                        exposedName = alias,
-                        callParameters = callParameters,
-                        toolCallHandler = toolCallHandler,
-                        onToolCallUIUpdate = onToolCallUIUpdate
-                    )
-                )
-            }
-        }
-    }
 }

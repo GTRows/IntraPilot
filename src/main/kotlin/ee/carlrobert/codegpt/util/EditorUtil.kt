@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.util
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.runReadAction
@@ -54,6 +57,7 @@ object EditorUtil {
         val updateDocumentRunnable = Runnable {
             application.runWriteAction {
                 WriteCommandAction.runWriteCommandAction(editor.project) {
+                    ModelFileAccess.requireAllowed(document)
                     document.replaceString(
                         0,
                         document.textLength,
@@ -98,6 +102,7 @@ object EditorUtil {
     fun getOpenFiles(project: Project): List<FileDetails> {
         val fileDocumentManager = FileDocumentManager.getInstance()
         return FileEditorManager.getInstance(project).openFiles
+            .filter { ModelFileAccess.isAllowed(it) }
             .mapNotNull {
                 runReadAction {
                     FileDetails().apply {
@@ -115,6 +120,7 @@ object EditorUtil {
     @JvmStatic
     fun getSelectedEditorSelectedText(project: Project): String? {
         val selectedEditor = getSelectedEditor(project)
+        if (selectedEditor != null && runCatching { ModelFileAccess.requireAllowed(selectedEditor.document) }.isFailure) return null
         return selectedEditor?.selectionModel?.selectedText
     }
 
@@ -137,6 +143,7 @@ object EditorUtil {
 
     fun String.adjustWhitespaces(editor: Editor): String {
         val document = editor.document
+        ModelFileAccess.requireAllowed(document)
         val adjustedLine = runReadAction {
             val lineNumber = document.getLineNumber(editor.caretModel.offset)
             val editorLine = document.getText(
@@ -159,6 +166,7 @@ object EditorUtil {
         startOffset: Int,
         endOffset: Int
     ) {
+        ModelFileAccess.requireAllowed(document)
         val psiDocumentManager = PsiDocumentManager.getInstance(project)
         psiDocumentManager.commitDocument(document)
         psiDocumentManager.getPsiFile(document)?.let { file ->
@@ -175,6 +183,7 @@ object EditorUtil {
         editor.project?.let { project ->
             runUndoTransparentWriteAction {
                 val document = editor.document
+                ModelFileAccess.requireAllowed(document)
                 document.replaceString(
                     startOffset,
                     endOffset,
@@ -195,6 +204,7 @@ object EditorUtil {
 
     @JvmStatic
     fun getFileContent(virtualFile: VirtualFile): String {
+        ModelFileAccess.requireAllowed(virtualFile)
         return try {
             val fileDocumentManager = FileDocumentManager.getInstance()
             return runReadAction {
@@ -203,6 +213,7 @@ object EditorUtil {
             }
         } catch (e: Exception) {
             try {
+                ModelFileAccess.requireAllowed(virtualFile)
                 virtualFile.readText()
             } catch (_: Exception) {
                 ""
@@ -212,11 +223,13 @@ object EditorUtil {
 
     @JvmStatic
     fun writeDocumentContent(project: Project, virtualFile: VirtualFile, content: String): Boolean {
+        ModelFileAccess.requireAllowed(virtualFile)
         val document = runReadAction {
             FileDocumentManager.getInstance().getDocument(virtualFile)
         } ?: return false
 
         WriteCommandAction.runWriteCommandAction(project) {
+            ModelFileAccess.requireAllowed(document)
             document.setText(content)
             FileDocumentManager.getInstance().saveDocument(document)
         }

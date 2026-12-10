@@ -1,34 +1,27 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
 import ai.koog.agents.core.agent.exception.AIAgentStuckInTheNodeException
 import ai.koog.http.client.KoogHttpClientException
-import com.agentclientprotocol.model.PlanEntry
-import com.agentclientprotocol.model.PlanEntryStatus
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
-import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.agent.*
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.agent.tools.*
-import ee.carlrobert.codegpt.agent.tools.ide.*
 import ee.carlrobert.codegpt.completions.ToolApprovalMode
 import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTApiException
 import ee.carlrobert.codegpt.toolwindow.agent.ui.*
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.*
 import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.Badge
-import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.FileChangeSnapshot
-import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolCallDiffPreview
 import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolKind
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.*
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatMessageResponseBody
@@ -37,6 +30,8 @@ import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import java.awt.Component
 import java.util.*
@@ -55,7 +50,7 @@ class AgentEventHandler(
     private val userInputPanel: UserInputPanel,
     private val onShowLoading: (String) -> Unit,
     private val onHideLoading: () -> Unit,
-    private val onRunFinishedCallback: () -> Unit = {},
+    private val onRunFinishedCallback: (Boolean) -> Unit = {},
     private val onRunCheckpointUpdatedCallback: (UUID, CheckpointRef?) -> Unit = { _, _ -> },
     private val onQueuedMessagePromoted: (MessageWithContext) -> Unit = {}
 ) : AgentEvents, Disposable {
@@ -65,7 +60,6 @@ class AgentEventHandler(
     }
 
     private val mainToolCards = ConcurrentHashMap<String, ToolCallCard>()
-    private val fileChangeSnapshots = ConcurrentHashMap<String, FileChangeSnapshot>()
     private val pendingToolOutput = ConcurrentHashMap<String, MutableList<ToolOutputLine>>()
     private val scheduledToolOutputFlushes =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -78,25 +72,20 @@ class AgentEventHandler(
 
     @Volatile
     private var lastReportedPromptTokens: Long = 0
-    private var currentLoadingText: String = CodeGPTBundle.get("toolwindow.chat.loading")
+    private var currentLoadingText: String = CodeGPTBundle.get("toolwindow.agent.waitingForModel")
     private var loadingTextBeforeRetry: String? = null
 
     private fun keyFor(toolId: String): String = "$sessionId:$toolId"
 
     @Volatile
     private var currentResponseBody: ChatMessageResponseBody? = null
+    private var acceptsLiveThinking = false
 
     @Volatile
     private var lastWriteArgs: WriteTool.Args? = null
 
     @Volatile
-    private var lastWriteSnapshot: FileChangeSnapshot? = null
-
-    @Volatile
     private var lastEditArgs: EditTool.Args? = null
-
-    @Volatile
-    private var lastEditSnapshot: FileChangeSnapshot? = null
 
     @Volatile
     private var currentRollbackRunId: String? = null
@@ -115,9 +104,8 @@ class AgentEventHandler(
 
     @Volatile
     private var currentQuestion: QuestionRequest? = null
-    private var runViewHolder: RunViewHolder? = null
 
-    private val subagentViewHolders = ConcurrentHashMap<String, RunViewHolder>()
+    private var subagentRunView: RunViewHolder? = null
     private val serviceScope = DisposableCoroutineScope(Dispatchers.Default)
 
     @Volatile
@@ -138,29 +126,27 @@ class AgentEventHandler(
 
     fun resetForNewSubmission() {
         mainToolCards.clear()
-        fileChangeSnapshots.clear()
         pendingToolOutput.clear()
         scheduledToolOutputFlushes.clear()
         currentResponseBody = null
+        acceptsLiveThinking = false
         lastWriteArgs = null
-        lastWriteSnapshot = null
         lastEditArgs = null
-        lastEditSnapshot = null
         currentApproval = null
         approvalQueue.clear()
         currentQuestion = null
         questionQueue.clear()
         clearApprovalContainer()
         todoListPanel.clearTodos()
-        runViewHolder = null
-        subagentViewHolders.clear()
+        subagentRunView = null
         lastReportedPromptTokens = 0
-        currentLoadingText = CodeGPTBundle.get("toolwindow.chat.loading")
+        currentLoadingText = CodeGPTBundle.get("toolwindow.agent.waitingForModel")
         loadingTextBeforeRetry = null
         currentRollbackRunId = null
     }
 
     private fun showLoading(text: String) {
+        if (!acceptsLiveThinking) return
         currentLoadingText = text
         if (loadingTextBeforeRetry != null) {
             loadingTextBeforeRetry = text
@@ -228,6 +214,12 @@ class AgentEventHandler(
 
     fun setCurrentResponseBody(responseBody: ChatMessageResponseBody) {
         currentResponseBody = responseBody
+        acceptsLiveThinking = true
+    }
+
+    fun finishThinking() {
+        acceptsLiveThinking = false
+        currentResponseBody?.finishThinking()
     }
 
     fun setCurrentRollbackRunId(runId: String?) {
@@ -239,7 +231,7 @@ class AgentEventHandler(
             project.service<AgentToolWindowContentManager>().getTabbedPane()
                 .onAgentCompleted(sessionId)
         }
-        handleDone()
+        handleDone(successful = true)
     }
 
     override fun onAgentException(provider: ServiceType, throwable: Throwable) {
@@ -253,37 +245,15 @@ class AgentEventHandler(
         handleDone()
     }
 
-    private fun handleHttpException(provider: ServiceType, statusCode: Int, throwable: Throwable) {
-        when (statusCode) {
-            401 -> {
-                currentResponseBody?.displayMissingCredential()
-                handleDone()
-            }
-
-            403 -> {
-                currentResponseBody?.displayForbidden()
-                handleDone()
-            }
-
-            429 -> {
-                if (provider == ServiceType.PROXYAI) {
-                    currentResponseBody?.displayCreditsExhausted()
-                } else {
-                    currentResponseBody?.displayError(extractDisplayMessage(throwable))
-                }
-                handleDone()
-            }
-
-            else -> {
-                if (provider == ServiceType.PROXYAI) {
-                    currentResponseBody?.displayError(CodeGPTBundle.get("toolwindow.agent.error.generic"))
-                } else {
-                    currentResponseBody?.displayError(extractDisplayMessage(throwable))
-                }
-                handleDone()
-            }
+    private fun handleHttpException(provider:ServiceType,statusCode:Int,throwable:Throwable) {
+        when(statusCode) {
+            401 -> currentResponseBody?.displayMissingCredential()
+            403 -> currentResponseBody?.displayForbidden()
+            else -> currentResponseBody?.displayError(extractDisplayMessage(throwable))
         }
+        handleDone()
     }
+
 
     private fun extractStatusCode(throwable: Throwable): Int? {
         return generateSequence(throwable) { it.cause }
@@ -291,7 +261,6 @@ class AgentEventHandler(
             .firstNotNullOfOrNull { cause ->
                 when (cause) {
                     is KoogHttpClientException -> cause.statusCode
-                    is CodeGPTApiException -> cause.status.takeIf { it > 0 }
                     else -> null
                 }
             }
@@ -305,7 +274,6 @@ class AgentEventHandler(
 
         val message = causes.firstNotNullOfOrNull { cause ->
             when (cause) {
-                is CodeGPTApiException -> cause.detail?.takeIf { it.isNotBlank() } ?: cause.title
                 is KoogHttpClientException -> cause.errorBody?.takeIf { it.isNotBlank() }
                     ?: cause.message
 
@@ -316,14 +284,15 @@ class AgentEventHandler(
         return if (message.length > 400) "${message.take(400)}..." else message
     }
 
-    private fun handleDone() {
+    private fun handleDone(successful: Boolean = false) {
         runInEdt {
             currentRollbackRunId?.let { runId ->
                 project.service<RollbackService>().finishRun(runId)
             } ?: project.service<RollbackService>().finishSession(sessionId)
             currentRollbackRunId = null
-            currentResponseBody?.finishThinking()
-            onRunFinishedCallback()
+            finishThinking()
+            subagentRunView?.finishActiveTasks(SubagentStatus.FAILED)
+            onRunFinishedCallback(successful)
             onHideLoading()
             userInputPanel.setStopEnabled(false)
             requestUiRefresh()
@@ -340,44 +309,26 @@ class AgentEventHandler(
         val isEdit = request.type == ToolApprovalType.EDIT
 
         if (isWrite || isEdit) {
-            val deferred = CompletableDeferred<Boolean>()
-            val resolvedRequest = if (isEdit && request.payload == null) {
-                val payload = lastEditArgs?.let { args ->
-                    EditPayload(
-                        filePath = args.filePath,
-                        oldString = args.oldString,
-                        newString = args.newString,
-                        replaceAll = args.replaceAll,
-                        proposedContent = null
-                    )
-                }
-                if (payload != null) request.copy(payload = payload) else request
-            } else {
-                request
-            }
-            logger.debug(
-                "Enqueueing agent approval for session=$sessionId type=${resolvedRequest.type} title=${resolvedRequest.title.logPreview()} payload=${resolvedRequest.payload.logSummary()}"
-            )
+            if ((isWrite && request.payload !is WritePayload) || (isEdit && request.payload !is EditPayload)) return false
+            val deferred = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
+            logger.debug("Enqueueing captured file approval for session=$sessionId type=${request.type}")
             runInEdt {
-                approvalQueue.addLast(ApprovalRequest(resolvedRequest, deferred))
-                maybeShowNextApproval()
-            }
-
-            if (toolApprovalMode == ToolApprovalMode.REQUIRE_APPROVAL) {
-                lastWriteArgs?.let {
-                    if (isWrite) agentApprovalManager.openWriteApprovalDiff(it, deferred)
+                if (!deferred.isCompleted) {
+                    approvalQueue.addLast(ApprovalRequest(request, deferred))
+                    maybeShowNextApproval()
                 }
-                lastEditArgs?.let { args ->
-                    if (isEdit) {
-                        val proposed = when (val payload = resolvedRequest.payload) {
-                            is EditPayload -> payload.proposedContent
-                            else -> null
-                        }
-                        agentApprovalManager.openEditApprovalDiff(args, deferred, proposed)
+            }
+            return try { deferred.await() } finally {
+                deferred.cancel()
+                ApplicationManager.getApplication().invokeLater {
+                    approvalQueue.removeAll { it.deferred === deferred }
+                    if (currentApproval?.deferred === deferred) {
+                        currentApproval = null
+                        clearApprovalContainer()
+                        maybeShowNextApproval()
                     }
                 }
             }
-            return deferred.await()
         }
 
         val decision = CompletableDeferred<Boolean>()
@@ -404,99 +355,97 @@ class AgentEventHandler(
 
     override fun onTextReceived(text: String) {
         runInEdt {
-            currentResponseBody?.updateMessage(text)
+            val body = currentResponseBody ?: return@runInEdt
+            if (text.isNotEmpty() && acceptsLiveThinking) {
+                val generating = CodeGPTBundle.get("requestProgress.generating")
+                if (currentLoadingText != generating) showLoading(generating)
+            }
+            body.updateMessage(text)
             requestUiRefresh()
         }
     }
 
-    override fun onThinkingReceived(text: String) {
+    override fun onThinkingReceived(text: String) = showThinking { it.appendThinking(text) }
+
+    override fun onThinkingDelta(text: String) = showThinking { it.appendThinkingDelta(text) }
+
+    private fun showThinking(update: (ChatMessageResponseBody) -> Unit) {
+        val body = currentResponseBody ?: return
         runInEdt {
-            currentResponseBody?.appendThinking(text)
-            requestUiRefresh()
+            if (acceptsLiveThinking && currentResponseBody === body) {
+                val thinkingLabel = CodeGPTBundle.get("thoughtProcess.thinking")
+                if (currentLoadingText != thinkingLabel) showLoading(thinkingLabel)
+                update(body)
+                requestUiRefresh()
+            }
         }
     }
 
-    override fun onPlanUpdated(entries: List<PlanEntry>) {
-        runInEdt {
-            todoListPanel.updateTodos(entries.toTodoItems())
-            todoListPanel.isVisible = entries.isNotEmpty()
-            requestUiRefresh()
-        }
-    }
 
     override fun onToolStarting(id: String, toolName: String, args: Any?) {
-        if (toolName == "Tool" && args == null) {
+        val uiArgs = ToolSpecs.coerceArgsForUi(toolName, args)
+        if (toolName == "Tool" && uiArgs == null) {
             logger.debug("Deferring placeholder tool card session=$sessionId toolId=$id toolName=$toolName")
             return
         }
 
-        when (args) {
+        when (uiArgs) {
             is TodoWriteTool.Args -> {
                 runInEdt {
                     val inProgressTask =
-                        args.todos.find { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
+                        uiArgs.todos.find { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
                     if (inProgressTask != null) {
                         showLoading(inProgressTask.activeForm)
                     }
-                    todoListPanel.updateTodos(args.todos)
+                    todoListPanel.updateTodos(uiArgs.todos)
                     todoListPanel.isVisible = true
-                    showMainToolCard(id, toolName, args)
+                    showMainToolCard(id, toolName, uiArgs)
                 }
             }
 
             is TaskTool.Args -> {
                 runInEdt {
-                    val host = ensureRunViewForSubagent(id)
-                    host.addEntry(createTaskEntry(id, null, args))
-                    host.refresh()
+                    val host = ensureSubagentRunView()
+                    host.addEntry(createTaskEntry(id, null, uiArgs))
                     requestUiRefresh()
                 }
             }
 
             else -> {
-                val fileChangeSnapshot = when (args) {
-                    is EditTool.Args -> captureEditSnapshot(args).also {
-                        fileChangeSnapshots[keyFor(id)] = it
-                        lastEditSnapshot = it
-                        trackEditOperation(args)
+                when (uiArgs) {
+                    is EditTool.Args -> {
+                        lastEditArgs = uiArgs
                     }
 
-                    is WriteTool.Args -> captureWriteSnapshot(args).also {
-                        fileChangeSnapshots[keyFor(id)] = it
-                        lastWriteSnapshot = it
-                        trackWriteOperation(args)
+                    is WriteTool.Args -> {
+                        lastWriteArgs = uiArgs
                     }
-
-                    else -> null
                 }
+
                 runInEdt {
-                    showMainToolCard(id, toolName, args, fileChangeSnapshot)
+                    showMainToolCard(id, toolName, uiArgs)
                 }
             }
         }
     }
 
     override fun onToolCompleted(id: String?, toolName: String, result: Any?) {
+        val uiResult = ToolSpecs.coerceResultForUi(toolName, result)
         runInEdt {
-            if (id != null && (toolName == "Task" || result is TaskTool.Result)) {
-                val holder = runViewHolder ?: subagentViewHolders.values.firstOrNull { viewHolder ->
-                    viewHolder.getItems().any { entry -> entry.id == id }
-                }
-                holder?.completeEntry(id, result)
-                holder?.refresh()
+            if (id != null && (toolName == "Task" || uiResult is TaskTool.Result)) {
+                subagentRunView?.completeEntry(id, uiResult)
             } else if (id != null && mainToolCards.containsKey(keyFor(id))) {
-                val success = result !is ToolError && result != null
-                mainToolCards[keyFor(id)]?.complete(success, result)
-                fileChangeSnapshots.remove(keyFor(id))
+                val success = uiResult !is ToolError && uiResult != null
+                mainToolCards[keyFor(id)]?.complete(success, uiResult)
                 mainToolCards[keyFor(id)]?.getDescriptor()?.let { descriptor ->
                     if (descriptor.kind == ToolKind.OTHER || descriptor.titleMain.isBlank()) {
                         logger.warn(
-                            "Completed generic tool card session=$sessionId toolId=$id toolName=$toolName resultType=${result?.javaClass?.name ?: "null"} title=${descriptor.titleMain}"
+                            "Completed generic tool card session=$sessionId toolId=$id toolName=$toolName resultType=${uiResult?.javaClass?.name ?: "null"} title=${descriptor.titleMain}"
                         )
                     }
                 }
 
-                val bgId = (result as? BashTool.Result)?.bashId
+                val bgId = (uiResult as? BashTool.Result)?.bashId
                 if (bgId == null) {
                     mainToolCards.remove(keyFor(id))
                 } else {
@@ -511,19 +460,26 @@ class AgentEventHandler(
         }
     }
 
+    override fun onSubAgentStarted(parentId: String) {
+        runInEdt {
+            subagentRunView?.markTaskStarted(parentId)
+            requestUiRefresh(false)
+        }
+    }
+
+    fun stopSubagents() {
+        subagentRunView?.finishActiveTasks(SubagentStatus.STOPPED)
+    }
+
     override fun onSubAgentToolStarting(parentId: String, toolName: String, args: Any?): String {
         val cid = UUID.randomUUID().toString()
 
-        if (args is TodoWriteTool.Args) {
-            val inProgressTask =
-                args.todos.find { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
-            if (inProgressTask != null) {
-                showLoading(inProgressTask.activeForm)
-            }
-        }
-
         runInEdt {
-            val host = ensureRunViewForSubagent(parentId)
+            if (args is TodoWriteTool.Args) {
+                args.todos.find { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
+                    ?.let { showLoading(it.activeForm) }
+            }
+            val host = ensureSubagentRunView()
             val entry = when (args) {
                 is ReadTool.Args -> RunEntry.ReadEntry(cid, parentId, args, null)
                 is IntelliJSearchTool.Args -> RunEntry.IntelliJSearchEntry(
@@ -541,50 +497,23 @@ class AgentEventHandler(
                     "Kill Bash (${args.bashId.take(6)})"
                 )
 
-                is WebSearchTool.Args -> RunEntry.WebEntry(cid, parentId, args, null)
-                is WebFetchTool.Args -> RunEntry.WebFetchEntry(cid, parentId, args, null)
-                is GetLibraryDocsTool.Args -> RunEntry.LibraryDocsEntry(cid, parentId, args, null)
-                is ResolveLibraryIdTool.Args -> RunEntry.LibraryResolveEntry(
-                    cid,
-                    parentId,
-                    args,
-                    null
-                )
-
                 is TodoWriteTool.Args -> RunEntry.TodoWriteEntry(cid, parentId, args, null)
 
                 is WriteTool.Args -> {
                     lastWriteArgs = args
-                    val snapshot = captureWriteSnapshot(args)
-                    lastWriteSnapshot = snapshot
-                    RunEntry.WriteEntry(cid, parentId, args, null, snapshot)
+                    RunEntry.WriteEntry(cid, parentId, args, null)
                 }
 
                 is EditTool.Args -> {
                     lastEditArgs = args
-                    val snapshot = captureEditSnapshot(args)
-                    lastEditSnapshot = snapshot
-                    RunEntry.EditEntry(cid, parentId, args, null, snapshot)
+                    RunEntry.EditEntry(cid, parentId, args, null)
                 }
 
                 is TaskTool.Args -> createTaskEntry(cid, parentId, args)
-                is McpTool.Args -> RunEntry.McpEntry(cid, parentId, args, null)
 
-                is BreakpointTool.Args -> RunEntry.BreakpointEntry(cid, parentId, args, null)
-                is GetBreakpointsTool.Args ->
-                    RunEntry.GetBreakpointsEntry(cid, parentId, args, null)
-
-                is GetDebugSessionsTool.Args ->
-                    RunEntry.DebugSessionsEntry(cid, parentId, args, null)
-
-                is GetRunOutputTool.Args -> RunEntry.RunOutputEntry(cid, parentId, args, null)
-                is ExecuteRunConfigurationTool.Args ->
-                    RunEntry.ExecuteRunConfigurationEntry(cid, parentId, args, null)
-
-                else -> RunEntry.OtherEntry(cid, parentId, toolName)
+                else -> RunEntry.OtherEntry(cid, parentId, toolName, args)
             }
             host.addEntry(entry)
-            host.refresh()
             requestUiRefresh()
         }
         return cid
@@ -598,11 +527,7 @@ class AgentEventHandler(
     ) {
         runInEdt {
             if (childId != null) {
-                val holder = subagentViewHolders.values.find { viewHolder ->
-                    viewHolder.getItems().any { entry -> entry.id == childId }
-                } ?: runViewHolder
-                holder?.completeEntry(childId, result)
-                holder?.refresh()
+                subagentRunView?.completeEntry(childId, ToolSpecs.coerceResultForUi(toolName, result))
 
                 val bgId = (result as? BashTool.Result)?.bashId
                 if (bgId != null) {
@@ -613,31 +538,12 @@ class AgentEventHandler(
         }
     }
 
-    private fun List<PlanEntry>.toTodoItems(): List<TodoWriteTool.TodoItem> {
-        return map { entry ->
-            TodoWriteTool.TodoItem(
-                content = entry.content,
-                status = when (entry.status) {
-                    PlanEntryStatus.PENDING -> TodoWriteTool.TodoStatus.PENDING
-                    PlanEntryStatus.IN_PROGRESS -> TodoWriteTool.TodoStatus.IN_PROGRESS
-                    PlanEntryStatus.COMPLETED -> TodoWriteTool.TodoStatus.COMPLETED
-                },
-                activeForm = entry.content
-            )
-        }
-    }
 
-    private fun showMainToolCard(
-        id: String,
-        toolName: String,
-        uiArgs: Any?,
-        fileChangeSnapshot: FileChangeSnapshot? = null
-    ) {
+    private fun showMainToolCard(id: String, toolName: String, uiArgs: Any?) {
         val key = keyFor(id)
         val existingCard = mainToolCards[key]
         if (existingCard == null) {
-            val card =
-                ToolCallCard(project, toolName, uiArgs, fileChangeSnapshot = fileChangeSnapshot)
+            val card = ToolCallCard(project, toolName, uiArgs)
             mainToolCards[key] = card
             currentResponseBody?.addToolStatusPanel(card)
             requestUiRefresh()
@@ -653,7 +559,7 @@ class AgentEventHandler(
                 .firstOrNull { it.uiVisible }
             ?: return
         logger.debug(
-            "Resolving queued message in UI for session=$sessionId messageId=${pendingMessage.id} uiVisible=${pendingMessage.uiVisible} preview=${pendingMessage.text.logPreview()}"
+            "Resolving queued message in UI for session=$sessionId messageId=${pendingMessage.id} uiVisible=${pendingMessage.uiVisible} preview=[omitted]"
         )
         onQueuedMessagePromoted(pendingMessage)
     }
@@ -682,41 +588,17 @@ class AgentEventHandler(
             )
     }
 
-    override fun onRuntimeOptionsUpdated() {
-        runInEdt {
-            userInputPanel.refreshModelDependentState()
-        }
-    }
-
-    override fun onSessionInfoUpdated(title: String?, updatedAt: String?) {
-        val normalizedTitle = title?.trim().orEmpty()
-        if (normalizedTitle.isEmpty()) {
-            return
-        }
-
-        val contentManager = project.service<AgentToolWindowContentManager>()
-        val session = contentManager.getSession(sessionId) ?: return
-        val previousExternalTitle = session.externalAgentSessionTitle
-        session.externalAgentSessionTitle = normalizedTitle
-
-        val shouldRename = session.displayName.isBlank() ||
-                session.displayName == previousExternalTitle ||
-                session.displayName.matches(Regex("""Agent \d+( \(\d+\))?"""))
-
-        if (shouldRename) {
-            project.messageBus.syncPublisher(AgentTabTitleNotifier.AGENT_TAB_TITLE_TOPIC)
-                .updateTabTitle(sessionId, normalizedTitle)
-        }
-    }
-
-    override fun onCreditsAvailable(event: AgentCreditsEvent) {
-        project.messageBus.syncPublisher(AgentCreditsListener.AGENT_CREDITS_TOPIC)
-            .onCreditsChanged(event)
-    }
 
     override fun onRetry(attempt: Int, maxAttempts: Int) {
+        val body = currentResponseBody ?: return
         runInEdt {
-            showRetryLoading(CodeGPTBundle.get("toolwindow.agent.retrying", attempt, maxAttempts))
+            if (acceptsLiveThinking && currentResponseBody === body) {
+                body.finishThinking()
+                if (currentLoadingText == CodeGPTBundle.get("thoughtProcess.thinking")) {
+                    currentLoadingText = CodeGPTBundle.get("toolwindow.agent.waitingForModel")
+                }
+                showRetryLoading(CodeGPTBundle.get("toolwindow.agent.retrying", attempt, maxAttempts))
+            }
         }
     }
 
@@ -730,7 +612,7 @@ class AgentEventHandler(
 
     override fun onHistoryCompressionStateChanged(isCompressing: Boolean) {
         val key =
-            if (isCompressing) "toolwindow.chat.compressingHistory" else "toolwindow.chat.loading"
+            if (isCompressing) "toolwindow.chat.compressingHistory" else "toolwindow.agent.waitingForModel"
         runInEdt {
             showLoading(CodeGPTBundle.get(key))
         }
@@ -764,6 +646,7 @@ class AgentEventHandler(
 
     private fun maybeShowNextApproval() {
         if (currentApproval != null) return
+        while (approvalQueue.firstOrNull()?.deferred?.isCompleted == true) approvalQueue.pollFirst()
         val next = approvalQueue.pollFirst() ?: run {
             clearApprovalContainer()
             maybeShowNextQuestion()
@@ -771,37 +654,13 @@ class AgentEventHandler(
         }
 
         val contentManager = project.service<AgentToolWindowContentManager>()
-        if (contentManager.isSessionAutoApproved(sessionId)) {
-            logger.debug(
-                "Auto-approving queued agent approval for session=$sessionId type=${next.model.type} title=${next.model.title.logPreview()}"
-            )
-            next.deferred.complete(true)
-            currentApproval = null
-            maybeShowNextApproval()
-            return
-        }
+
 
         currentApproval = next
-        if (next.model.type == ToolApprovalType.WRITE && next.model.payload == null) {
-            lastWriteArgs?.let { wa ->
-                next.model = next.model.copy(payload = WritePayload(wa.filePath, wa.content))
-            }
-        } else if (next.model.type == ToolApprovalType.EDIT && next.model.payload == null) {
-            lastEditArgs?.let { ea ->
-                next.model = next.model.copy(
-                    payload = EditPayload(
-                        ea.filePath,
-                        ea.oldString,
-                        ea.newString,
-                        ea.replaceAll
-                    )
-                )
-            }
-        }
-
         if (next.model.type == ToolApprovalType.EDIT) {
             updateEditToolCardPreview(next.model)
         }
+
 
         logger.debug(
             "Showing agent approval for session=$sessionId type=${next.model.type} title=${next.model.title.logPreview()} payload=${next.model.payload.logSummary()} queueRemaining=${approvalQueue.size}"
@@ -816,10 +675,7 @@ class AgentEventHandler(
             project,
             next.model,
             onApprove = { auto ->
-                if (auto) {
-                    project.service<AgentToolWindowContentManager>()
-                        .markSessionAsAutoApproved(sessionId)
-                }
+
 
                 logger.debug(
                     "Approved agent approval for session=$sessionId type=${next.model.type} auto=$auto title=${next.model.title.logPreview()}"
@@ -837,14 +693,11 @@ class AgentEventHandler(
                 logger.debug(
                     "Rejected agent approval for session=$sessionId type=${next.model.type} title=${next.model.title.logPreview()}"
                 )
+                project.service<AgentService>().cancelCurrentRun(sessionId)
                 next.deferred.complete(false)
                 currentApproval = null
                 clearApprovalContainer()
 
-                try {
-                    project.service<AgentService>().cancelCurrentRun(sessionId)
-                } catch (_: Exception) {
-                }
                 handleDone()
             }
         )
@@ -854,25 +707,28 @@ class AgentEventHandler(
         approvalContainer.isVisible = true
         approvalContainer.revalidate()
         approvalContainer.repaint()
+
+        if (toolApprovalMode == ToolApprovalMode.REQUIRE_APPROVAL &&
+            !ApplicationManager.getApplication().isHeadlessEnvironment) {
+            try {
+                when (val payload = next.model.payload) {
+                    is WritePayload -> agentApprovalManager.openWriteApprovalDiff(payload, next.deferred)
+                    is EditPayload -> agentApprovalManager.openEditApprovalDiff(payload, next.deferred)
+                    else -> Unit
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                logger.warn("Automatic approval diff unavailable type=${failure.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun updateEditToolCardPreview(request: ToolApprovalRequest) {
         val payload = request.payload ?: return
         val (path, before, after) = when (payload) {
             is EditPayload -> {
-                val snapshot = lastEditSnapshot
-                if (snapshot != null) {
-                    Triple(payload.filePath, snapshot.beforeText, snapshot.afterText)
-                } else {
-                    val currentContent = getFileContentWithFallback(payload.filePath)
-                    val proposed = payload.proposedContent ?: applyStringReplacement(
-                        currentContent,
-                        payload.oldString,
-                        payload.newString,
-                        payload.replaceAll
-                    )
-                    Triple(payload.filePath, currentContent, proposed)
-                }
+                Triple(payload.filePath, payload.beforeContent, payload.proposedContent)
             }
 
             else -> return
@@ -895,15 +751,14 @@ class AgentEventHandler(
             val nonDiffBadges = descriptor.secondaryBadges.filterNot { isDiffBadge(it) }
             descriptor.copy(
                 secondaryBadges = nonDiffBadges + diffBadges,
-                summary = null,
-                diffPreview = ToolCallDiffPreview(path, FileChangeSnapshot(before, after))
+                summary = null
             )
         }
     }
 
     private fun isDiffBadge(badge: Badge): Boolean {
         val text = badge.text
-        return text.startsWith("+") || text.startsWith("-") || text.startsWith("~")
+        return text.startsWith("[+") || text.startsWith("[-") || text.startsWith("[~")
     }
 
     private fun maybeShowNextQuestion() {
@@ -950,24 +805,19 @@ class AgentEventHandler(
         approvalContainer.repaint()
     }
 
-    private fun ensureRunViewForSubagent(taskId: String): RunViewHolder {
-        val existing = subagentViewHolders[taskId]
+    private fun ensureSubagentRunView(): RunViewHolder {
+        val existing = subagentRunView
         if (existing != null) return existing
 
         val vm = AgentRunViewModel()
         val view = AgentRunDslPanel(project, vm)
         currentResponseBody?.addToolStatusPanel(view.component)
         val viewHolder = RunViewHolder(vm, view)
-        subagentViewHolders[taskId] = viewHolder
+        subagentRunView = viewHolder
         return viewHolder
     }
 
-    private fun String.logPreview(limit: Int = 120): String {
-        return replace('\n', ' ')
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(limit)
-    }
+    private fun String.logPreview(limit: Int = 120): String = "[omitted]"
 
     private fun ToolApprovalPayload?.logSummary(): String {
         return when (this) {
@@ -992,10 +842,14 @@ class AgentEventHandler(
             view.refresh()
         }
 
-        fun refresh() = view.refresh()
+        fun markTaskStarted(id: String) {
+            vm.markTaskStarted(id)
+            view.refresh()
+        }
 
-        fun getItems(): List<RunEntry> {
-            return vm.items
+        fun finishActiveTasks(status: SubagentStatus) {
+            vm.finishActiveTasks(status)
+            view.refresh()
         }
 
         fun appendStreamingLine(id: String, text: String, isError: Boolean): Boolean {
@@ -1021,13 +875,12 @@ class AgentEventHandler(
         serviceScope.dispose()
         agentApprovalManager.dispose()
         mainToolCards.clear()
-        fileChangeSnapshots.clear()
         synchronized(toolOutputLock) {
             pendingToolOutput.clear()
             scheduledToolOutputFlushes.clear()
         }
         approvalQueue.clear()
-        subagentViewHolders.clear()
+        subagentRunView = null
     }
 
     private fun flushToolOutput(toolId: String) {
@@ -1051,13 +904,8 @@ class AgentEventHandler(
         if (!handled) {
             val rawId =
                 if (toolId.startsWith("$sessionId:")) toolId.substringAfter(":") else toolId
-            subagentViewHolders.values.firstOrNull { holder ->
-                var appended = false
-                lines.forEach { line ->
-                    appended =
-                        holder.appendStreamingLine(rawId, line.text, line.isError) || appended
-                }
-                appended
+            subagentRunView?.let { holder ->
+                lines.forEach { line -> holder.appendStreamingLine(rawId, line.text, line.isError) }
             }
         }
         requestUiRefresh()
@@ -1088,56 +936,4 @@ class AgentEventHandler(
         }
     }
 
-    private fun trackEditOperation(args: EditTool.Args) {
-        lastEditArgs = args
-        val normalizedPath = args.filePath.replace("\\", "/")
-        val originalContent = runCatching {
-            val vf = LocalFileSystem.getInstance().findFileByPath(normalizedPath)
-            val documentText = vf?.let { file ->
-                runReadActionBlocking { FileDocumentManager.getInstance().getDocument(file)?.text }
-            }
-            documentText ?: java.io.File(normalizedPath).readText(Charsets.UTF_8)
-        }.getOrNull() ?: ""
-        val rollbackService = project.service<RollbackService>()
-        val runId = currentRollbackRunId
-        if (runId != null) {
-            rollbackService.trackEditForRun(runId, normalizedPath, originalContent)
-        } else {
-            rollbackService.trackEdit(sessionId, normalizedPath, originalContent)
-        }
-    }
-
-    private fun trackWriteOperation(args: WriteTool.Args) {
-        lastWriteArgs = args
-        val normalizedPath = args.filePath.replace("\\", "/")
-        val rollbackService = project.service<RollbackService>()
-        val runId = currentRollbackRunId
-        if (runId != null) {
-            rollbackService.trackWriteForRun(runId, normalizedPath)
-        } else {
-            rollbackService.trackWrite(sessionId, normalizedPath)
-        }
-    }
-
-    private fun captureEditSnapshot(args: EditTool.Args): FileChangeSnapshot {
-        val normalizedPath = args.filePath.replace("\\", "/")
-        val currentContent = getFileContentWithFallback(normalizedPath)
-        val proposedContent = applyStringReplacement(
-            currentContent,
-            args.oldString,
-            args.newString,
-            args.replaceAll
-        )
-        return FileChangeSnapshot(currentContent, proposedContent)
-    }
-
-    private fun captureWriteSnapshot(args: WriteTool.Args): FileChangeSnapshot {
-        val normalizedPath = args.filePath.replace("\\", "/")
-        val beforeContent = getFileContentWithFallback(normalizedPath)
-        return FileChangeSnapshot(
-            beforeText = beforeContent,
-            afterText = args.content,
-            isNewFile = beforeContent.isEmpty() && !java.io.File(normalizedPath).exists()
-        )
-    }
 }

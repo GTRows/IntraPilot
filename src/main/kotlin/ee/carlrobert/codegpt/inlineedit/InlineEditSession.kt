@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.diff.comparison.ComparisonManager
 import com.intellij.diff.comparison.ComparisonPolicy
 import com.intellij.openapi.Disposable
@@ -72,6 +75,7 @@ class InlineEditSession(
 
     private fun computeHunks(): List<Hunk> {
         val (baseNow, baseStartOffset) = runReadAction {
+            ModelFileAccess.requireAllowed(editor.document)
             val start = rootMarker.startOffset.coerceAtLeast(0)
             val end =
                 rootMarker.endOffset.coerceAtLeast(start).coerceAtMost(editor.document.textLength)
@@ -164,6 +168,7 @@ class InlineEditSession(
         editor.getUserData(InlineEditInlay.INLAY_KEY)?.markChangesAsAccepted()
 
         WriteCommandAction.runWriteCommandAction(project) {
+            ModelFileAccess.requireAllowed(editor.document)
             val start = rootMarker.startOffset.coerceAtLeast(0)
             val end = rootMarker.endOffset.coerceAtLeast(start).coerceAtMost(editor.document.textLength)
             editor.document.replaceString(start, end, proposedText)
@@ -200,6 +205,7 @@ class InlineEditSession(
         val start = hunk.baseMarker.startOffset
         val end = hunk.baseMarker.endOffset
         WriteCommandAction.runWriteCommandAction(project) {
+            ModelFileAccess.requireAllowed(editor.document)
             editor.getUserData(InlineEditInlay.INLAY_KEY)?.markChangesAsAccepted()
             editor.document.replaceString(start, end, hunk.proposedSlice)
             hunk.accepted = true

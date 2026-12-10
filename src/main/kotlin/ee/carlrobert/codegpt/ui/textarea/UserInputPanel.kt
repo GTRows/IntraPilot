@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
 import com.intellij.icons.AllIcons
@@ -16,16 +18,15 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBCheckBox
-import com.intellij.ui.dsl.builder.AlignX
-import com.intellij.ui.dsl.builder.RightGap
-import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.IconUtil
 import com.intellij.util.ui.AsyncProcessIcon
 import com.intellij.util.ui.JBUI
 import ai.koog.prompt.llm.LLMCapability
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.agent.PromptEnhancer
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
@@ -38,6 +39,7 @@ import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.ModelComboBoxAction
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel
 import ee.carlrobert.codegpt.ui.IconActionButton
 import ee.carlrobert.codegpt.ui.OverlayUtil
+import ee.carlrobert.codegpt.ui.WrapLayout
 import ee.carlrobert.codegpt.ui.components.BadgeChip
 import ee.carlrobert.codegpt.ui.components.InlineEditChips
 import ee.carlrobert.codegpt.ui.components.TokenUsageCounterPanel
@@ -47,6 +49,9 @@ import ee.carlrobert.codegpt.ui.textarea.header.tag.*
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupActionItem
 import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
+import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.*
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -81,6 +86,7 @@ class UserInputPanel @JvmOverloads constructor(
     private val secondaryFooterComponentVisibilityProvider: (() -> Boolean)? = null,
     private val promptEnhancerVisibilityProvider: (() -> Boolean)? = null,
     private val sessionTimelineVisibilityProvider: (() -> Boolean)? = null,
+    private val pinnedContextPreviewProvider: (suspend () -> String)? = null,
 ) : BorderLayoutPanel() {
 
     companion object {
@@ -112,6 +118,19 @@ class UserInputPanel @JvmOverloads constructor(
             },
             featureType = featureType,
         )
+    private val contextPreviewButton = if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
+        IconActionButton(object : AnAction(
+            CodeGPTBundle.get("ui.context.preview"),
+            CodeGPTBundle.get("ui.context.previewScope"),
+            AllIcons.Actions.Show
+        ) {
+            override fun actionPerformed(e: AnActionEvent) = showContextPreview()
+        }, "REVIEW_CONTEXT").apply {
+            toolTipText = CodeGPTBundle.get("ui.context.preview")
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        }
+    } else null
+
     private val userInputHeaderPanel =
         UserInputHeaderPanel(
             project,
@@ -122,6 +141,8 @@ class UserInputPanel @JvmOverloads constructor(
             onApply,
             getMarkdownContent,
             featureType,
+            contextPreviewButton,
+            if (featureType == FeatureType.CHAT || featureType == FeatureType.AGENT) ::selectJavaSymbol else null,
             ::schedulePreferredSizeUpdate
         )
 
@@ -158,9 +179,8 @@ class UserInputPanel @JvmOverloads constructor(
             isVisible = true
         }
     private val thinkingIcon = AsyncProcessIcon("inline-edit-thinking").apply { isVisible = false }
-    private val thinkingLabel = JLabel(CodeGPTBundle.get("shared.thinking")).apply {
+    private val thinkingLabel = RequestProgressLabel().apply {
         foreground = service<EditorColorsManager>().globalScheme.defaultForeground
-        isVisible = false
     }
     private val thinkingPanel =
         JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
@@ -279,7 +299,7 @@ class UserInputPanel @JvmOverloads constructor(
         if (featureType == FeatureType.INLINE_EDIT) {
             setupTextChangeListener()
         }
-        FileDragAndDrop.install(this) { files ->
+        FileDragAndDrop.install(project, this) { files ->
             includeFiles(files.toMutableList())
         }
     }
@@ -290,7 +310,7 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     private fun setupLayout(featureType: FeatureType) {
-        background = service<EditorColorsManager>().globalScheme.defaultBackground
+        background = JBColor.lazy { service<EditorColorsManager>().globalScheme.defaultBackground }
         isFocusable = true
         cursor = Cursor.getDefaultCursor()
 
@@ -407,8 +427,12 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     fun addTag(tagDetails: TagDetails) {
-        userInputHeaderPanel.addTag(tagDetails)
+        addContextTag(tagDetails)
         removeTrailingAtSymbol()
+    }
+
+    fun addContextTag(tagDetails: TagDetails) {
+        userInputHeaderPanel.addTag(tagDetails)
     }
 
     private fun removeTrailingAtSymbol() {
@@ -444,6 +468,22 @@ class UserInputPanel @JvmOverloads constructor(
 
     fun setTextAndFocus(text: String) {
         promptTextField.setTextAndFocus(text)
+    }
+
+    internal fun currentPromptText(): String = promptTextField.getExpandedText()
+
+    internal fun quotePrompt(prompt: String) {
+        val quote = prompt.lineSequence().joinToString("\n") { "> $it" }
+        setTextAndFocus("$quote\n\n" + currentPromptText())
+    }
+
+    internal fun attachIntegrationReference(reference: String) {
+        promptTextField.editor?.let { editor ->
+            editor.selectionModel.removeSelection()
+            editor.caretModel.moveToOffset(editor.document.textLength)
+            promptTextField.insertPlaceholderFor("\n\n$reference\n")
+            requestFocus()
+        }
     }
 
     fun clearText() {
@@ -514,6 +554,105 @@ class UserInputPanel @JvmOverloads constructor(
 
     override fun getInsets(): Insets = JBUI.insets(4)
 
+    private fun selectJavaSymbol() {
+        val lookupToken = promptTextField.editor?.let { AtLookupToken.from(it) }
+        promptTextField.dismissContextLookup()
+        val dialog = JavaSymbolPickerDialog(project, lookupToken?.searchText.orEmpty())
+        if (!dialog.showAndGet()) return
+        val selected = dialog.selectedSymbol ?: return
+        lookupToken?.let(promptTextField::removeContextToken)
+        selected.execute(project, this)
+    }
+
+    private fun showContextPreview() {
+        val text = currentPromptText()
+        val tags = getSelectedTags()
+        val link = contextPreviewButton ?: return
+        link.isEnabled = false
+        disposableCoroutineScope.launch {
+            try {
+                val pinned = pinnedContextPreviewProvider?.invoke().orEmpty()
+                val content = previewContextFor(text, tags, pinned)
+                if (project.isDisposed || text != currentPromptText() || tags != getSelectedTags()) return@launch
+                val selection = tags.map { tag -> JBCheckBox(tag.name, true) }
+                val list = JPanel().apply {
+                    layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+                    selection.forEach { add(it) }
+                }
+                val display = com.intellij.ui.components.JBTextArea(
+                    content,
+                    16, 65
+                ).apply {
+                    isEditable = false
+                    lineWrap = true
+                    wrapStyleWord = true
+                    caretPosition = 0
+                }
+                val dialog = object : com.intellij.openapi.ui.DialogWrapper(project) {
+                    init {
+                        title = CodeGPTBundle.get("ui.context.previewTitle")
+                        setOKButtonText(CodeGPTBundle.get("ui.context.applySelection"))
+                        init()
+                    }
+
+                    override fun createCenterPanel(): JComponent = BorderLayoutPanel()
+                        .addToTop(JLabel(CodeGPTBundle.get("ui.context.previewScope")))
+                        .addToCenter(com.intellij.ui.components.JBScrollPane(display))
+                        .addToBottom(com.intellij.ui.components.JBScrollPane(list).apply {
+                            preferredSize = JBUI.size(500, minOf(100, maxOf(25, selection.size * 24)))
+                        })
+                }
+                var refresh: kotlinx.coroutines.Job? = null
+                selection.forEach { checkbox ->
+                    checkbox.addActionListener {
+                        refresh?.cancel()
+                        val chosen = tags.zip(selection).filter { it.second.isSelected }.map { it.first }
+                        refresh = CoroutineScope(disposableCoroutineScope.coroutineContext + EdtDispatchers.Current).launch {
+                            try {
+                                display.text = previewContextFor(text, chosen, pinned)
+                                display.caretPosition = 0
+                            } catch (canceled: kotlinx.coroutines.CancellationException) {
+                                throw canceled
+                            } catch (_: Exception) {
+                                display.text = CodeGPTBundle.get("ui.context.previewUnavailable")
+                            }
+                        }
+                    }
+                }
+                try {
+                    if (dialog.showAndGet()) {
+                        tags.zip(selection).filterNot { it.second.isSelected }.forEach { tagManager.remove(it.first) }
+                    }
+                } finally {
+                    refresh?.cancel()
+                }
+            } catch (canceled: kotlinx.coroutines.CancellationException) {
+                throw canceled
+            } catch (_: Exception) {
+                OverlayUtil.showNotification(CodeGPTBundle.get("ui.context.previewUnavailable"), NotificationType.WARNING)
+            } finally {
+                link.isEnabled = true
+            }
+        }
+    }
+
+    private suspend fun previewContextFor(text: String, tags: List<TagDetails>, pinned: String): String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val content = if (featureType == FeatureType.AGENT) {
+                val attachment = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, tags)
+                listOf(pinned, attachment, text).filter(String::isNotBlank).joinToString("\n\n")
+            } else {
+                val support = ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport
+                val message = support.buildMessage(project, text, tags)
+                val files = support.getReferencedFiles(project, tags)
+                if (files.isEmpty()) message.prompt.orEmpty() else {
+                    ee.carlrobert.codegpt.completions.CompletionRequestUtil.getPromptWithContext(files, message.prompt, null)
+                }
+            }
+            if (content.length <= 64_000) content
+            else content.take(64_000) + "\n\n" + CodeGPTBundle.get("ui.context.previewTruncated")
+        }
+
     private fun handleSubmit(text: String) {
         if (text.isNotEmpty() && submitButton.isEnabled) {
             onSubmit(text)
@@ -550,7 +689,7 @@ class UserInputPanel @JvmOverloads constructor(
 
         isPromptEnhancing = true
         promptEnhancerButton?.isEnabled = false
-        setThinkingVisible(true, CodeGPTBundle.get("promptEnhancer.thinking"))
+        setThinkingVisible(true, CodeGPTBundle.get("requestProgress.enhance"))
 
         ApplicationManager.getApplication().executeOnPooledThread {
             runCatching { enhancer.enhancePrompt(sourceText, tags, sessionId) }
@@ -637,53 +776,50 @@ class UserInputPanel @JvmOverloads constructor(
         sessionTimelineButton?.isVisible = isSessionTimelineVisible
         sessionTimelineSeparator?.isVisible = isSessionTimelineVisible
 
-        val pnl = panel {
-            twoColumnsRow(
-                {
-                    panel {
-                        row {
-                            cell(modelComboBox).gap(RightGap.SMALL)
-                            if (secondaryFooterComponent != null) {
-                                if (secondaryFooterSeparator != null) {
-                                    cell(secondaryFooterSeparator).gap(RightGap.SMALL)
-                                }
-                                cell(secondaryFooterComponent).gap(RightGap.SMALL)
-                            }
-                            if (agentTokenCounterPanel != null) {
-                                cell(agentTokenCounterPanel).gap(RightGap.SMALL)
-                            }
-                            cell(lookupSearchPanel).gap(RightGap.SMALL)
-                            cell(thinkingPanel).gap(RightGap.SMALL)
-                            cell(acceptChip).gap(RightGap.SMALL)
-                            cell(rejectChip).gap(RightGap.SMALL)
-                            if (featureType == FeatureType.CHAT) {
-                                cell(createActionSeparator()).gap(RightGap.SMALL)
-                                cell(editModeCheckbox)
-                            }
-                            if (featureType == FeatureType.INLINE_EDIT) {
-                                cell(quickQuestionCheckbox)
-                            }
-                        }
-                    }.align(AlignX.LEFT)
-                },
-                {
-                    panel {
-                        row {
-                            if (applyChip != null) cell(applyChip).gap(RightGap.SMALL)
-                            if (promptEnhancerButton != null) {
-                                cell(promptEnhancerButton).gap(RightGap.SMALL)
-                            }
-                            if (sessionTimelineButton != null && sessionTimelineSeparator != null) {
-                                cell(sessionTimelineButton).gap(RightGap.SMALL)
-                                cell(sessionTimelineSeparator).gap(RightGap.SMALL)
-                            }
-                            cell(submitButton).gap(RightGap.SMALL)
-                            cell(stopButton)
-                        }
-                    }.align(AlignX.RIGHT)
-                })
-        }.andTransparent()
-        return pnl
+        val spacing = JBUI.scale(4)
+        val modes = JPanel(WrapLayout(FlowLayout.LEADING, spacing, 0)).apply {
+            isOpaque = false
+            add(modelComboBox)
+            secondaryFooterSeparator?.let { add(it) }
+            secondaryFooterComponent?.let { add(it) }
+            agentTokenCounterPanel?.let { add(it) }
+            add(lookupSearchPanel)
+            add(thinkingPanel)
+            add(acceptChip)
+            add(rejectChip)
+            if (featureType == FeatureType.CHAT) {
+                add(createActionSeparator())
+                add(editModeCheckbox)
+            }
+            if (featureType == FeatureType.INLINE_EDIT) add(quickQuestionCheckbox)
+        }
+        val actions = JPanel(FlowLayout(FlowLayout.TRAILING, spacing, 0)).apply {
+            isOpaque = false
+            applyChip?.let { add(it) }
+            promptEnhancerButton?.let { add(it) }
+            sessionTimelineButton?.let { add(it) }
+            sessionTimelineSeparator?.let { add(it) }
+            add(submitButton)
+            add(stopButton)
+        }
+        return object : JPanel(BorderLayout()) {
+            private var layoutHeight = -1
+
+            init {
+                isOpaque = false
+                add(modes, BorderLayout.CENTER)
+                add(actions, BorderLayout.LINE_END)
+            }
+
+            override fun doLayout() {
+                super.doLayout()
+                val newHeight = preferredSize.height
+                if (layoutHeight != newHeight) {
+                    layoutHeight = newHeight
+                    schedulePreferredSizeUpdate()
+                }
+            }
+        }
     }
 
     private fun setLookupSearchVisible(visible: Boolean) {
@@ -700,9 +836,8 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     fun setThinkingVisible(visible: Boolean, text: String = CodeGPTBundle.get("shared.thinking")) {
-        thinkingLabel.text = text
+        if (visible) thinkingLabel.showStage(text) else thinkingLabel.clearStage()
         thinkingIcon.isVisible = visible
-        thinkingLabel.isVisible = visible
         thinkingPanel.isVisible = visible
         revalidate()
         repaint()
@@ -710,26 +845,9 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     private fun isImageActionSupported(): Boolean {
-        val currentModel = ModelSettings.getInstance().getModelForFeature(featureType)
-        val currentService =
-            ModelSettings.getInstance().getServiceForFeature(featureType)
-
-        return when (currentService) {
-            ServiceType.CUSTOM_OPENAI,
-            ServiceType.ANTHROPIC,
-            ServiceType.GOOGLE,
-            ServiceType.OPENAI,
-            ServiceType.OLLAMA -> true
-
-            ServiceType.PROXYAI -> isCodeGPTModelSupported(currentModel)
-            else -> false
-        }
+        return ModelSettings.getInstance().getModelSelection(featureType)?.llmModel?.supports(LLMCapability.Vision.Image) == true
     }
 
-    private fun isCodeGPTModelSupported(modelCode: String): Boolean {
-        val model = ModelSettings.getInstance().findModel(ServiceType.PROXYAI, modelCode)
-        return model?.llmModel?.capabilities?.any { it is LLMCapability.Vision.Image } == true
-    }
 
     fun refreshModelDependentState() {
         imageActionSupported.set(isImageActionSupported())

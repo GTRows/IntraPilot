@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions;
 
 import static com.intellij.openapi.actionSystem.CommonDataKeys.VIRTUAL_FILE_ARRAY;
@@ -31,6 +33,8 @@ import ee.carlrobert.codegpt.settings.ProxyAISettingsService;
 import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowContentManager;
 import ee.carlrobert.codegpt.ui.UIUtil;
 import ee.carlrobert.codegpt.ui.checkbox.FileCheckboxTree;
+import ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails;
+import ee.carlrobert.codegpt.ui.textarea.header.tag.FolderTagDetails;
 import ee.carlrobert.codegpt.ui.checkbox.VirtualFileCheckboxTree;
 import ee.carlrobert.codegpt.util.file.FileUtil;
 import java.awt.Dimension;
@@ -81,11 +85,14 @@ public class IncludeFilesInContextAction extends AnAction {
         totalTokensLabel,
         checkboxTree);
     if (show == OK_EXIT_CODE) {
-      project.getService(ChatToolWindowContentManager.class)
-          .tryFindActiveChatTabPanel()
-          .ifPresent(tabPanel -> {
-            tabPanel.includeFiles(checkboxTree.getReferencedFiles());
-          });
+      var manager = project.getService(ChatToolWindowContentManager.class);
+      manager.displayChatTab();
+      manager.tryFindChatToolWindowPanel().ifPresent(panel -> {
+        for (var file : checkboxTree.getReferencedFiles()) {
+          panel.addContextTag(file.isDirectory() ? new FolderTagDetails(file) : new FileTagDetails(file));
+        }
+        panel.requestFocusForInput();
+      });
 
       includedFilesSettings.setPromptTemplate(promptTemplateTextArea.getText());
       includedFilesSettings.setRepeatableContext(repeatableContextTextArea.getText());

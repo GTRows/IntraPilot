@@ -1,6 +1,7 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form.details
 
-import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.ui.CardLayoutPanel
@@ -15,18 +16,14 @@ import ee.carlrobert.codegpt.settings.prompts.CoreActionsState.Companion.DEFAULT
 import ee.carlrobert.codegpt.settings.prompts.CoreActionsState.Companion.DEFAULT_GENERATE_COMMIT_MESSAGE_PROMPT
 import ee.carlrobert.codegpt.settings.prompts.CoreActionsState.Companion.DEFAULT_GENERATE_NAME_LOOKUPS_PROMPT
 import ee.carlrobert.codegpt.settings.prompts.CoreActionsState.Companion.DEFAULT_REVIEW_CHANGES_PROMPT
-import ee.carlrobert.codegpt.settings.prompts.PromptsSettings
-import javax.swing.JComponent
 import javax.swing.JPanel
 
 class CoreActionsDetailsPanel : PromptDetailsPanel {
 
     private val cardLayoutPanel =
-        object : CardLayoutPanel<CoreActionPromptDetails, CoreActionPromptDetails, JComponent>() {
-            override fun prepare(key: CoreActionPromptDetails) = key
-
-            override fun create(details: CoreActionPromptDetails): JComponent {
-                val editorPanel = when (details.code) {
+        object : PromptEditorCards<CoreActionPromptDetails>() {
+            override fun createEditor(details: CoreActionPromptDetails) =
+                when (details.code) {
 
                     "AUTO_APPLY" -> CoreActionEditorPanel(
                         details,
@@ -68,25 +65,9 @@ class CoreActionsDetailsPanel : PromptDetailsPanel {
                     else -> null
                 }
 
-                return editorPanel?.getPanel() ?: JPanel()
-            }
         }
 
-    init {
-        val settings = service<PromptsSettings>().state.coreActions
-        listOf(
-            settings.autoApply,
-            settings.inlineEdit,
-            settings.fixCompileErrors,
-            settings.generateCommitMessage,
-            settings.generateNameLookups,
-            settings.reviewChanges,
-        ).forEach {
-            cardLayoutPanel.select(CoreActionPromptDetails(it), true)
-        }
-    }
-
-    override fun getPanel() = cardLayoutPanel
+    override fun getPanel(): CardLayoutPanel<*, *, *> = cardLayoutPanel
 
     override fun updateData(details: FormPromptDetails) {
         if (details !is CoreActionPromptDetails || details.code.isNullOrEmpty()) {

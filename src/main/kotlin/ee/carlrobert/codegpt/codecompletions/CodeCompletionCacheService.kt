@@ -1,54 +1,51 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.editor.Editor
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 @Service(Service.Level.PROJECT)
 class CodeCompletionCacheService() {
-    private val cacheCounter = ConcurrentHashMap<String, Int>()
-    private val cache: Cache<String, String> = CacheBuilder.newBuilder()
+    private var targetDocument: com.intellij.openapi.editor.Document? = null
+    private var targetPath: String? = null
+    private class CachedCompletion(val text: String) {
+        val reuseCount = AtomicInteger()
+    }
+
+    private val cache: Cache<String, CachedCompletion> = CacheBuilder.newBuilder()
         .maximumSize(10)
         .recordStats()
         .build()
-
-    fun get(key: String): String? {
-        val value = cache.getIfPresent(key)
-        if (value != null) {
-            cache.invalidate(key)
-            cache.put(key, value)
-        }
-        return value
-    }
 
     fun clear() {
         cache.invalidateAll()
     }
 
-    fun delete(key: String) {
-        cache.invalidate(key)
-    }
-
     fun set(key: String, value: String) {
-        cache.put(key, value)
+        cache.put(key, CachedCompletion(value))
     }
 
-    fun normalize(src: String): String {
-        return src.replace("\n", "").replace("\\s+".toRegex(), "").replace("\\s".toRegex(), "")
-    }
+    fun getKey(prefix: String, suffix: String): String = "${prefix.length}:$prefix$suffix"
 
-    fun getKey(prefix: String, suffix: String): String {
-        return if (suffix.isNotEmpty()) {
-            normalize("$prefix #### $suffix")
-        } else {
-            normalize(prefix)
-        }
-    }
-
+    @Synchronized
     fun getCache(editor: Editor): String? {
+        if (runCatching { ModelFileAccess.requireAllowed(editor.document) }.isFailure) {
+            clear()
+            targetDocument = null
+            return null
+        }
+        val path = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(editor.document)?.path
+        if (targetDocument !== editor.document || targetPath != path) {
+            clear()
+            targetDocument = editor.document
+            targetPath = path
+        }
         val caretOffset = runReadAction { editor.caretModel.offset }
         val prefix = editor.document.text.substring(0, caretOffset)
         val suffix = editor.document.text.substring(caretOffset)
@@ -57,20 +54,21 @@ class CodeCompletionCacheService() {
 
     fun getCache(prefix: String, suffix: String): String? {
         val key = getKey(prefix, suffix)
-        if (cacheCounter.containsKey(key)) {
-            cacheCounter[key] = cacheCounter[key]!! + 1
-        } else {
-            cacheCounter[key] = 1
+        val cached = cache.getIfPresent(key) ?: return null
+        if (cached.reuseCount.incrementAndGet() > 3) {
+            cache.asMap().remove(key, cached)
+            return null
         }
-        if (cacheCounter[key]!! > 3) {
-            cache.invalidate(key)
-            cacheCounter.remove(key)
-        }
-
-        return get(key)
+        return cached.text
     }
 
-    fun setCache(prefix: String, suffix: String, completion: String) {
+    @Synchronized
+    fun setCache(editor: Editor, prefix: String, suffix: String, completion: String) {
+        val path = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(editor.document)?.path
+        if (targetDocument !== editor.document || targetPath != path || runCatching { ModelFileAccess.requireAllowed(editor.document) }.isFailure) {
+            clear()
+            return
+        }
         val key = getKey(prefix, suffix)
         set(key, completion)
     }

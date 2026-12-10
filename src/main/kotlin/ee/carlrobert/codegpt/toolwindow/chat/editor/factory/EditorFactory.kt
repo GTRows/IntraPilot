@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.factory
 
 import com.intellij.diff.DiffContentFactory
@@ -15,13 +17,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.util.text.StringUtil
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.ColorUtil
 import com.intellij.util.application
 import com.intellij.util.ui.JBUI
-import com.intellij.vcsUtil.VcsUtil.getVirtualFile
 import ee.carlrobert.codegpt.CodeGPTKeys
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ToolWindowEditorFileDetails
 import ee.carlrobert.codegpt.toolwindow.chat.editor.diff.DiffSyncManager
@@ -48,20 +49,37 @@ object EditorFactory {
             } else {
                 EditorUtil.createEditor(project, languageMapping.value, content)
             } as EditorEx
-            segment.filePath?.let { filePath ->
+            if (editor.editorKind != EditorKind.DIFF && segment.filePath != null) {
                 application.executeOnPooledThread {
-                    CodeGPTKeys.TOOLWINDOW_EDITOR_FILE_DETAILS.set(
-                        editor,
-                        ToolWindowEditorFileDetails(filePath, getVirtualFile(filePath))
-                    )
+                    val file = ModelFileAccess.findProjectFile(project, segment.filePath)
+                    if (file != null && !editor.isDisposed) {
+                        CodeGPTKeys.TOOLWINDOW_EDITOR_FILE_DETAILS.set(
+                            editor,
+                            ToolWindowEditorFileDetails(file.path, file)
+                        )
+                    }
                 }
-                DiffSyncManager.registerEditor(filePath, editor)
             }
             editor
         }
     }
 
-    fun configureEditor(editor: EditorEx, headerComponent: JComponent? = null) {
+    fun createApprovalDiffEditor(project: Project, before: String, after: String): EditorEx = invokeAndWaitIfNeeded {
+        val factory = DiffContentFactory.getInstance()
+        val leftDoc = EditorFactory.getInstance().createDocument(before).apply { setReadOnly(true) }
+        val rightDoc = EditorFactory.getInstance().createDocument(after).apply { setReadOnly(true) }
+        val request = SimpleDiffRequest("Code Diff",
+            listOf(factory.create(project, leftDoc, com.intellij.openapi.fileTypes.FileTypes.PLAIN_TEXT),
+                factory.create(project, rightDoc, com.intellij.openapi.fileTypes.FileTypes.PLAIN_TEXT)),
+            listOf("Original", "Modified"))
+        val viewer = UnifiedDiffViewer(MyDiffContext(project), request)
+        com.intellij.openapi.util.Disposer.register(project, viewer)
+        ResponseEditorPanel.RESPONSE_EDITOR_DIFF_VIEWER_KEY.set(viewer.editor, viewer)
+        viewer.rediff(true)
+        viewer.editor
+    }
+
+    fun configureEditor(editor: EditorEx, headerComponent: JComponent? = null, approvalPreview: Boolean = false) {
         editor.permanentHeaderComponent = headerComponent
         editor.headerComponent = null
 
@@ -86,11 +104,11 @@ object EditorFactory {
 
         editor.contentComponent.border = JBUI.Borders.emptyLeft(4)
         editor.setBorder(JBUI.Borders.customLine(ColorUtil.fromHex("#48494b")))
-        editor.installPopupHandler(
-            ContextMenuPopupHandler.Simple(
-                ComponentFactory.createEditorActionGroup(editor)
+        if (!approvalPreview) {
+            editor.installPopupHandler(
+                ContextMenuPopupHandler.Simple(ComponentFactory.createEditorActionGroup(editor))
             )
-        )
+        }
     }
 
     private fun createDiffEditor(project: Project, segment: Segment): EditorEx? {
@@ -101,7 +119,7 @@ object EditorFactory {
         }
 
         val virtualFile = ApplicationManager.getApplication().executeOnPooledThread<VirtualFile?> {
-            LocalFileSystem.getInstance().refreshAndFindFileByPath(filePath)
+            ModelFileAccess.findProjectFile(project, filePath)
         }.get() ?: return null
         val leftContent = DiffContentFactory.getInstance().create(project, virtualFile)
 
@@ -119,6 +137,11 @@ object EditorFactory {
 
         val diffViewer = UnifiedDiffViewer(MyDiffContext(project), diffRequest)
         ResponseEditorPanel.RESPONSE_EDITOR_DIFF_VIEWER_KEY.set(diffViewer.editor, diffViewer)
+        CodeGPTKeys.TOOLWINDOW_EDITOR_FILE_DETAILS.set(
+            diffViewer.editor,
+            ToolWindowEditorFileDetails(virtualFile.path, virtualFile)
+        )
+        DiffSyncManager.registerEditor(virtualFile, diffViewer.editor)
         return diffViewer.editor
     }
 

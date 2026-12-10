@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.*
@@ -10,7 +13,6 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState
-import ee.carlrobert.codegpt.toolwindow.agent.ui.AgentCreditsToolbarLabel
 import java.awt.CardLayout
 import java.util.*
 import javax.swing.JComponent
@@ -29,7 +31,6 @@ class AgentToolWindowPanel(
     private val tabbedPane = contentManager.initializeTabbedPane()
     private val centerLayout = CardLayout()
     private val centerPanel = JPanel(centerLayout)
-    private val creditsLabel = AgentCreditsToolbarLabel(project, ::currentSession)
     private var landingPanel: AgentToolWindowTabPanel? = null
 
     init {
@@ -46,8 +47,8 @@ class AgentToolWindowPanel(
     private fun createToolbar(): JComponent {
         val actionGroup = DefaultActionGroup().apply {
             add(object : AnAction(
-                "New Agent",
-                "Create a new Agent session",
+                CodeGPTBundle.get("ui.agent.newAgent"),
+                CodeGPTBundle.get("ui.agent.createANewAgentSession"),
                 AllIcons.General.Add
             ) {
                 override fun actionPerformed(e: AnActionEvent) {
@@ -60,8 +61,21 @@ class AgentToolWindowPanel(
             })
 
             add(object : AnAction(
-                "Reset Current Agent",
-                "Clear all messages and reset the current agent view",
+                CodeGPTBundle.get("ui.agent.temporaryAgent"),
+                CodeGPTBundle.get("ui.agent.startAnAgentSessionWhoseHistoryIsKeptOnlyWhileItsTabIsOpen"),
+                AllIcons.General.History
+            ) {
+                override fun displayTextInToolbar(): Boolean = true
+
+                override fun actionPerformed(e: AnActionEvent) {
+                    contentManager.createNewAgentTab(temporary = true)
+                }
+
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            })
+            add(object : AnAction(
+                CodeGPTBundle.get("ui.agent.resetCurrentAgent"),
+                CodeGPTBundle.get("ui.agent.clearAllMessagesAndResetTheCurrentAgentView"),
                 AllIcons.General.Reset
             ) {
                 override fun actionPerformed(e: AnActionEvent) {
@@ -76,19 +90,19 @@ class AgentToolWindowPanel(
 
         val toolbar = ActionManager.getInstance()
             .createActionToolbar("AgentToolWindow", actionGroup, true)
-        toolbar.targetComponent = tabbedPane
-        Disposer.register(this, creditsLabel)
-        return BorderLayoutPanel()
-            .addToLeft(toolbar.component)
-            .addToRight(creditsLabel)
+        toolbar.targetComponent = this
+        return BorderLayoutPanel().addToLeft(toolbar.component)
     }
 
     fun getTabbedPane(): AgentToolWindowTabbedPane = tabbedPane
 
+    fun requestFocusForInput() {
+        (contentManager.getActiveTabPanel() ?: landingPanel)?.requestFocusForTextArea()
+    }
+
     private fun showTabsView() {
         disposeLandingPanel()
         centerLayout.show(centerPanel, TABS_CARD)
-        creditsLabel.refresh()
     }
 
     private fun showLandingView() {
@@ -100,7 +114,6 @@ class AgentToolWindowPanel(
         panel.requestFocusForTextArea()
         centerPanel.revalidate()
         centerPanel.repaint()
-        creditsLabel.refresh()
     }
 
     private fun createLandingPanel(): AgentToolWindowTabPanel {

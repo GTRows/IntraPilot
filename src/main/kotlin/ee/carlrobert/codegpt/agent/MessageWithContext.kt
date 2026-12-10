@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
@@ -11,7 +13,9 @@ class MessageWithContext(
     @Transient
     val tags: List<TagDetails> = emptyList(),
     val uiVisible: Boolean = true,
-    val uiText: String = text
+    val uiText: String = text,
+    @Transient
+    val pinnedContext: String? = null
 ) {
 
     @Transient

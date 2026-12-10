@@ -1,33 +1,40 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts
 
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.util.Disposer
 import ee.carlrobert.codegpt.actions.editor.EditorActionsUtil
 import ee.carlrobert.codegpt.settings.prompts.form.PromptsForm
 import javax.swing.JComponent
 
 class PromptsConfigurable : Configurable {
 
-    private lateinit var component: PromptsForm
+    private var component: PromptsForm? = null
 
     override fun getDisplayName(): String {
-        return "ProxyAI: Prompts"
+        return "IntraPilot: Prompts"
     }
 
     override fun createComponent(): JComponent {
-        component = PromptsForm()
-        return component.createPanel()
+        return PromptsForm().also { component = it }.createPanel()
     }
 
     override fun isModified(): Boolean {
-        return component.isModified()
+        return component?.isModified() == true
     }
 
     override fun apply() {
-        component.applyChanges()
+        component?.applyChanges() ?: return
         EditorActionsUtil.refreshActions()
     }
 
     override fun reset() {
-        component.resetChanges()
+        component?.resetChanges()
+    }
+
+    override fun disposeUIResources() {
+        component?.let(Disposer::dispose)
+        component = null
     }
 }

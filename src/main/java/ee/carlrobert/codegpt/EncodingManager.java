@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt;
 
 import com.intellij.openapi.application.ApplicationManager;
@@ -40,64 +42,9 @@ public final class EncodingManager {
         .sum();
   }
 
-  public McpToolTokens countMcpToolTokens(Conversation conversation) {
-    if (conversation == null) {
-      return new McpToolTokens(0, 0);
-    }
 
-    return conversation.getMessages().stream()
-        .reduce(new McpToolTokens(0, 0),
-          (tokens, message) -> {
-            int inputTokens = 0;
-            int outputTokens = 0;
 
-            List<ChatToolCall> toolCalls = message.getToolCalls();
-            if (toolCalls != null) {
-              for (ChatToolCall toolCall : toolCalls) {
-                if (toolCall.getFunction() != null && toolCall.getFunction().getArguments() != null) {
-                  inputTokens += countTokens(toolCall.getFunction().getArguments());
-                }
-              }
-            }
 
-            Map<String, String> toolCallResults = message.getToolCallResults();
-            if (toolCallResults != null) {
-              for (String result : toolCallResults.values()) {
-                if (result != null) {
-                  outputTokens += countTokens(result);
-                }
-              }
-            }
-
-            return new McpToolTokens(
-              tokens.getInputTokens() + inputTokens,
-              tokens.getOutputTokens() + outputTokens
-            );
-          },
-          (tokens1, tokens2) -> new McpToolTokens(
-            tokens1.getInputTokens() + tokens2.getInputTokens(),
-            tokens1.getOutputTokens() + tokens2.getOutputTokens()
-          )
-        );
-  }
-
-  public static class McpToolTokens {
-    private final int inputTokens;
-    private final int outputTokens;
-
-    public McpToolTokens(int inputTokens, int outputTokens) {
-      this.inputTokens = inputTokens;
-      this.outputTokens = outputTokens;
-    }
-
-    public int getInputTokens() {
-      return inputTokens;
-    }
-
-    public int getOutputTokens() {
-      return outputTokens;
-    }
-  }
 
   public int countMessageTokens(String role, String content) {
     var tokensPerMessage = 4; // every message follows <|start|>{role/name}\n{content}<|end|>\n
@@ -113,7 +60,7 @@ public final class EncodingManager {
       // #444: Cl100kParser.split() throws AssertionError "Input is not UTF-8: "
       return encoding.countTokens(text.replaceAll("<|", "").replaceAll("|>", ""));
     } catch (Exception | Error ex) {
-      LOG.warn("Could not count tokens for: " + text, ex);
+      LOG.warn("Could not count tokens");
       return 0;
     }
   }

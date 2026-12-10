@@ -1,11 +1,18 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.clients
 
 import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.http.client.KoogHttpClientException
 import ai.koog.prompt.dsl.Prompt
 import ai.koog.prompt.executor.clients.ConnectionTimeoutConfig
 import ai.koog.prompt.executor.clients.LLMClient
 import ai.koog.prompt.executor.clients.openai.OpenAIClientSettings
-import ai.koog.prompt.executor.clients.openai.OpenAILLMClient
+import ai.koog.prompt.executor.clients.openai.base.AbstractOpenAILLMClient
+import ai.koog.prompt.executor.clients.openai.base.OpenAICompatibleToolDescriptorSchemaGenerator
+import ai.koog.prompt.executor.clients.openai.models.OpenAIChatCompletionStreamResponse
+import ai.koog.prompt.streaming.buildStreamFrameFlow
+import io.github.oshai.kotlinlogging.KLogger
 import ai.koog.prompt.executor.clients.openai.OpenAIResponsesParams
 import ai.koog.prompt.executor.clients.openai.base.models.*
 import ai.koog.prompt.executor.clients.openai.models.OpenAIChatCompletionResponse
@@ -25,6 +32,8 @@ import ee.carlrobert.codegpt.settings.Placeholder
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletionSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceCodeCompletionSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServicePlaceholders
+import ee.carlrobert.codegpt.settings.service.FeatureType
+import ee.carlrobert.codegpt.settings.usage.UsageHistory
 import ee.carlrobert.codegpt.util.JsonMapper
 import io.ktor.client.*
 import io.ktor.client.plugins.*
@@ -33,12 +42,15 @@ import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.http.content.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.*
 import org.apache.commons.text.StringEscapeUtils
+import java.lang.reflect.Proxy
 import java.net.URI
 import kotlin.time.Clock
 
@@ -46,75 +58,75 @@ import kotlin.time.Clock
  * Implementation of [LLMClient] for OpenAI-compatible custom providers.
  *
  * Chat-completions requests keep the custom body/placeholder behavior.
- * Responses requests follow Koog's [OpenAILLMClient] path and only add custom params.
+ * Only approved internal chat-completions endpoints are supported.
  */
-class CustomOpenAILLMClient(
-    private val apiKey: String,
+class CustomOpenAILLMClient private constructor(
     settings: OpenAIClientSettings,
     private val chatState: CustomServiceChatCompletionSettingsState? = null,
     private val codeCompletionState: CustomServiceCodeCompletionSettingsState? = null,
-    private val baseClient: HttpClient = HttpClient(),
+    private val baseClient: HttpClient,
+    private val usageModelId: String? = null,
+    private val usageFeature: FeatureType? = null,
     clock: Clock = Clock.System
-) : OpenAILLMClient(
-    apiKey = apiKey,
+) : AbstractOpenAILLMClient<OpenAIChatCompletionResponse, OpenAIChatCompletionStreamResponse>(
+    apiKey = "",
     settings = settings,
     baseClient = baseClient,
     clock = clock,
+    logger = silentModelLogger,
+    toolsConverter = OpenAICompatibleToolDescriptorSchemaGenerator(),
 ), CodeCompletionCapable {
 
     data object CustomOpenAI : LLMProvider("custom-openai", "Custom OpenAI")
 
+    private var onThinkingDelta: ((String) -> Unit)? = null
+
+    internal fun observeThinking(observer: (String) -> Unit) {
+        onThinkingDelta = observer
+    }
+
     companion object {
         fun fromSettingsState(
-            apiKey: String,
+            serviceId: String,
             state: CustomServiceChatCompletionSettingsState,
-            baseClient: HttpClient = HttpClient(),
-            timeoutConfig: ConnectionTimeoutConfig = ConnectionTimeoutConfig()
+            timeoutConfig: ConnectionTimeoutConfig = ConnectionTimeoutConfig(),
+            configurationVersion: Long = HttpClientProvider.configurationVersion(),
+            usageModelId: String? = null,
+            usageFeature: FeatureType? = null,
         ): CustomOpenAILLMClient {
             val settings = createClientSettings(
                 url = state.url ?: throw IllegalStateException("Url not set"),
                 timeoutConfig = timeoutConfig
             )
-            val clientWithCustomHeaders = baseClient.config {
+            val clientWithCustomHeaders = HttpClientProvider.createHttpClient(serviceId, requireNotNull(state.url), configurationVersion).config {
                 install(FlattenCustomOpenAIAdditionalPropertiesPlugin)
-                defaultRequest {
-                    state.headers.forEach { (key, value) ->
-                        val normalizedKey = key.trim()
-                        if (normalizedKey.isEmpty()
-                            || normalizedKey.equals("Authorization", ignoreCase = true)
-                        ) {
-                            return@forEach
-                        }
 
-                        header(
-                            normalizedKey,
-                            value.replace(CUSTOM_SERVICE_API_KEY_PLACEHOLDER, apiKey)
-                        )
-                    }
-                }
             }
             return CustomOpenAILLMClient(
-                apiKey = apiKey,
                 settings = settings,
                 chatState = state,
-                baseClient = clientWithCustomHeaders
+                baseClient = clientWithCustomHeaders,
+                usageModelId = usageModelId,
+                usageFeature = usageFeature
             )
         }
 
         fun fromCodeCompletionSettingsState(
-            apiKey: String,
+            serviceId: String,
             state: CustomServiceCodeCompletionSettingsState,
-            baseClient: HttpClient = HttpClient(),
-            timeoutConfig: ConnectionTimeoutConfig = ConnectionTimeoutConfig()
+            timeoutConfig: ConnectionTimeoutConfig = ConnectionTimeoutConfig(),
+            configurationVersion: Long = HttpClientProvider.configurationVersion(),
+            usageModelId: String? = null,
         ): CustomOpenAILLMClient {
             return CustomOpenAILLMClient(
-                apiKey = apiKey,
                 settings = createClientSettings(
                     url = state.url ?: throw IllegalStateException("Url not set"),
                     timeoutConfig = timeoutConfig
                 ),
                 codeCompletionState = state,
-                baseClient = baseClient
+                baseClient = HttpClientProvider.createHttpClient(serviceId, requireNotNull(state.url), configurationVersion),
+                usageModelId = usageModelId,
+                usageFeature = FeatureType.CODE_COMPLETION
             )
         }
 
@@ -122,7 +134,8 @@ class CustomOpenAILLMClient(
             url: String,
             timeoutConfig: ConnectionTimeoutConfig
         ): OpenAIClientSettings {
-            val uri = URI.create(url)
+            require(!url.trimEnd('/').endsWith("/responses")) { "Use an approved internal chat-completions endpoint" }
+            val uri = ConnectionPolicy.parseUri(url)
             val authority = uri.authority ?: uri.host
             val path = buildString {
                 append(uri.path)
@@ -138,6 +151,12 @@ class CustomOpenAILLMClient(
     }
 
     override fun llmProvider(): LLMProvider = CustomOpenAI
+
+    override suspend fun moderate(prompt: Prompt, model: LLModel): ai.koog.prompt.dsl.ModerationResult =
+        throw UnsupportedOperationException("Only approved internal chat completions are supported")
+
+    override suspend fun models(): List<LLModel> =
+        throw UnsupportedOperationException("Model IDs must be explicitly configured and approved")
 
     private fun LLModel.hasResponsesEndpointCapability(): Boolean =
         this.capabilities?.any { it == LLMCapability.OpenAIEndpoint.Responses } == true
@@ -161,7 +180,11 @@ class CustomOpenAILLMClient(
     ): List<Message.Response> {
         val state = requireChatState()
         val finalPrompt = prompt.prepareForModel(model, state)
-        return super.execute(finalPrompt, model, tools)
+        return try {
+            super.execute(finalPrompt, model, tools)
+        } catch (failure: Exception) {
+            throw safeModelFailure(failure)
+        }
     }
 
     override fun executeStreaming(
@@ -171,7 +194,7 @@ class CustomOpenAILLMClient(
     ): Flow<StreamFrame> {
         val state = requireChatState()
         val finalPrompt = prompt.prepareForModel(model, state)
-        return super.executeStreaming(finalPrompt, model, tools)
+        return super.executeStreaming(finalPrompt, model, tools).catch { throw safeModelFailure(it) }
     }
 
     override suspend fun executeMultipleChoices(
@@ -180,7 +203,11 @@ class CustomOpenAILLMClient(
         tools: List<ToolDescriptor>
     ): List<LLMChoice> {
         val state = requireChatState()
-        return super.executeMultipleChoices(prompt.prepareForModel(model, state), model, tools)
+        return try {
+            super.executeMultipleChoices(prompt.prepareForModel(model, state), model, tools)
+        } catch (failure: Exception) {
+            throw safeModelFailure(failure)
+        }
     }
 
     private fun Prompt.prepareForModel(
@@ -189,7 +216,7 @@ class CustomOpenAILLMClient(
     ): Prompt {
         return when {
             model.hasResponsesEndpointCapability() ->
-                withParams(params.toCustomOpenAIResponsesParams(state))
+                error("Use an approved internal chat-completions endpoint")
 
             params is OpenAIResponsesParams ->
                 withParams(params.toCustomOpenAIParams(state))
@@ -208,18 +235,65 @@ class CustomOpenAILLMClient(
         val payload = postCompletionJson(
             client = baseClient,
             url = url,
-            headers = replaceCredentialPlaceholders(state.headers, apiKey),
+            headers = emptyMap(),
             body = buildCodeCompletionRequestBody(state, infillRequest)
         )
 
-        return if (
+        val response = JsonMapper.mapper.readTree(payload)
+        val text = if (
             state.infillTemplate == InfillPromptTemplate.CHAT_COMPLETION ||
             state.parseResponseAsChatCompletions
         ) {
-            parseOpenAIChatCompletion(payload)
+            parseOpenAIChatCompletion(response, chatBasedFim = state.infillTemplate == InfillPromptTemplate.CHAT_COMPLETION)
         } else {
-            parseOpenAITextCompletion(payload)
+            parseOpenAITextCompletion(response)
         }
+        val usage = response.path("usage")
+        UsageHistory.recordCompletedResponse(
+            usage.path("prompt_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
+            usage.path("completion_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
+            usage.path("total_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
+            usageModelId, usageFeature
+        )
+        return text
+    }
+
+    override fun processProviderChatResponse(response: OpenAIChatCompletionResponse): List<LLMChoice> {
+        require(response.choices.isNotEmpty()) { "Empty model response" }
+        val choices = response.choices.map { it.message.toMessageResponses(it.finishReason, createMetaInfo(response.usage)) }
+        recordUsage(response.usage)
+        return choices
+    }
+
+    override fun decodeStreamingResponse(data: String): OpenAIChatCompletionStreamResponse =
+        decodeInternalChatStreamChunk(json, data, onThinkingDelta)
+
+    override fun processStreamingResponse(response: Flow<OpenAIChatCompletionStreamResponse>): Flow<StreamFrame> = buildStreamFrameFlow {
+        var finishReason: String? = null
+        var usage: OpenAIUsage? = null
+        response.collect { chunk ->
+            chunk.choices.firstOrNull()?.let { choice ->
+                choice.delta.content?.let { emitTextDelta(it, choice.index) }
+                choice.delta.toolCalls?.forEach { call ->
+                    emitToolCallDelta(call.id, call.function?.name, call.function?.arguments, call.index)
+                }
+                choice.finishReason?.let { finishReason = it }
+            }
+            chunk.usage?.let { usage = it }
+        }
+        recordUsage(usage)
+        emitEnd(finishReason, usage?.let { createMetaInfo(it) })
+    }
+
+    private fun recordUsage(usage: OpenAIUsage?) {
+        UsageHistory.recordCompletedResponse(
+            usage?.promptTokens, usage?.completionTokens, usage?.totalTokens, usageModelId, usageFeature
+        )
+    }
+
+    override fun close() {
+        HttpClientProvider.closeFamily(baseClient)
+        super.close()
     }
 
     override fun serializeProviderChatRequest(
@@ -233,11 +307,14 @@ class CustomOpenAILLMClient(
         val state = requireChatState()
         val customParams: CustomOpenAIParams = params.toCustomOpenAIParams(state)
         val streamRequest = stream && state.shouldStream()
+        val preferences = if (streamRequest) UsageHistory.getInstance()?.preferences() else null
+        val body = if (preferences?.tracking == true && preferences.streamUsage && "stream_options" !in state.body) {
+            state.body + ("stream_options" to mapOf("include_usage" to true))
+        } else state.body
         val additionalProperties = buildCustomOpenAIAdditionalProperties(
-            body = state.body,
+            body = body,
             messages = messages,
             streamRequest = streamRequest,
-            credential = apiKey,
             json = json
         )
         val responseFormat = createResponseFormat(customParams.schema, model)
@@ -332,19 +409,6 @@ class CustomOpenAILLMClient(
         }
     }
 
-    private fun replaceCredentialPlaceholders(
-        headers: Map<String, String>,
-        credential: String?
-    ): Map<String, String> {
-        return headers.mapValues { (_, value) ->
-            if (credential != null && value.contains(CUSTOM_SERVICE_API_KEY_PLACEHOLDER)) {
-                value.replace(CUSTOM_SERVICE_API_KEY_PLACEHOLDER, credential)
-            } else {
-                value
-            }
-        }
-    }
-
     private fun transformCodeCompletionStopValue(
         value: Any,
         template: InfillPromptTemplate,
@@ -394,11 +458,8 @@ class CustomOpenAILLMClient(
             }
         }
 
-        val replaced = if (value.contains(CUSTOM_SERVICE_API_KEY_PLACEHOLDER)) {
-            value.replace(CUSTOM_SERVICE_API_KEY_PLACEHOLDER, apiKey)
-        } else {
-            value
-        }
+        require(!value.contains(CUSTOM_SERVICE_API_KEY_PLACEHOLDER)) { "Credentials cannot enter a model request body" }
+        val replaced = value
 
         return when (replaced) {
             Placeholder.FIM_PROMPT.code -> template.buildPrompt(infillRequest)
@@ -413,11 +474,41 @@ class CustomOpenAILLMClient(
     }
 }
 
+internal fun safeModelFailure(failure: Throwable): Throwable {
+    if (failure is CancellationException) return failure
+    val causes = generateSequence(failure) { it.cause }.take(10).toList()
+    val status = causes.filterIsInstance<KoogHttpClientException>().firstNotNullOfOrNull { it.statusCode }
+    if (status == null && RetryingPromptExecutor.isRetryableFailure(failure)) {
+        return java.net.SocketTimeoutException("Internal model request timed out")
+    }
+    return KoogHttpClientException(clientName = "InternalAI", statusCode = status,
+        errorBody = null, message = "Internal model request failed", cause = null)
+}
+
+internal fun decodeInternalChatStreamChunk(
+    json: Json,
+    data: String,
+    onThinkingDelta: ((String) -> Unit)?
+): OpenAIChatCompletionStreamResponse {
+    if (onThinkingDelta == null) return json.decodeFromString(data)
+
+    val raw = json.parseToJsonElement(data)
+    val chunk = json.decodeFromJsonElement<OpenAIChatCompletionStreamResponse>(raw)
+    val choices = (raw as? JsonObject)?.get("choices") as? JsonArray
+    val delta = (choices?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject
+    if (delta != null) {
+        val text = sequenceOf("reasoning_summary", "reasoning_content", "reasoning").firstNotNullOfOrNull { key ->
+            (delta[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+        }
+        text?.let(onThinkingDelta)
+    }
+    return chunk
+}
+
 internal fun buildCustomOpenAIAdditionalProperties(
     body: Map<String, Any>,
     messages: List<OpenAIMessage>,
     streamRequest: Boolean,
-    credential: String,
     json: Json
 ): Map<String, JsonElement>? = body
     .filterKeys { it !in CUSTOM_OPENAI_RESERVED_BODY_KEYS }
@@ -427,7 +518,6 @@ internal fun buildCustomOpenAIAdditionalProperties(
             value = value,
             streamRequest = streamRequest,
             messages = messages,
-            credential = credential,
             json = json
         )
     }
@@ -438,7 +528,6 @@ internal fun transformCustomOpenAIBodyValue(
     value: Any?,
     streamRequest: Boolean,
     messages: List<OpenAIMessage>,
-    credential: String,
     json: Json
 ): JsonElement {
     return when (value) {
@@ -458,7 +547,7 @@ internal fun transformCustomOpenAIBodyValue(
             )
 
             value.contains($$"$CUSTOM_SERVICE_API_KEY") -> {
-                JsonPrimitive(value.replace($$"$CUSTOM_SERVICE_API_KEY", credential))
+                error("Credentials cannot enter a model request body")
             }
 
             else -> JsonPrimitive(value)
@@ -475,8 +564,7 @@ internal fun transformCustomOpenAIBodyValue(
                         value = nestedValue,
                         streamRequest = streamRequest,
                         messages = messages,
-                        credential = credential,
-                        json = json
+                                    json = json
                     )
                 }
         )
@@ -488,8 +576,7 @@ internal fun transformCustomOpenAIBodyValue(
                     value = item,
                     streamRequest = streamRequest,
                     messages = messages,
-                    credential = credential,
-                    json = json
+                            json = json
                 )
             }
         )
@@ -501,8 +588,7 @@ internal fun transformCustomOpenAIBodyValue(
                     value = item,
                     streamRequest = streamRequest,
                     messages = messages,
-                    credential = credential,
-                    json = json
+                            json = json
                 )
             }
         )
@@ -598,4 +684,19 @@ abstract class CustomOpenAIAdditionalPropertiesFlatteningSerializer(tSerializer:
             }
         }
     }
+}
+
+private val silentModelLogger: KLogger = KLogger::class.java.let { loggerType ->
+    loggerType.cast(
+        Proxy.newProxyInstance(loggerType.classLoader, arrayOf(loggerType)) { proxy, method, arguments ->
+            when (method.name) {
+                "getName", "toString" -> "IntraPilot model transport"
+                "equals" -> proxy === arguments?.singleOrNull()
+                "hashCode" -> System.identityHashCode(proxy)
+                "isLoggingOff" -> true
+                "exit", "throwing" -> arguments?.singleOrNull()
+                else -> if (method.returnType == Boolean::class.javaPrimitiveType) false else null
+            }
+        }
+    )
 }

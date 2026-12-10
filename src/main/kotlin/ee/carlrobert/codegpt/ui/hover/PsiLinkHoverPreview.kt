@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.hover
 
 import com.intellij.codeInsight.documentation.DocumentationManager
@@ -6,6 +8,7 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiElement
@@ -193,14 +196,15 @@ object PsiLinkHoverPreview {
             scheduledClose = null
             cancelAndHide(force = true)
 
-            val safeHtml = if (html.contains("<body", ignoreCase = true)) {
-                html.replaceFirst(
-                    Regex("<body(\\s|>)", RegexOption.IGNORE_CASE),
-                    "<body style=\"margin:0;padding:0\"$1"
-                )
-            } else {
-                "<html><body style=\"margin:0;padding:0\">$html</body></html>"
-            }
+            val formatted = org.jsoup.Jsoup.clean(
+                html,
+                org.jsoup.safety.Safelist.none()
+                    .addTags("p", "div", "span", "br", "b", "strong", "i", "em", "code", "pre",
+                        "ul", "ol", "li", "dl", "dt", "dd", "table", "tr", "th", "td", "a")
+                    .addAttributes("a", "id", "name", "href")
+                    .addProtocols("a", "href", "#")
+            )
+            val safeHtml = "<html><body>$formatted</body></html>"
 
             val editor = JEditorPane().apply {
                 isEditable = false
@@ -301,10 +305,10 @@ object PsiLinkHoverPreview {
             text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
         private fun buildPsiHtmlOffEdt(element: Any?): String? {
-            if (element is PsiFile) {
-                return buildFilePreviewHtml(element)
-            }
             if (element !is PsiElement) return null
+            val file = element.containingFile?.virtualFile ?: return null
+            if (ModelFileAccess.projectPath(project, file.path) == null) return null
+            if (element is PsiFile) return buildFilePreviewHtml(element)
 
             val provider = DocumentationManager.getProviderFromElement(element)
             return try {

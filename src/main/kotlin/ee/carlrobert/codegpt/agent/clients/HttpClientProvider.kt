@@ -1,126 +1,283 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.clients
 
-import com.intellij.openapi.diagnostic.Logger
-import com.intellij.util.net.ssl.CertificateManager
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.credentials.CredentialsStore
 import ee.carlrobert.codegpt.settings.advanced.AdvancedSettings
-import ee.carlrobert.codegpt.settings.advanced.AdvancedSettingsState
-import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
-import io.ktor.client.*
-import io.ktor.client.engine.apache5.*
-import io.ktor.client.plugins.*
-import io.ktor.client.plugins.logging.*
-import org.apache.hc.client5.http.auth.AuthScope
-import org.apache.hc.client5.http.auth.UsernamePasswordCredentials
-import org.apache.hc.client5.http.impl.async.HttpAsyncClientBuilder
-import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider
-import org.apache.hc.client5.http.impl.routing.DefaultProxyRoutePlanner
-import org.apache.hc.core5.http.HttpHost
-import java.net.Proxy
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.apache5.Apache5
+import io.ktor.client.engine.apache5.Apache5EngineConfig
+import io.ktor.client.plugins.HttpClientPlugin
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.sse.SSEClientContent
+import io.ktor.client.request.HttpSendPipeline
+import io.ktor.client.utils.EmptyContent
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.content.TextContent
+import io.ktor.util.AttributeKey
+import io.ktor.util.pipeline.PipelinePhase
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.apache.hc.client5.http.DnsResolver
+import org.apache.hc.client5.http.impl.DefaultSchemePortResolver
+import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder
+import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner
+import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder
+import java.net.InetAddress
+import java.security.KeyStore
+import java.security.cert.CertPathValidator
+import java.security.cert.CertificateFactory
+import java.security.cert.PKIXParameters
+import java.security.cert.TrustAnchor
+import java.security.cert.X509Certificate
+import java.util.Timer
+import java.util.concurrent.atomic.AtomicLong
+import java.util.TimerTask
+import java.util.concurrent.CopyOnWriteArraySet
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
-/**
- * Provides configured Ktor HttpClient instances with proxy support for Agent mode.
- */
 object HttpClientProvider {
+    private val configurationEpoch = AtomicLong()
+    internal fun configurationVersion(): Long = configurationEpoch.get()
+    private val families = CopyOnWriteArraySet<ConnectionLease>()
+    private val leaseKey = AttributeKey<ConnectionLease>("IntraPilotConnectionLease")
 
-    private val logger = Logger.getInstance(HttpClientProvider::class.java)
+    fun createHttpClient(serviceId: String, url: String, configurationVersion: Long = configurationVersion()): HttpClient {
+        val connection = ConnectionPolicy.approve(serviceId, url)
+        return createApprovedHttpClient(connection, configurationVersion, catalogOnly = false)
+    }
 
-    /**
-     * Creates a Ktor HttpClient configured with proxy settings from AdvancedSettings.
-     * Supports both HTTP and SOCKS proxies with optional authentication.
-     */
-    fun createHttpClient(): HttpClient {
-        val advancedSettings = AdvancedSettings.getCurrentState()
-        val debugModeEnabled = ConfigurationSettings.getState().debugModeEnabled
+    internal fun createCatalogHttpClient(connection: ApprovedConnection, configurationVersion: Long): HttpClient {
+        requireNotNull(connection.modelsUri)
+        return createApprovedHttpClient(connection, configurationVersion, catalogOnly = true)
+    }
+
+    private fun createApprovedHttpClient(
+        connection: ApprovedConnection,
+        configurationVersion: Long,
+        catalogOnly: Boolean
+    ): HttpClient {
+        service<InternalModelConnectionLifetime>()
+        check(configurationVersion == configurationEpoch.get()) { "Model configuration changed" }
+        val lease = ConnectionLease(connection, configurationVersion, catalogOnly)
+        return try {
+            lease.verify()
+            createPinnedClient(connection.uri.host, connection::resolve, lease::verify) {
+                install(ConnectionGuard) { this.lease = lease }
+            }
+        } catch (failure: Throwable) {
+            lease.close()
+            throw failure
+        }
+    }
+
+    internal fun createPinnedClient(
+        approvedHost: String,
+        resolvePinned: (String) -> Array<InetAddress>,
+        verify: () -> Unit,
+        configure: HttpClientConfig<Apache5EngineConfig>.() -> Unit = {}
+    ): HttpClient {
+        val settings = AdvancedSettings.getCurrentState()
         return HttpClient(Apache5) {
+            followRedirects = false
             engine {
-                configureProxy(advancedSettings)
-            }
-
-            install(HttpTimeout) {
-                connectTimeoutMillis = advancedSettings.connectTimeout.toLong() * 1000
-                requestTimeoutMillis = advancedSettings.readTimeout.toLong() * 1000
-                socketTimeoutMillis = advancedSettings.readTimeout.toLong() * 1000
-            }
-
-            if (debugModeEnabled) {
-                install(Logging) {
-                    logger = object : io.ktor.client.plugins.logging.Logger {
-                        override fun log(message: String) {
-                            HttpClientProvider.logger.info("[KtorHTTP] $message")
-                        }
-                    }
-                    level = LogLevel.ALL
-                    sanitizeHeader { header ->
-                        header.equals("Authorization", ignoreCase = true)
-                            || header.equals("Proxy-Authorization", ignoreCase = true)
-                            || header.equals("X-Api-Key", ignoreCase = true)
-                            || header.equals("Api-Key", ignoreCase = true)
-                    }
+                followRedirects = false
+                customizeRequest {
+                    setAuthenticationEnabled(false)
+                    setRedirectsEnabled(false)
+                }
+                customizeClient {
+                    disableAutomaticRetries()
+                    disableRedirectHandling()
+                    disableCookieManagement()
+                    disableAuthCaching()
+                    setRoutePlanner(DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE))
+                    setConnectionManager(PoolingAsyncClientConnectionManagerBuilder.create()
+                        .setDnsResolver(object : DnsResolver {
+                            override fun resolve(host: String): Array<InetAddress> {
+                                verify()
+                                return resolvePinned(host)
+                            }
+                            override fun resolveCanonicalHostname(host: String): String {
+                                verify()
+                                require(host == approvedHost)
+                                return host
+                            }
+                        })
+                        .setTlsStrategy(ClientTlsStrategyBuilder.create().setSslContext(localTlsContext()).buildAsync())
+                        .build())
                 }
             }
+            install(HttpTimeout) {
+                connectTimeoutMillis = settings.connectTimeout.coerceIn(1, 60).toLong() * 1000
+                requestTimeoutMillis = settings.readTimeout.coerceIn(1, 600).toLong() * 1000
+                socketTimeoutMillis = requestTimeoutMillis
+            }
+            configure()
         }
     }
 
-    private fun Apache5EngineConfig.configureProxy(settings: AdvancedSettingsState) {
-        val proxyHost = settings.proxyHost
-        val proxyPort = settings.proxyPort
-
-        if (proxyHost.isBlank() || proxyPort == 0) {
-            logger.info("No proxy configured for Agent mode")
-            customizeClient {
-                sslContext = CertificateManager.getInstance().sslContext
-            }
-            return
-        }
-
-        logger.info("Configuring Agent mode with ${settings.proxyType} proxy: $proxyHost:$proxyPort")
-
-        val proxy = createProxy(settings) ?: run {
-            logger.warn("Invalid proxy type configured: ${settings.proxyType}")
-            customizeClient {
-                sslContext = CertificateManager.getInstance().sslContext
-            }
-            return
-        }
-
-        customizeClient {
-            sslContext = CertificateManager.getInstance().sslContext
-
-            setRoutePlanner(DefaultProxyRoutePlanner(proxy))
-
-            if (settings.isProxyAuthSelected) {
-                configureProxyAuthentication(settings, proxy, this)
-            }
-        }
+    fun invalidate() {
+        configurationEpoch.incrementAndGet()
+        families.toList().forEach(ConnectionLease::close)
     }
 
-    private fun createProxy(settings: AdvancedSettingsState): HttpHost? {
-        return when (settings.proxyType) {
-            Proxy.Type.HTTP -> HttpHost("http", settings.proxyHost, settings.proxyPort)
-            Proxy.Type.SOCKS -> HttpHost("socks", settings.proxyHost, settings.proxyPort)
-            else -> null
-        }
+    internal fun closeFamily(client: HttpClient) {
+        client.attributes[leaseKey].close()
     }
 
-    private fun configureProxyAuthentication(
-        settings: AdvancedSettingsState,
-        proxy: HttpHost,
-        clientBuilder: HttpAsyncClientBuilder
+    private class ConnectionLease(
+        val connection: ApprovedConnection,
+        private val epoch: Long,
+        val catalogOnly: Boolean
     ) {
-        val username = settings.proxyUsername ?: ""
-        if (username.isNotBlank()) {
-            logger.info("Configuring proxy authentication for user: $username")
+        private val clients = CopyOnWriteArraySet<HttpClient>()
+        @Volatile private var revoked = false
+        private val timer = Timer("IntraPilot model approval", true)
 
-            val credentialsProvider = BasicCredentialsProvider()
-            credentialsProvider.setCredentials(
-                AuthScope(proxy),
-                UsernamePasswordCredentials(
-                    username,
-                    settings.proxyPassword?.toCharArray() ?: charArrayOf()
-                )
-            )
+        init {
+            families.add(this)
+            timer.schedule(object : TimerTask() {
+                override fun run() {
+                    if (runCatching { verify() }.isFailure) close()
+                }
+            }, 500, 500)
+        }
 
-            clientBuilder.setDefaultCredentialsProvider(credentialsProvider)
+        fun register(client: HttpClient) {
+            check(!revoked && epoch == configurationEpoch.get()) { "Model connection was revoked" }
+            client.attributes.put(leaseKey, this)
+            clients.add(client)
+            client.coroutineContext.job.invokeOnCompletion { clients.remove(client) }
+            if (revoked) close()
+        }
+
+        fun verify() {
+            check(!revoked && epoch == configurationEpoch.get()) { "Model connection was revoked" }
+            ConnectionPolicy.verify(connection)
+            connection.credentialVersion?.let {
+                CredentialsStore.requireCredentialVersion(connection.serviceId, it)
+            }
+        }
+
+        fun close() {
+            revoked = true
+            timer.cancel()
+            families.remove(this)
+            clients.toList().forEach {
+                it.coroutineContext.cancel()
+                it.close()
+            }
         }
     }
+
+    private class GuardConfig { lateinit var lease: ConnectionLease }
+
+    private object ConnectionGuard : HttpClientPlugin<GuardConfig, ConnectionLease> {
+        override val key = AttributeKey<ConnectionLease>("IntraPilotConnectionGuard")
+        override fun prepare(block: GuardConfig.() -> Unit): ConnectionLease = GuardConfig().apply(block).lease
+        override fun install(plugin: ConnectionLease, scope: HttpClient) {
+            plugin.register(scope)
+            val phase = PipelinePhase("IntraPilot approved model send")
+            scope.sendPipeline.insertPhaseBefore(HttpSendPipeline.Engine, phase)
+            scope.sendPipeline.intercept(phase) {
+                context.executionContext.ensureActive()
+                scope.coroutineContext.ensureActive()
+                plugin.verify()
+                val approval = plugin.connection
+                val content = subject as? OutgoingContent
+                    ?: error("Only bounded JSON model requests are permitted")
+                val method = context.method.value
+                val url = context.url.buildString()
+                val frozen = if (plugin.catalogOnly) {
+                    freezeApprovedCatalogContent(approval, method, url, content)
+                } else {
+                    freezeApprovedContent(approval, method, url, content)
+                }
+                context.headers.clear()
+                context.headers.append(HttpHeaders.Accept,
+                    if (plugin.catalogOnly) "application/json" else "application/json, text/event-stream")
+                approval.credentialVersion?.let { version ->
+                    context.headers.append(HttpHeaders.Authorization,
+                        "Bearer " + CredentialsStore.getApprovedCredential(approval.serviceId, version))
+                }
+                plugin.verify()
+                context.executionContext.ensureActive()
+                scope.coroutineContext.ensureActive()
+                proceedWith(frozen)
+            }
+        }
+    }
+
+    private fun localTlsContext(): SSLContext {
+        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(null as KeyStore?)
+        val anchors = factory.trustManagers.filterIsInstance<X509TrustManager>()
+            .flatMap { it.acceptedIssuers.toList() }.map { TrustAnchor(it, null) }.toSet()
+        require(anchors.isNotEmpty())
+        val trust = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = anchors.map { it.trustedCert }.toTypedArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+                throw UnsupportedOperationException("Client certificates are not supported")
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                require(chain.isNotEmpty())
+                val leaf = chain.first()
+                leaf.checkValidity()
+                leaf.extendedKeyUsage?.let {
+                    require("1.3.6.1.5.5.7.3.1" in it || "2.5.29.37.0" in it)
+                }
+                leaf.keyUsage?.let { require(it[0] || it.size > 2 && it[2]) }
+                val supplied = if (anchors.any { it.trustedCert == chain.last() }) chain.dropLast(1) else chain.toList()
+                require(supplied.isNotEmpty())
+                val path = CertificateFactory.getInstance("X.509").generateCertPath(supplied)
+                CertPathValidator.getInstance("PKIX").validate(path, PKIXParameters(anchors).apply {
+                    isRevocationEnabled = false
+                })
+            }
+        }
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+    }
+}
+
+@OptIn(io.ktor.utils.io.InternalAPI::class)
+internal fun freezeApprovedContent(
+    approval: ApprovedConnection,
+    method: String,
+    url: String,
+    content: OutgoingContent
+): OutgoingContent {
+    val streaming = content as? SSEClientContent
+    if (streaming != null) require(streaming.maxReconnectionAttempts == 0) { "Model stream reconnection is not permitted" }
+    val bytes = ((streaming?.delegate() ?: content) as? OutgoingContent.ByteArrayContent)
+        ?.bytes()?.copyOf() ?: error("Only bounded JSON model requests are permitted")
+    val frozen = TextContent(approval.validateRequest(method, url, bytes), ContentType.Application.Json)
+    return streaming?.copy(frozen) ?: frozen
+}
+
+internal fun freezeApprovedCatalogContent(
+    approval: ApprovedConnection,
+    method: String,
+    url: String,
+    content: OutgoingContent
+): OutgoingContent {
+    approval.validateCatalogRequest(method, url)
+    require(content is OutgoingContent.NoContent) { "Model catalog requests cannot have a body" }
+    return EmptyContent
+}
+
+@Service
+class InternalModelConnectionLifetime : Disposable {
+    override fun dispose() = HttpClientProvider.invalidate()
 }

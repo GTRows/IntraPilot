@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
 import com.intellij.diff.DiffManager
@@ -212,8 +214,7 @@ class InlineEditSearchReplaceListener(
     }
 
     private fun isCurrentRequest(): Boolean {
-        val keyValue = editor.getUserData(REQUEST_ID_KEY)
-        return keyValue == null || keyValue == requestId
+        return !editor.isDisposed && editor.getUserData(REQUEST_ID_KEY) == requestId
     }
 
     private fun clearAllHighlights() {
@@ -257,6 +258,16 @@ class InlineEditSearchReplaceListener(
     override fun onMessage(message: String) {
         if (!isCurrentRequest()) return
         if (isStopping) return
+        if (!hasReceivedMessage && message.isNotEmpty()) {
+            runInEdt {
+                if (isCurrentRequest() && !isStopping) {
+                    editor.getUserData(InlineEditInlay.INLAY_KEY)?.setThinkingVisible(
+                        true,
+                        CodeGPTBundle.get("requestProgress.generatingEdit")
+                    )
+                }
+            }
+        }
         hasReceivedMessage = true
 
         assistantResponseBuilder.append(message)
@@ -318,6 +329,7 @@ class InlineEditSearchReplaceListener(
         if (!isCurrentRequest()) return
 
         runInEdt {
+            if (!isCurrentRequest()) return@runInEdt
             isStreamingComplete = true
 
             clearAllHighlights()
@@ -379,7 +391,7 @@ class InlineEditSearchReplaceListener(
     }
 
     override fun onCancelled(messageBuilder: StringBuilder) {
-        stopLoading()
+        runInEdt { if (isCurrentRequest()) stopLoading() }
     }
 
     private fun createDiffViewerLink(): ActionLink {
@@ -479,6 +491,7 @@ class InlineEditSearchReplaceListener(
         if (!isCurrentRequest()) return
 
         runInEdt {
+            if (!isCurrentRequest()) return@runInEdt
             clearAllHighlights()
             highlightDebounceAlarm.cancelAllRequests()
             hintComponent?.let {
@@ -488,17 +501,10 @@ class InlineEditSearchReplaceListener(
             val pop = editor.getUserData(InlineEditInlay.INLAY_KEY)
             pop?.setThinkingVisible(false)
             pop?.setInlineEditControlsVisible(false)
+            unlockEditorOnError()
+            stopLoading()
+            OverlayUtil.showNotification(error.message, NotificationType.ERROR)
         }
-
-        OverlayUtil.showNotification(
-            error.message,
-            NotificationType.ERROR,
-            NotificationAction.createSimpleExpiring("Upgrade plan") {
-                BrowserUtil.open("https://tryproxy.io/#pricing")
-            },
-        )
-        unlockEditorOnError()
-        stopLoading()
     }
 
     private fun processCurrentFileSearchReplace(segment: SearchReplace) {

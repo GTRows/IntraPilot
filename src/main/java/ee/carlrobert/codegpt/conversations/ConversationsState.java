@@ -1,7 +1,10 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.conversations;
 
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.PersistentStateComponent;
+import com.intellij.openapi.components.RoamingType;
 import com.intellij.openapi.components.State;
 import com.intellij.openapi.components.Storage;
 import com.intellij.util.xmlb.XmlSerializerUtil;
@@ -13,12 +16,15 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 @State(
     name = "ee.carlrobert.codegpt.state.conversations.ConversationsState",
-    storages = @Storage("ChatGPTConversations_170.xml"))
+    storages = @Storage(value = "ChatGPTConversations_170.xml", roamingType = RoamingType.DISABLED))
 public class ConversationsState implements PersistentStateComponent<ConversationsState> {
 
   @Deprecated
@@ -32,6 +38,8 @@ public class ConversationsState implements PersistentStateComponent<Conversation
   public List<Conversation> conversations = new ArrayList<>();
 
   public boolean discardAllTokenLimits;
+
+  private final Set<UUID> deletedConversationIds = ConcurrentHashMap.newKeySet();
 
   public static ConversationsState getInstance() {
     return ApplicationManager.getApplication().getService(ConversationsState.class);
@@ -54,7 +62,17 @@ public class ConversationsState implements PersistentStateComponent<Conversation
     conversationsContainer.getConversationsMapping().values().stream()
         .flatMap(Collection::stream)
         .sorted(Comparator.comparing(Conversation::getUpdatedOn).reversed())
-        .forEachOrdered(it -> conversations.add(it));
+        .filter(legacy -> conversations.stream().noneMatch(item -> item.getId().equals(legacy.getId())))
+        .forEachOrdered(conversations::add);
+    conversationsContainer = new ConversationsContainer();
+
+    if (currentConversation != null) {
+      var currentId = currentConversation.getId();
+      currentConversation = conversations.stream()
+          .filter(item -> currentId.equals(item.getId()) && !item.isArchived())
+          .findFirst()
+          .orElse(null);
+    }
   }
 
   public void discardAllTokenLimits() {
@@ -62,7 +80,18 @@ public class ConversationsState implements PersistentStateComponent<Conversation
   }
 
   public void setCurrentConversation(@Nullable Conversation conversation) {
-    this.currentConversation = conversation;
+    if (conversation == null || (!conversation.isTemporary() && !conversation.isArchived()
+        && !wasDeleted(conversation.getId()))) {
+      this.currentConversation = conversation;
+    }
+  }
+
+  boolean wasDeleted(UUID id) {
+    return deletedConversationIds.contains(id);
+  }
+
+  void rememberDeletion(UUID id) {
+    deletedConversationIds.add(id);
   }
 
   public static @Nullable Conversation getCurrentConversation() {

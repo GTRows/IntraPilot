@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.header
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.diff.tools.fragmented.UnifiedDiffChange
 import com.intellij.icons.AllIcons
 import com.intellij.ide.actions.OpenFileAction
@@ -19,7 +22,6 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.diff.DiffStatsComponent
-import ee.carlrobert.codegpt.util.file.FileUtil
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -57,7 +59,8 @@ abstract class HeaderPanel(protected val config: HeaderConfig) : BorderLayoutPan
         isOpaque = false
     }
 
-    protected var virtualFile: VirtualFile? = FileUtil.resolveVirtualFile(config.filePath)
+    private val projectFilePath = ModelFileAccess.projectPath(config.project, config.filePath, creating = true)
+    protected var virtualFile: VirtualFile? = ModelFileAccess.findProjectFile(config.project, projectFilePath?.toString())
 
     protected abstract fun initializeRightPanel(rightPanel: JPanel)
 
@@ -102,17 +105,11 @@ abstract class HeaderPanel(protected val config: HeaderConfig) : BorderLayoutPan
         minimumSize = Dimension(preferredSize.width, 32)
     }
 
-    private fun isProjectPath(path: String): Boolean {
-        return config.project.basePath?.let {
-            return path.startsWith(it)
-        } ?: false
-    }
-
     private fun createLeftPanel(virtualFile: VirtualFile?): JComponent {
-        val filePath = config.filePath
+        val filePath = projectFilePath
         val linkOrLabel = when {
-            filePath == null || !isProjectPath(filePath) -> createLanguageLabel()
-            virtualFile == null -> createNewFileLink(filePath, config.editorEx)
+            filePath == null -> createLanguageLabel()
+            virtualFile == null -> createNewFileLink(filePath.toString(), config.editorEx)
             else -> createFileLinkPanel(virtualFile)
         }
 
@@ -147,12 +144,8 @@ abstract class HeaderPanel(protected val config: HeaderConfig) : BorderLayoutPan
     private fun createNewFileLink(filePath: String, editor: EditorEx): ActionLink {
         var actionLink: ActionLink? = null
         actionLink = ActionLink("Add ${File(filePath).name}") {
-            val file = File(filePath)
-            val parent = file.parentFile
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs()
-            }
-
+            val file = ModelFileAccess.projectPath(config.project, filePath, creating = true)?.toFile()
+                ?: return@ActionLink
             val content = editor.document.text
             try {
                 val created = file.createNewFile()
@@ -167,6 +160,7 @@ abstract class HeaderPanel(protected val config: HeaderConfig) : BorderLayoutPan
             LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file)?.let { newFile ->
                 runInEdt {
                     runUndoTransparentWriteAction {
+                        ModelFileAccess.requireAllowed(newFile)
                         newFile.writeText(StringUtil.convertLineSeparators(content))
                     }
 

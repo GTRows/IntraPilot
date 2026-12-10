@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.skills.form
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -91,7 +94,7 @@ class SkillsForm(private val project: Project) {
             JBUI.Borders.customLine(JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground())
     }
     private val locationValue = JBLabel(".proxyai/skills/<name>/SKILL.md")
-    private val editorTitle = JBLabel("File content")
+    private val editorTitle = JBLabel(CodeGPTBundle.get("ui.settings.fileContent"))
     private val editorContainer = BorderLayoutPanel().apply {
         border = JBUI.Borders.emptyTop(8)
     }

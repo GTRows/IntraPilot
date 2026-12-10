@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.TopGap
@@ -64,7 +67,7 @@ class AskUserQuestionPanel(
                     }
                 }
                 row {
-                    val cbOther = JCheckBox("Other")
+                    val cbOther = JCheckBox(CodeGPTBundle.get("ui.approval.other"))
                     checks.add(cbOther)
                     otherField.columns = 24
                     otherField.isEnabled = false
@@ -82,7 +85,7 @@ class AskUserQuestionPanel(
                         }
                     }
                     row {
-                        val rbOther = radioButton("Other").component
+                        val rbOther = radioButton(CodeGPTBundle.get("ui.approval.other")).component
                         radios.add(rbOther)
                         otherField.columns = 24
                         otherField.isEnabled = false
@@ -93,13 +96,13 @@ class AskUserQuestionPanel(
             }
 
             row {
-                if (!isFirst) link("Back") { saveAndBack(q, radios, checks, otherField) }
+                if (!isFirst) link(CodeGPTBundle.get("ui.approval.back")) { saveAndBack(q, radios, checks, otherField) }
                 if (!isFirst) text("|").applyToComponent { foreground = JBUI.CurrentTheme.Label.disabledForeground() }
-                if (!isLast) link("Next") { saveAndNext(q, radios, checks, otherField) }
+                if (!isLast) link(CodeGPTBundle.get("ui.usage.next")) { saveAndNext(q, radios, checks, otherField) }
                 if (!isLast) text("|").applyToComponent { foreground = JBUI.CurrentTheme.Label.disabledForeground() }
-                if (isLast) link("Submit") { saveAndSubmit(q, radios, checks, otherField) }
+                if (isLast) link(CodeGPTBundle.get("ui.approval.submit")) { saveAndSubmit(q, radios, checks, otherField) }
                 if (isLast) text("|").applyToComponent { foreground = JBUI.CurrentTheme.Label.disabledForeground() }
-                link("Cancel") { cancel() }
+                link(CodeGPTBundle.get("shared.cancel")) { cancel() }
             }.topGap(TopGap.SMALL)
         }
 
@@ -114,19 +117,15 @@ class AskUserQuestionPanel(
 
     private fun collect(q: AskUserQuestionTool.Question, radios: List<JRadioButton>, checks: List<JCheckBox>, other: JTextField): String {
         return if (q.multiSelect) {
-            val selected = checks.filter { it.isSelected }.map { it.text }.toMutableList()
-            if (checks.isNotEmpty() && checks.last().isSelected) {
-                val t = other.text.trim()
-                if (t.isNotEmpty()) {
-                    selected.removeIf { it == "Other" }
-                    selected.add(t)
-                }
+            val selected = checks.take(q.options.size).filter { it.isSelected }.map { it.text }.toMutableList()
+            if (checks.lastOrNull()?.isSelected == true) {
+                other.text.trim().takeIf { it.isNotEmpty() }?.let(selected::add)
             }
             selected.joinToString(", ")
         } else {
             val rb = radios.firstOrNull { it.isSelected }
             if (rb != null) {
-                if (rb.text == "Other") other.text.trim() else rb.text
+                if (rb === radios.lastOrNull()) other.text.trim() else rb.text
             } else ""
         }
     }

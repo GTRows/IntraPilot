@@ -1,22 +1,19 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt;
 
 import com.intellij.openapi.util.Key;
 import ee.carlrobert.codegpt.inlineedit.InlineEditSession;
 import ee.carlrobert.codegpt.nextedit.NextEditDiffViewer;
 import ee.carlrobert.codegpt.inlineedit.InlineEditInlayRenderer;
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTUserDetails;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ToolWindowEditorFileDetails;
-import ee.carlrobert.service.NextEditResponse;
 import com.intellij.openapi.util.TextRange;
-import ee.carlrobert.service.PartialCodeCompletionResponse;
 import javax.swing.JComponent;
 
 public class CodeGPTKeys {
 
   public static final Key<String> IMAGE_ATTACHMENT_FILE_PATH =
       Key.create("codegpt.imageAttachmentFilePath");
-  public static final Key<CodeGPTUserDetails> CODEGPT_USER_DETAILS =
-      Key.create("codegpt.userDetails");
   public static final Key<String> REMAINING_EDITOR_COMPLETION =
       Key.create("codegpt.editorCompletionLines");
   public static final Key<Boolean> COMPLETION_IN_PROGRESS =
@@ -33,10 +30,6 @@ public class CodeGPTKeys {
       Key.create("codegpt.editorInlineEditAcceptAllChip");
   public static final Key<JComponent> EDITOR_INLINE_EDIT_REJECT_ALL_CHIP =
       Key.create("codegpt.editorInlineEditRejectAllChip");
-  public static final Key<PartialCodeCompletionResponse> REMAINING_CODE_COMPLETION =
-      Key.create("codegpt.remainingCodeCompletion");
-  public static final Key<NextEditResponse> REMAINING_NEXT_EDITS =
-      Key.create("codegpt.remainingPredictionResponse");
   public static final Key<String> RECENT_COMPLETION_TEXT =
       Key.create("codegpt.recentCompletionText");
   public static final Key<TextRange> RECENT_COMPLETION_RANGE =

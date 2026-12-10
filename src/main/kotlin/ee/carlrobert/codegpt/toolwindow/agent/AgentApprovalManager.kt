@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
 import com.intellij.diff.DiffContentFactory
@@ -31,6 +33,8 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.Icons
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
 import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.tools.WriteTool
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.applyStringReplacement
@@ -65,66 +69,30 @@ class AgentApprovalManager(
         private val AGENT_DIFF_REQUEST_KEY: Key<String> = Key.create("agent.approval.diffRequest")
     }
 
-    fun openWriteApprovalDiff(
-        args: WriteTool.Args,
-        decision: CompletableDeferred<Boolean>
-    ) {
-        val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath(args.filePath)
-        val factory = DiffContentFactory.getInstance()
-
-        val left = if (vf != null) factory.create(project, vf) else factory.create(project, "")
-        val rightDoc =
-            EditorFactory.getInstance().createDocument(convertLineSeparators(args.content))
-                .apply {
-                    setReadOnly(true)
-                }
-        val right = if (vf != null) factory.create(project, rightDoc, vf)
-        else factory.create(project, rightDoc, FileTypes.PLAIN_TEXT)
-
-        val request = SimpleDiffRequest(
-            "Write File",
-            listOf(left, right),
-            listOf("Current", "Proposed")
-        )
-        attachApprovalActionsAndShowDiff(request, decision)
+    fun openWriteApprovalDiff(payload: WritePayload, decision: CompletableDeferred<Boolean>) {
+        openCapturedApprovalDiff("Write File", payload.beforeContent, payload.content, decision)
     }
 
-    fun openEditApprovalDiff(
-        args: EditTool.Args,
-        decision: CompletableDeferred<Boolean>,
-        proposedContent: String? = null
+    fun openEditApprovalDiff(payload: EditPayload, decision: CompletableDeferred<Boolean>) {
+        openCapturedApprovalDiff("Edit File", payload.beforeContent, payload.proposedContent, decision)
+    }
+
+    private fun openCapturedApprovalDiff(
+        title: String,
+        before: String,
+        after: String,
+        decision: CompletableDeferred<Boolean>
     ) {
-        val path = try {
-            Paths.get(args.filePath).normalize().toString()
-        } catch (_: Exception) {
-            args.filePath
-        }
-
-        backgroundScope.launch {
-            val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath(path)
+        runInEdt {
+            if (project.isDisposed || decision.isCompleted) return@runInEdt
             val factory = DiffContentFactory.getInstance()
-
-            val current = getFileContentWithFallback(path)
-            val proposed = proposedContent ?: run {
-                applyStringReplacement(current, args.oldString, args.newString, args.replaceAll)
-            }
-
-            val left =
-                if (vf != null) factory.create(project, vf) else factory.create(project, current)
-            val rightDoc =
-                EditorFactory.getInstance().createDocument(convertLineSeparators(proposed)).apply {
-                    setReadOnly(true)
-                }
-            val right = if (vf != null) factory.create(project, rightDoc, vf)
-            else factory.create(project, rightDoc, FileTypes.PLAIN_TEXT)
-
-            val request = SimpleDiffRequest(
-                "Edit File",
-                listOf(left, right),
-                listOf("Current", "Proposed")
-            )
-
-            runInEdt { attachApprovalActionsAndShowDiff(request, decision) }
+            val leftDoc = EditorFactory.getInstance().createDocument(before).apply { setReadOnly(true) }
+            val rightDoc = EditorFactory.getInstance().createDocument(after).apply { setReadOnly(true) }
+            val request = SimpleDiffRequest(title,
+                listOf(factory.create(project, leftDoc, FileTypes.PLAIN_TEXT),
+                    factory.create(project, rightDoc, FileTypes.PLAIN_TEXT)),
+                listOf("Current", "Proposed"))
+            attachApprovalActionsAndShowDiff(request, decision)
         }
     }
 
@@ -152,7 +120,7 @@ class AgentApprovalManager(
         request.putUserData(DiffUserDataKeysEx.BOTTOM_PANEL, bottomPanel)
         request.putUserData(AGENT_DIFF_REQUEST_KEY, diffId)
 
-        runInEdt { DiffManager.getInstance().showDiff(project, request) }
+        runInEdt { if (!project.isDisposed && !decision.isCompleted) DiffManager.getInstance().showDiff(project, request) }
 
         decision.invokeOnCompletion {
             ApplicationManager.getApplication().invokeLater {

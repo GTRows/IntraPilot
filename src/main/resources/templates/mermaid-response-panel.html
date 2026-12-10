@@ -1,6 +1,9 @@
 <!doctype html>
+
+<!-- Modified by the IntraPilot contributors. -->
 <html>
   <head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' file:; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' https: file: data:;" />
     <style>
@@ -208,6 +211,7 @@
     </div>
     <div id="error" class="error"></div>
     <script>
+ document.addEventListener('click', function(event) { if(event.target.closest('a')) {event.preventDefault();event.stopImmediatePropagation();} }, true);
       const source = __MERMAID_SOURCE__;
       const diagramTypeLabel = __DIAGRAM_TYPE_LABEL__;
       const nodeTargets = __NODE_TARGETS_JSON__;
@@ -463,7 +467,7 @@
           const mermaidApi = await loadMermaidScript();
           mermaidApi.initialize({
             startOnLoad: false,
-            securityLevel: 'loose',
+            securityLevel: "strict",
             theme: '__MERMAID_THEME__'
           });
           const id = 'd' + Date.now();

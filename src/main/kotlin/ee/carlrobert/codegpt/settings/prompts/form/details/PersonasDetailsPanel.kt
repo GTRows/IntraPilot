@@ -1,12 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form.details
 
-import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.observable.util.not
-import com.intellij.ui.CardLayoutPanel
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
+import com.intellij.ui.CardLayoutPanel
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.TopGap
 import com.intellij.ui.dsl.builder.panel
@@ -14,28 +15,16 @@ import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.layout.ComponentPredicate
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.settings.prompts.PersonasState.Companion.DEFAULT_PERSONA_PROMPT
-import ee.carlrobert.codegpt.settings.prompts.PromptsSettings
-import javax.swing.JComponent
 import javax.swing.JPanel
 
 class PersonasDetailsPanel(onSelected: (PersonaPromptDetails) -> Unit) : PromptDetailsPanel {
 
     private val cardLayoutPanel =
-        object : CardLayoutPanel<PersonaPromptDetails, PersonaPromptDetails, JComponent>() {
-            override fun prepare(key: PersonaPromptDetails): PersonaPromptDetails = key
-
-            override fun create(state: PersonaPromptDetails): JComponent {
-                return PersonaEditorPanel(state, onSelected).getPanel()
-            }
+        object : PromptEditorCards<PersonaPromptDetails>() {
+            override fun createEditor(details: PersonaPromptDetails) = PersonaEditorPanel(details, onSelected)
         }
 
-    init {
-        service<PromptsSettings>().state.personas.prompts.forEach {
-            cardLayoutPanel.select(PersonaPromptDetails(it), true)
-        }
-    }
-
-    override fun getPanel() = cardLayoutPanel
+    override fun getPanel(): CardLayoutPanel<*, *, *> = cardLayoutPanel
 
     override fun updateData(details: FormPromptDetails) {
         if (details !is PersonaPromptDetails) {
@@ -50,7 +39,7 @@ class PersonasDetailsPanel(onSelected: (PersonaPromptDetails) -> Unit) : PromptD
             return
         }
 
-        cardLayoutPanel.remove(cardLayoutPanel.getValue(details, false))
+        cardLayoutPanel.getValue(details, false)?.let(cardLayoutPanel::remove)
     }
 
     private class PersonaEditorPanel(

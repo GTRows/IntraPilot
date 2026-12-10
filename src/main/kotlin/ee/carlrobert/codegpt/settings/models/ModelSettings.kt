@@ -1,13 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.models
 
 import ai.koog.prompt.llm.LLModel
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.*
-import com.intellij.openapi.diagnostic.thisLogger
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifier
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.ServiceType.PROXYAI
 import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
 
 @Service
@@ -82,12 +82,10 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
 
     override fun loadState(state: ModelSettingsState) {
         val oldState = this.state
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
         super.loadState(state)
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
 
-        migrateCustomOpenAIModelCodesToIds()
-        migrateMissingProviderInformation()
-        migrateEditCodeModel()
-        migrateProxyAIModels()
         notifyIfChanged(oldState, this.state)
     }
 
@@ -100,7 +98,9 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
         model: String?,
         serviceType: ServiceType
     ) {
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
         state.setModelSelection(featureType, model, serviceType)
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
         notifyModelChange(featureType, model, serviceType)
     }
 
@@ -108,7 +108,7 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
         val details = getModelDetailsState(featureType)
         return details?.model?.let { model ->
             details.provider?.let { provider ->
-                findModel(provider, model)
+                getAvailableModels(featureType).findConfiguredModel(provider, model)
             }
         }
     }
@@ -126,23 +126,12 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
     }
 
     fun getModelSelectionForFeature(featureType: FeatureType): ModelSelection {
-        val modelDetailsState = state.getModelSelection(featureType)
-        if (modelDetailsState?.model != null && modelDetailsState.provider != null) {
-            val foundModel = findModel(modelDetailsState.provider!!, modelDetailsState.model!!)
-            if (foundModel != null) {
-                return foundModel
-            }
-
-            logger.warn(
-                "Stored model selection not found for feature=$featureType provider=${modelDetailsState.provider} model=${modelDetailsState.model}; using default."
-            )
-        }
-
-        return getDefaultModelSelection(featureType)
+        return getModelSelection(featureType) ?: error("Choose a configured internal model for $featureType")
     }
 
+
     fun getServiceForFeature(featureType: FeatureType): ServiceType {
-        return getModelSelectionForFeature(featureType).provider
+        return ServiceType.CUSTOM_OPENAI
     }
 
     fun getModelForFeature(featureType: FeatureType): String {
@@ -151,29 +140,13 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
 
     fun syncWithAvailableCustomOpenAIModels(preferredServiceId: String? = null) {
         FeatureType.entries.forEach { featureType ->
-            if (!isFeatureSupportedByProvider(featureType, ServiceType.CUSTOM_OPENAI)) {
-                return@forEach
-            }
-
-            val current = getModelSelection(featureType)
-            if (current?.provider != ServiceType.CUSTOM_OPENAI) {
-                return@forEach
-            }
-
-            val available = getAvailableModels(featureType)
-                .filter { it.provider == ServiceType.CUSTOM_OPENAI }
-            val isCurrentValid = available.any { it.model == current.model }
-
-            if (!isCurrentValid) {
-                val newId = when {
-                    !preferredServiceId.isNullOrBlank() && available.any { it.model == preferredServiceId } -> preferredServiceId
-                    available.isNotEmpty() -> available.first().model
-                    else -> null
-                }
-                setModelWithProvider(featureType, newId, ServiceType.CUSTOM_OPENAI)
+            val stored = getStoredModelForFeature(featureType) ?: return@forEach
+            if (getAvailableModels(featureType).findConfiguredModel(ServiceType.CUSTOM_OPENAI, stored) == null) {
+                setModelWithProvider(featureType, null, ServiceType.CUSTOM_OPENAI)
             }
         }
     }
+
 
     private fun notifyModelChange(
         featureType: FeatureType,
@@ -205,86 +178,8 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
         return state.getModelSelection(featureType)?.model
     }
 
-    private fun migrateMissingProviderInformation() {
-        FeatureType.entries.forEach { featureType ->
-            val modelDetailsState = getModelDetailsState(featureType)
-            val modelCode = modelDetailsState?.model
-            val provider = modelDetailsState?.provider
-
-            if (modelCode != null && provider == null) {
-                val inferredProvider = inferProviderFromModelCode(featureType, modelCode)
-                inferredProvider?.let { state.setModelSelection(featureType, modelCode, it) }
-            }
-        }
-    }
-
-    private fun migrateEditCodeModel() {
-        state.modelSelections["EDIT_CODE"]?.let {
-            state.setModelSelection(FeatureType.INLINE_EDIT, it.model, it.provider!!)
-            state.modelSelections.remove("EDIT_CODE")
-        }
-    }
-
-    private fun migrateProxyAIModels() {
-        listOf(FeatureType.AUTO_APPLY, FeatureType.CODE_COMPLETION, FeatureType.NEXT_EDIT).forEach {
-            val modelSelection = state.getModelSelection(it)
-            if (modelSelection?.provider == PROXYAI && modelSelection.model != ModelCatalog.MERCURY_EDIT2) {
-                setModelWithProvider(it, ModelCatalog.MERCURY_EDIT2, PROXYAI)
-            }
-        }
-        listOf(
-            FeatureType.CHAT,
-            FeatureType.COMMIT_MESSAGE,
-            FeatureType.LOOKUP,
-            FeatureType.INLINE_EDIT
-        ).forEach {
-            val modelSelection = state.getModelSelection(it)
-            if (modelSelection?.provider == PROXYAI) {
-                if (modelSelection.model == ModelCatalog.CLAUDE_4_SONNET) {
-                    setModelWithProvider(it, ModelCatalog.CLAUDE_4_5_SONNET, PROXYAI)
-                } else if (modelSelection.model == ModelCatalog.CLAUDE_4_SONNET_THINKING) {
-                    setModelWithProvider(it, ModelCatalog.CLAUDE_4_5_SONNET_THINKING, PROXYAI)
-                }
-            }
-        }
-    }
-
-    private fun inferProviderFromModelCode(
-        featureType: FeatureType,
-        modelCode: String
-    ): ServiceType? {
-        val models = getAvailableModels(featureType)
-        return models.find { it.selectionId == modelCode || it.modelId == modelCode }?.provider
-    }
-
-    private fun migrateCustomOpenAIModelCodesToIds() {
-        val servicesByName: Map<String, List<String>> = try {
-            service<CustomServicesSettings>().state.services
-                .groupBy({ it.name ?: "" }, { it.id ?: "" })
-                .filterKeys { it.isNotEmpty() }
-        } catch (_: Exception) {
-            emptyMap()
-        }
-
-        if (servicesByName.isEmpty()) return
-
-        FeatureType.entries.forEach { featureType ->
-            val details = state.getModelSelection(featureType) ?: return@forEach
-            if (details.provider == ServiceType.CUSTOM_OPENAI && !details.model.isNullOrBlank()) {
-                val current = details.model!!
-                val ids = servicesByName[current]
-                if (ids != null && ids.size == 1) {
-                    val id = ids.first()
-                    if (id.isNotBlank() && id != current) {
-                        state.setModelSelection(featureType, id, ServiceType.CUSTOM_OPENAI)
-                    }
-                }
-            }
-        }
-    }
 
     companion object {
-        private val logger = thisLogger()
 
         @JvmStatic
         fun getInstance(): ModelSettings = service()

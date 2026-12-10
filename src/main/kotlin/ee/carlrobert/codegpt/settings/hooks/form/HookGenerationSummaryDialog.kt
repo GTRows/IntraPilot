@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.hooks.form
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.ex.EditorEx
@@ -34,7 +37,7 @@ class HookGenerationSummaryDialog(
 
     init {
         title = "Hook Preview"
-        setOKButtonText("Add Hook")
+        setOKButtonText(CodeGPTBundle.get("ui.settings.addHook"))
         setCancelButtonText("Cancel")
         init()
     }

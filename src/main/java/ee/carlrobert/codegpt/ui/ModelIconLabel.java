@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui;
 
 import com.intellij.ui.components.JBLabel;
@@ -11,16 +13,16 @@ public class ModelIconLabel extends JBLabel {
 
   public ModelIconLabel(String clientCode, String modelCode) {
     if ("chat.completion".equals(clientCode)) {
-      setIcon(Icons.OpenAI);
+      setIcon(Icons.DefaultSmall);
     }
     if ("anthropic.chat.completion".equals(clientCode)) {
-      setIcon(Icons.Anthropic);
+      setIcon(Icons.DefaultSmall);
     }
     if ("llama.chat.completion".equals(clientCode)) {
-      setIcon(Icons.Llama);
+      setIcon(Icons.DefaultSmall);
     }
     if ("google.chat.completion".equals(clientCode)) {
-      setIcon(Icons.Google);
+      setIcon(Icons.DefaultSmall);
     }
     setText(formatModelName(modelCode));
     setFont(JBFont.small());
@@ -29,7 +31,7 @@ public class ModelIconLabel extends JBLabel {
 
   private String formatModelName(String modelCode) {
     try {
-      return ModelSettings.getInstance().getModelDisplayName(ServiceType.OPENAI, modelCode);
+      return ModelSettings.getInstance().getModelDisplayName(ServiceType.CUSTOM_OPENAI, modelCode);
     } catch (Exception e) {
       return modelCode;
     }

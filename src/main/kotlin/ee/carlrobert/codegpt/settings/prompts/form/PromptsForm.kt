@@ -1,6 +1,9 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form
 
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -16,6 +19,7 @@ import com.intellij.openapi.ui.DialogWrapper.OK_EXIT_CODE
 import com.intellij.openapi.ui.MessageType
 import com.intellij.openapi.ui.TextBrowseFolderListener
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
+import com.intellij.openapi.util.Disposer
 import com.intellij.ui.ToolbarDecorator
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.treeStructure.SimpleTree
@@ -32,6 +36,8 @@ import ee.carlrobert.codegpt.util.ApplicationUtil
 import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -61,14 +67,15 @@ class PromptDetailsTreeNode(
     }
 }
 
-class PromptsForm {
+class PromptsForm : Disposable {
     private val coroutineScope = CoroutineScope(SupervisorJob() + EdtDispatchers.Default)
 
     private val cardLayout = CardLayout()
     private val promptDetailsContainer = JPanel(cardLayout)
+    private val startInNewWindow = AtomicBooleanProperty(service<PromptsSettings>().state.chatActions.startInNewWindow)
     private val categoryPanels = mapOf(
         PromptCategory.CORE_ACTIONS to CoreActionsDetailsPanel(),
-        PromptCategory.CHAT_ACTIONS to ChatActionsDetailsPanel(),
+        PromptCategory.CHAT_ACTIONS to ChatActionsDetailsPanel(startInNewWindow),
         PromptCategory.PERSONAS to PersonasDetailsPanel { handleDefaultPersonaChanged(it) },
     ).onEach { (category, panel) ->
         promptDetailsContainer.add(panel.getPanel(), category.name)
@@ -165,6 +172,7 @@ class PromptsForm {
             generateNameLookups = coreActionsFormState[4].toState()
             reviewChanges = coreActionsFormState[5].toState()
         }
+        settings.chatActions.startInNewWindow = startInNewWindow.get()
         settings.chatActions.prompts = getFormState<ChatActionPromptDetails>(chatActionsNode)
             .map { it.toState() }
             .toMutableList()
@@ -177,9 +185,16 @@ class PromptsForm {
     }
 
     fun resetChanges() {
+        categoryPanels.values.forEach { it.getPanel().removeAll() }
+        startInNewWindow.set(service<PromptsSettings>().state.chatActions.startInNewWindow)
         removeAllChildNodes()
         setupChildNodes()
         reloadTreeView()
+    }
+
+    override fun dispose() {
+        coroutineScope.cancel()
+        categoryPanels.values.forEach { Disposer.dispose(it.getPanel()) }
     }
 
     private fun removeAllChildNodes() {
@@ -234,7 +249,7 @@ class PromptsForm {
     private fun isChatActionsModified(settingsState: ChatActionsState): Boolean {
         val formState = getFormState<ChatActionPromptDetails>(chatActionsNode)
 
-        if (formState.size != settingsState.prompts.size) {
+        if (startInNewWindow.get() != settingsState.startInNewWindow || formState.size != settingsState.prompts.size) {
             return true
         }
 
@@ -488,7 +503,7 @@ class PromptsForm {
                         data = settings,
                     )
                 }.onFailure {
-                    showExportErrorMessage()
+                    if (isActive) showExportErrorMessage()
                 }
             }
         }
@@ -538,7 +553,10 @@ class PromptsForm {
                     }
                 }
                     .inSmartMode(it)
+                    .expireWith(this)
                     .finishOnUiThread(ModalityState.defaultModalityState()) { settings ->
+                        categoryPanels.values.forEach { it.getPanel().removeAll() }
+                        startInNewWindow.set(settings.chatActions.startInNewWindow)
                         insertPersonasPrompts(settings.personas)
                         insertChatPrompts(settings.chatActions.prompts)
                         insertCorePrompts(settings.coreActions)

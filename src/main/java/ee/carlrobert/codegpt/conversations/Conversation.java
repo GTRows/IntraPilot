@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.conversations;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import ee.carlrobert.codegpt.conversations.message.Message;
 import java.time.LocalDateTime;
@@ -12,6 +15,9 @@ public class Conversation {
 
   private UUID id;
   private String title;
+  private boolean pinned;
+  private boolean archived;
+  private boolean temporary;
   private List<Message> messages;
   private LocalDateTime createdOn;
   private LocalDateTime updatedOn;
@@ -42,6 +48,31 @@ public class Conversation {
 
   public void setTitle(String title) {
     this.title = title;
+  }
+
+  public boolean isPinned() {
+    return pinned;
+  }
+
+  public void setPinned(boolean pinned) {
+    this.pinned = pinned;
+  }
+
+  public boolean isArchived() {
+    return archived;
+  }
+
+  public void setArchived(boolean archived) {
+    this.archived = archived;
+  }
+
+  @JsonIgnore
+  public boolean isTemporary() {
+    return temporary;
+  }
+
+  public void setTemporary(boolean temporary) {
+    this.temporary = temporary;
   }
 
   public List<Message> getMessages() {

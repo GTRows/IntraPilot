@@ -1,4 +1,5 @@
-// Modified for IntraPilot; see NOTICE.
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions.toolwindow;
 
 import static java.lang.String.format;
@@ -15,7 +16,6 @@ import com.intellij.testFramework.LightVirtualFile;
 import ee.carlrobert.codegpt.actions.ActionType;
 import ee.carlrobert.codegpt.actions.editor.EditorActionsUtil;
 import ee.carlrobert.codegpt.conversations.ConversationsState;
-import ee.carlrobert.codegpt.telemetry.TelemetryAction;
 import java.time.format.DateTimeFormatter;
 import java.util.stream.Collectors;
 import org.jetbrains.annotations.NotNull;
@@ -53,13 +53,11 @@ public class OpenInEditorAction extends AnAction {
         VirtualFile file = new LightVirtualFile(fileName, fileContent);
         FileEditorManager.getInstance(project).openFile(file, true);
         var toolWindow = requireNonNull(
-            ToolWindowManager.getInstance(project).getToolWindow("IntraPilot"));
+            ToolWindowManager.getInstance(project).getToolWindow("ProxyAI"));
         toolWindow.hide();
       }
     } finally {
-      TelemetryAction.IDE_ACTION.createActionMessage()
-          .property("action", ActionType.OPEN_CONVERSATION_IN_EDITOR.name())
-          .send();
+
     }
   }
 

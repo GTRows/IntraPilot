@@ -18,7 +18,9 @@ class McpSelectionResolverTest : IntegrationTest() {
 
         val resolution = resolver.ensureConnected(conversation.id, selectedTags)
 
-        assertThat(resolution.attachments).isEmpty()
+        assertThat(resolution.tools).isEmpty()
+        assertThat(resolution.connectedServerIds).isEmpty()
+        assertThat(resolution.failedServerIds).containsKeys("missing-1", "missing-2")
     }
 
     fun testSelectedServerIdsOnlyReturnsSelectedMcpTags() {

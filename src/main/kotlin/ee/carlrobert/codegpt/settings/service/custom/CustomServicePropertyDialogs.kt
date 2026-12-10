@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.event.DocumentEvent
@@ -129,7 +132,7 @@ class CustomServiceBodyPropertyDialog(
                     highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(
                         resolveEditorProject(),
                         PsiFileFactory.getInstance(resolveEditorProject()).createFileFromText(
-                            "proxyai-custom-openai.json",
+                            "intrapilot-custom-openai.json",
                             resolveJsonFileType(),
                             text,
                             System.currentTimeMillis(),
@@ -368,7 +371,7 @@ class CustomServiceBodyPropertyDialog(
             })
 
             row {
-                cell(JBLabel("Value is ignored when type is Null.").apply {
+                cell(JBLabel(CodeGPTBundle.get("ui.connection.valueIsIgnoredWhenTypeIsNull")).apply {
                     foreground = UIUtil.getContextHelpForeground()
                 })
             }.visibleIf(isNullSelected)

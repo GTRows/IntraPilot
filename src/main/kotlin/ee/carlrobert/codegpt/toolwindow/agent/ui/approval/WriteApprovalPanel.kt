@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 import com.intellij.ide.actions.OpenFileAction
@@ -38,7 +40,7 @@ class WriteApprovalPanel(
         val filePath = payload?.filePath
         val content = payload?.content
         val editorComponent = createEditorComponent(filePath, content)
-        val metrics = content?.let { "${it.length} bytes • ${it.lines().size} lines" }
+        val metrics = content?.let { "${it.toByteArray(Charsets.UTF_8).size} bytes | ${it.lines().size} lines" }
 
         addToCenter(panel {
             row { label(request.title).bold() }
@@ -66,11 +68,12 @@ class WriteApprovalPanel(
             )
 
             row {
-                link("Accept") { approve(false) }
-                label(" | ").applyToComponent {
-                    foreground = JBUI.CurrentTheme.Label.disabledForeground()
+                if (payload != null) {
+                    link("View Diff") {
+                        DiffViewAction.showDiff(payload.beforeContent, payload.content, request.title, project)
+                    }
                 }
-                link("Always accept for this session") { approve(true) }
+                link("Accept") { approve(false) }
                 label(" | ").applyToComponent {
                     foreground = JBUI.CurrentTheme.Label.disabledForeground()
                 }
@@ -82,9 +85,10 @@ class WriteApprovalPanel(
     private fun createEditorComponent(filePath: String?, content: String?): JComponent? {
         if (content == null) return null
         val language = filePath?.substringAfterLast('.', missingDelimiterValue = "text") ?: "text"
-        val segment = Code(content = content, language = language, filePath = filePath)
+        val segment = Code(content = content, language = language, filePath = null)
         val editor = ChatEditorFactory.createEditor(project, segment)
-        ChatEditorFactory.configureEditor(editor, headerComponent = null)
+        editor.document.setReadOnly(true)
+        ChatEditorFactory.configureEditor(editor, headerComponent = null, approvalPreview = true)
         return editor.component.apply {
             border =
                 JBUI.Borders.customLine(JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground())
@@ -93,7 +97,7 @@ class WriteApprovalPanel(
     }
 
     private fun approve(auto: Boolean) {
-        onApprove(auto)
+        onApprove(false)
         removeSelf()
     }
 

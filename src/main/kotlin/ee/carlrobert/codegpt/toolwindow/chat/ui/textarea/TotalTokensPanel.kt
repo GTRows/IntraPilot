@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.ui.textarea
 
 import com.intellij.icons.AllIcons
@@ -183,9 +185,6 @@ class TotalTokensPanel(
         val tokenDetails = TotalTokensDetails(tokenService.countTextTokens(PromptsSettings.getSelectedPersonaSystemPrompt()))
         tokenDetails.conversationTokens = encodingManager.countConversationTokens(conversation)
 
-        val mcpTokens = encodingManager.countMcpToolTokens(conversation)
-        tokenDetails.mcpToolInputTokens = mcpTokens.inputTokens
-        tokenDetails.mcpToolOutputTokens = mcpTokens.outputTokens
 
         if (highlightedText != null) {
             tokenDetails.highlightedTokens = tokenService.countTextTokens(highlightedText)
@@ -201,32 +200,16 @@ class TotalTokensPanel(
             "Highlighted Tokens" to details.highlightedTokens,
             "Referenced Files Tokens" to details.referencedFilesTokens,
             "Dependency Structure Tokens" to details.psiTokens,
-            "MCP Tool Input Tokens" to details.mcpToolInputTokens,
-            "MCP Tool Output Tokens" to details.mcpToolOutputTokens
         ))
         return items.entries.stream()
             .map { (k, v) -> "<p style=\"margin: 0; padding: 0;\"><small>$k: <strong>$v</strong></small></p>" }
             .collect(Collectors.joining())
     }
 
-    private fun getIconToolTipText(html: String): String {
-        return if (ModelSettings.getInstance().getServiceForFeature(FeatureType.CHAT) != ServiceType.OPENAI) {
-            """
-            <html>
-            <body style="margin: 0; padding: 0;">
-            $html
-            <p style="margin-top: 8px;">
-            <small>
-            <strong>Note:</strong> Output values might vary across different large language models due to variations in their encoding methods.
-            </small>
-            </p>
-            </body>
-            </html>
-            """.trimIndent()
-        } else {
-            "<html$html</html>"
-        }
+    private fun getIconToolTipText(html:String):String {
+        return "<html><body>$html<p>Token encoding can differ from the configured model.</p></body></html>"
     }
+
 
     private fun getLabelHtml(total: Int): String = "<html><small>Tokens: <strong>$total</strong></small></html>"
 }

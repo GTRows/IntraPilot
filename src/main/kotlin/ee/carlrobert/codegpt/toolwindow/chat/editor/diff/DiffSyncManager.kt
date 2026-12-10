@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.diff
 
 import com.intellij.diff.util.Side
@@ -12,7 +14,7 @@ import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.text.StringUtil
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.application
 import com.intellij.util.concurrency.AppExecutorUtil
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel.Companion.RESPONSE_EDITOR_DIFF_VIEWER_KEY
@@ -24,7 +26,8 @@ object DiffSyncManager {
     private val fileToEditors = ConcurrentHashMap<String, MutableSet<EditorEx>>()
     private val fileToListener = ConcurrentHashMap<String, DocumentListener>()
 
-    fun registerEditor(filePath: String, editor: EditorEx) {
+    fun registerEditor(file: VirtualFile, editor: EditorEx) {
+        val filePath = file.path
         fileToEditors.compute(filePath) { _, set ->
             (set ?: mutableSetOf()).apply { add(editor) }
         }
@@ -79,12 +82,7 @@ object DiffSyncManager {
         }
 
         ReadAction.nonBlocking<Document?> {
-            val virtualFile = LocalFileSystem.getInstance().findFileByPath(filePath)
-            if (virtualFile == null) {
-                null
-            } else {
-                FileDocumentManager.getInstance().getDocument(virtualFile)
-            }
+            if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null
         }.finishOnUiThread(ModalityState.any()) { document ->
             if (document == null || fileToEditors[filePath].isNullOrEmpty()) {
                 fileToListener.remove(filePath, listener)
@@ -99,7 +97,8 @@ object DiffSyncManager {
         }.submit(AppExecutorUtil.getAppExecutorService())
     }
 
-    fun unregisterEditor(filePath: String, editor: EditorEx) {
+    fun unregisterEditor(file: VirtualFile, editor: EditorEx) {
+        val filePath = file.path
         fileToEditors[filePath]?.let { set ->
             set.remove(editor)
             if (set.isEmpty()) {
@@ -108,12 +107,7 @@ object DiffSyncManager {
 
                 if (listener != null) {
                     ReadAction.nonBlocking<Document?> {
-                        val virtualFile = LocalFileSystem.getInstance().findFileByPath(filePath)
-                        if (virtualFile == null) {
-                            null
-                        } else {
-                            FileDocumentManager.getInstance().getDocument(virtualFile)
-                        }
+                        if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null
                     }.finishOnUiThread(ModalityState.any()) { document ->
                         if (document != null) {
                             document.removeDocumentListener(listener)

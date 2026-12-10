@@ -1,15 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.ui.textarea;
 
-import static ee.carlrobert.codegpt.settings.service.ServiceType.ANTHROPIC;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.CUSTOM_OPENAI;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.GOOGLE;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.INCEPTION;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.LLAMA_CPP;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.MISTRAL;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.OLLAMA;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.OPENAI;
-import static ee.carlrobert.codegpt.settings.service.ServiceType.PROXYAI;
-
+import ee.carlrobert.codegpt.CodeGPTBundle;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
@@ -28,7 +21,6 @@ import com.intellij.openapi.ui.popup.JBPopupListener;
 import com.intellij.openapi.ui.popup.LightweightWindowEvent;
 import com.intellij.openapi.ui.popup.ListPopup;
 import ee.carlrobert.codegpt.Icons;
-import ee.carlrobert.codegpt.completions.llama.LlamaModel;
 import ee.carlrobert.codegpt.settings.models.ModelDetailsState;
 import ee.carlrobert.codegpt.settings.models.ModelCatalog;
 import ee.carlrobert.codegpt.settings.models.ModelSelection;
@@ -38,8 +30,6 @@ import ee.carlrobert.codegpt.settings.service.FeatureType;
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifier;
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifierAdapter;
 import ee.carlrobert.codegpt.settings.service.ServiceType;
-import ee.carlrobert.codegpt.settings.service.llama.LlamaSettings;
-import ee.carlrobert.codegpt.settings.service.ollama.OllamaSettings;
 import ee.carlrobert.codegpt.toolwindow.ui.CodeGPTModelsListPopupAction;
 import ee.carlrobert.codegpt.toolwindow.ui.ModelListPopup;
 import java.awt.Color;
@@ -120,269 +110,56 @@ public class ModelComboBoxAction extends ComboBoxAction {
     return popup;
   }
 
-  private AnAction[] getProxyAIModelActions(Presentation presentation) {
-    return getAvailableModelsForFeature().stream()
-        .filter(model -> model.getProvider() == PROXYAI)
-        .map(model -> createCodeGPTModelAction(model, presentation))
-        .toArray(AnAction[]::new);
-  }
+
 
   @Override
   protected @NotNull DefaultActionGroup createPopupActionGroup(JComponent button) {
-    var presentation = ((ComboBoxButton) button).getPresentation();
     var actionGroup = new DefaultActionGroup();
-
-    actionGroup.addSeparator("Cloud");
-
-    if (availableProviders.contains(PROXYAI)) {
-      var proxyAIGroup = DefaultActionGroup.createPopupGroup(() -> "ProxyAI");
-      proxyAIGroup.getTemplatePresentation().setIcon(Icons.DefaultSmall);
-      proxyAIGroup.addAll(getProxyAIModelActions(presentation));
-      actionGroup.add(proxyAIGroup);
-    }
-
-    if (availableProviders.contains(ANTHROPIC)) {
-      var anthropicGroup = DefaultActionGroup.createPopupGroup(() -> "Anthropic");
-      anthropicGroup.getTemplatePresentation().setIcon(Icons.Anthropic);
-      getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == ANTHROPIC)
-          .forEach(item -> {
-            anthropicGroup.add(createModelAction(
-                ANTHROPIC,
-                item.getDisplayName(),
-                Icons.Anthropic,
-                presentation,
-                () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-                    .setModel(featureType, item.getModel(), ANTHROPIC)));
-          });
-      actionGroup.add(anthropicGroup);
-    }
-
-    if (availableProviders.contains(OPENAI)) {
-      var openaiGroup = DefaultActionGroup.createPopupGroup(() -> "OpenAI");
-      openaiGroup.getTemplatePresentation().setIcon(Icons.OpenAI);
-      getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == OPENAI)
-          .forEach(item -> {
-            openaiGroup.add(createModelAction(
-                OPENAI,
-                item.getDisplayName(),
-                Icons.OpenAI,
-                presentation,
-                () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-                    .setModel(featureType, item.getModel(), OPENAI)));
-          });
-      actionGroup.add(openaiGroup);
-    }
-
-    if (availableProviders.contains(CUSTOM_OPENAI)) {
-      var customGroup = DefaultActionGroup.createPopupGroup(() -> "Custom OpenAI");
-      customGroup.getTemplatePresentation().setIcon(Icons.OpenAI);
-      getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == CUSTOM_OPENAI)
-          .forEach(model -> customGroup.add(createModelAction(
-              CUSTOM_OPENAI,
-              model.getDisplayName(),
-              Icons.OpenAI,
-              presentation,
-              () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-                  .setModel(featureType, model.getModel(), CUSTOM_OPENAI))));
-      actionGroup.add(customGroup);
-    }
-
-    if (availableProviders.contains(GOOGLE)) {
-      var googleGroup = DefaultActionGroup.createPopupGroup(() -> "Google");
-      googleGroup.getTemplatePresentation().setIcon(Icons.Google);
-      getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == GOOGLE)
-          .forEach(item -> googleGroup.add(createModelAction(
-              GOOGLE,
-              item.getDisplayName(),
-              Icons.Google,
-              presentation,
-              () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-                  .setModel(featureType, item.getModel(), GOOGLE))));
-      actionGroup.add(googleGroup);
-    }
-
-    if (availableProviders.contains(MISTRAL)) {
-      var mistralGroup = DefaultActionGroup.createPopupGroup(() -> "Mistral");
-      mistralGroup.getTemplatePresentation().setIcon(Icons.Mistral);
-      getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == MISTRAL)
-          .forEach(item -> mistralGroup.add(createModelAction(
-              MISTRAL,
-              item.getDisplayName(),
-              Icons.Mistral,
-              presentation,
-              () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-                  .setModel(featureType, item.getModel(), MISTRAL))));
-      actionGroup.add(mistralGroup);
-    }
-
-    if (availableProviders.contains(INCEPTION)) {
-      var inceptionGroup = DefaultActionGroup.createPopupGroup(() -> "Inception");
-      inceptionGroup.getTemplatePresentation().setIcon(Icons.Inception);
-      inceptionGroup.add(createInceptionModelAction(presentation));
-      actionGroup.add(inceptionGroup);
-    }
-
-    if (availableProviders.contains(LLAMA_CPP) || availableProviders.contains(OLLAMA)) {
-      actionGroup.addSeparator("Offline");
-
-      if (availableProviders.contains(LLAMA_CPP)) {
-        actionGroup.add(createLlamaModelAction(presentation));
-      }
-
-      if (availableProviders.contains(OLLAMA)) {
-        var ollamaGroup = DefaultActionGroup.createPopupGroup(() -> "Ollama");
-        ollamaGroup.getTemplatePresentation().setIcon(Icons.Ollama);
-        ApplicationManager.getApplication()
-            .getService(OllamaSettings.class)
-            .getState()
-            .getAvailableModels()
-            .forEach(model ->
-                ollamaGroup.add(createOllamaModelAction(model, presentation)));
-        actionGroup.add(ollamaGroup);
-      }
-    }
-
+    getAvailableModelsForFeature().forEach(model -> actionGroup.add(createModelAction(
+        model.getProvider(), model.getDisplayName(), Icons.DefaultSmall, model.getSelectionId(),
+        () -> getModelSettings().setModel(featureType, model.getSelectionId(), model.getProvider()))));
     if (showConfigureModels) {
       actionGroup.addSeparator();
       actionGroup.add(new DumbAwareAction("Configure Models", "", AllIcons.General.Settings) {
-        @Override
-        public void actionPerformed(@NotNull AnActionEvent e) {
-          ShowSettingsUtil.getInstance().showSettingsDialog(
-              e.getProject(),
-              ModelSettingsConfigurable.class
-          );
-        }
-
-        @Override
-        public @NotNull ActionUpdateThread getActionUpdateThread() {
-          return ActionUpdateThread.BGT;
+        @Override public void actionPerformed(@NotNull AnActionEvent event) {
+          ShowSettingsUtil.getInstance().showSettingsDialog(event.getProject(),ModelSettingsConfigurable.class);
         }
       });
     }
-
     return actionGroup;
   }
+
 
   @Override
   protected boolean shouldShowDisabledActions() {
     return true;
   }
 
-  private void updateTemplatePresentation(ServiceType selectedService) {
-    var application = ApplicationManager.getApplication();
-    var templatePresentation = getTemplatePresentation();
-    var chatModel = application.getService(ModelSettings.class).getState()
-        .getModelSelection(featureType);
-    var modelCode = chatModel != null ? chatModel.getModel() : null;
-
-    switch (selectedService) {
-      case PROXYAI:
-        var proxyAIModel = getAvailableModelsForFeature().stream()
-            .filter(it -> it.getProvider() == PROXYAI)
-            .filter(it -> modelCode != null && it.getModel().equals(modelCode))
-            .findFirst();
-        templatePresentation.setIcon(
-            proxyAIModel.map(ModelSelection::getIcon).orElse(Icons.DefaultSmall));
-        templatePresentation.setText(
-            proxyAIModel.map(ModelSelection::getDisplayName).orElse("Unknown"));
-        break;
-      case OPENAI:
-        templatePresentation.setIcon(Icons.OpenAI);
-        var openAIModelName = getModelSettings().getModelDisplayName(OPENAI, modelCode);
-        templatePresentation.setText(openAIModelName);
-        break;
-      case CUSTOM_OPENAI:
-        getAvailableModelsForFeature().stream()
-            .filter(it -> it.getProvider() == CUSTOM_OPENAI)
-            .filter(it -> modelCode != null && modelCode.equals(it.getModel()))
-            .findFirst()
-            .ifPresentOrElse(selection -> {
-                  templatePresentation.setIcon(Icons.OpenAI);
-                  templatePresentation.setText(selection.getDisplayName());
-                },
-                () -> {
-                  templatePresentation.setIcon(Icons.OpenAI);
-                  templatePresentation.setText(
-                      getModelSettings().getModelDisplayName(CUSTOM_OPENAI, modelCode));
-                });
-        break;
-      case ANTHROPIC:
-        templatePresentation.setIcon(Icons.Anthropic);
-        var anthropicModelName = getModelSettings().getModelDisplayName(ANTHROPIC, modelCode);
-        templatePresentation.setText(anthropicModelName);
-        break;
-      case LLAMA_CPP:
-        templatePresentation.setText(getModelSettings().getModelDisplayName(LLAMA_CPP, modelCode));
-        templatePresentation.setIcon(Icons.Llama);
-        break;
-      case OLLAMA:
-        templatePresentation.setIcon(Icons.Ollama);
-        templatePresentation.setText(getModelSettings().getModelDisplayName(OLLAMA, modelCode));
-        break;
-      case GOOGLE:
-        templatePresentation.setText(getGooglePresentationText());
-        templatePresentation.setIcon(Icons.Google);
-        break;
-      case MISTRAL:
-        templatePresentation.setText(getMistralPresentationText());
-        templatePresentation.setIcon(Icons.Mistral);
-        break;
-      case INCEPTION:
-        templatePresentation.setIcon(Icons.Inception);
-        var inceptionModelName = getModelSettings().getModelDisplayName(INCEPTION, modelCode);
-        templatePresentation.setText(inceptionModelName);
-        break;
-      default:
-        break;
-    }
+  private void updateTemplatePresentation(ServiceType serviceType) {
+    var selected=ModelSettings.getInstance().getModelSelection(featureType);
+    getTemplatePresentation().setIcon(Icons.DefaultSmall);
+    getTemplatePresentation().setText(selected == null ? CodeGPTBundle.get("ui.model.selectModel") : selected.getDisplayName());
   }
 
-  private String getGooglePresentationText() {
-    var chatModel = ApplicationManager.getApplication()
-        .getService(ModelSettings.class)
-        .getState()
-        .getModelSelection(featureType);
-    return getModelSettings().getModelDisplayName(GOOGLE, getGoogleModelCode(chatModel));
-  }
 
-  private String getGoogleModelCode(@Nullable ModelDetailsState chatModel) {
-    if (chatModel == null || chatModel.getModel() == null || chatModel.getModel().isBlank()) {
-      return getAvailableModelsForFeature().stream()
-          .filter(model -> model.getProvider() == GOOGLE)
-          .map(ModelSelection::getModel)
-          .findFirst()
-          .orElse("");
-    }
 
-    return chatModel.getModel();
-  }
 
-  private String getLlamaCppPresentationText() {
-    var huggingFaceModel = LlamaSettings.getCurrentState().getHuggingFaceModel();
-    var llamaModel = LlamaModel.findByHuggingFaceModel(huggingFaceModel);
-    return String.format("%s (%dB)",
-        llamaModel.getLabel(),
-        huggingFaceModel.getParameterSize());
-  }
+
+
+
 
 
   private AnAction createModelAction(
       ServiceType serviceType,
       String label,
       Icon icon,
-      Presentation comboBoxPresentation,
+      String selectionId,
       Runnable onModelChanged) {
     return new DumbAwareAction(label, "", icon) {
 
       @Override
       public void update(@NotNull AnActionEvent event) {
-        var presentation = event.getPresentation();
-        presentation.setEnabled(!presentation.getText().equals(comboBoxPresentation.getText()));
+        event.getPresentation().setEnabled(!isModelSelected(serviceType, selectionId));
       }
 
       @Override
@@ -405,71 +182,15 @@ public class ModelComboBoxAction extends ComboBoxAction {
     onModelChange.accept(serviceType);
   }
 
-  private AnAction createCodeGPTModelAction(ModelSelection model,
-      Presentation comboBoxPresentation) {
-    var selected = isModelSelected(PROXYAI, model.getModel());
-    return new CodeGPTModelsListPopupAction(
-        model.getDisplayName(),
-        model.getModel(),
-        model.getIcon() != null ? model.getIcon() : Icons.DefaultSmall,
-        false,
-        selected,
-        () -> {
-      ApplicationManager.getApplication()
-          .getService(ModelSettings.class)
-          .setModel(featureType, model.getModel(), PROXYAI);
 
-      handleModelChange(PROXYAI);
-        });
-  }
 
-  private AnAction createOllamaModelAction(String model, Presentation comboBoxPresentation) {
-    return createModelAction(OLLAMA, model, Icons.Ollama, comboBoxPresentation,
-        () -> {
-          var application = ApplicationManager.getApplication();
-          application
-              .getService(OllamaSettings.class)
-              .getState()
-              .setModel(model);
-          application
-              .getService(ModelSettings.class)
-              .setModel(featureType, model, OLLAMA);
-        });
-  }
 
-  private AnAction createLlamaModelAction(Presentation comboBoxPresentation) {
-    return createModelAction(
-        LLAMA_CPP,
-        getLlamaCppPresentationText(),
-        Icons.Llama,
-        comboBoxPresentation,
-        () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-            .setModel(featureType,
-                LlamaSettings.getCurrentState().getHuggingFaceModel().getCode(), LLAMA_CPP));
-  }
 
-  private AnAction createInceptionModelAction(Presentation comboBoxPresentation) {
-    var modelCode = getAvailableModelsForFeature().stream()
-        .filter(model -> model.getProvider() == INCEPTION)
-        .map(ModelSelection::getModel)
-        .findFirst()
-        .orElse(ModelCatalog.MERCURY2);
-    var modelName = getModelSettings().getModelDisplayName(INCEPTION, modelCode);
-    return createModelAction(
-        INCEPTION,
-        modelName,
-        Icons.Inception,
-        comboBoxPresentation,
-        () -> ApplicationManager.getApplication().getService(ModelSettings.class)
-            .setModel(featureType, modelCode, INCEPTION));
-  }
 
-  private String getMistralPresentationText() {
-    var chatModel = ApplicationManager.getApplication().getService(ModelSettings.class).getState()
-        .getModelSelection(featureType);
-    var modelCode = chatModel != null ? chatModel.getModel() : null;
-    return getModelSettings().getModelDisplayName(MISTRAL, modelCode);
-  }
+
+
+
+
 
   private ModelSettings getModelSettings() {
     return ApplicationManager.getApplication().getService(ModelSettings.class);
@@ -480,10 +201,8 @@ public class ModelComboBoxAction extends ComboBoxAction {
   }
 
   private boolean isModelSelected(ServiceType serviceType, @Nullable String modelCode) {
-    var current = getModelSettings().getState().getModelSelection(featureType);
-    if (current == null || current.getProvider() != serviceType || modelCode == null) {
-      return false;
-    }
-    return modelCode.equals(current.getModel());
+    var current = getModelSettings().getModelSelection(featureType);
+    return current != null && current.getProvider() == serviceType
+        && current.getSelectionId().equals(modelCode);
   }
 }

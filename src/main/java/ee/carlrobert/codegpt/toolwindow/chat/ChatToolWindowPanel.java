@@ -1,6 +1,9 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat;
 
-import com.intellij.ide.BrowserUtil;
+import ee.carlrobert.codegpt.CodeGPTBundle;
+import com.intellij.icons.AllIcons;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionToolbar;
@@ -30,12 +33,11 @@ import ee.carlrobert.codegpt.settings.prompts.PersonaPromptDetailsState;
 import ee.carlrobert.codegpt.settings.prompts.PromptsConfigurable;
 import ee.carlrobert.codegpt.settings.prompts.PromptsSettings;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
-import ee.carlrobert.codegpt.settings.service.ProviderChangeNotifier;
 import ee.carlrobert.codegpt.settings.service.ServiceType;
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTUserDetailsNotifier;
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState;
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ToolWindowFooterNotification;
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.AttachImageNotifier;
+import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails;
 import java.awt.CardLayout;
 import java.nio.file.Path;
 import java.util.Set;
@@ -49,7 +51,6 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
   private static final String TABS_CARD = "TABS";
 
   private final ToolWindowFooterNotification imageFileAttachmentNotification;
-  private final ActionLink upgradePlanLink;
   private final ChatToolWindowTabbedPane tabbedPane;
   private final JPanel centerPanel;
   private final CardLayout centerLayout;
@@ -63,12 +64,6 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
     this.project = project;
     imageFileAttachmentNotification = new ToolWindowFooterNotification(() ->
         project.putUserData(CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH, ""));
-    upgradePlanLink = new ActionLink("Upgrade your plan", event -> {
-      BrowserUtil.browse("https://tryproxy.io/#pricing");
-    });
-    upgradePlanLink.setFont(JBUI.Fonts.smallFont());
-    upgradePlanLink.setExternalLinkIcon();
-    upgradePlanLink.setVisible(false);
 
     landingPanel = new ChatLandingPanel(project, this::submitInitialMessage);
     tabbedPane = new ChatToolWindowTabbedPane(parentDisposable);
@@ -81,6 +76,8 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
 
     initToolWindowPanel(project);
     initializeEventListeners(project);
+    ApplicationManager.getApplication().getMessageBus().connect(parentDisposable)
+        .subscribe(ChatFontSize.CHANGED, () -> ChatFontSize.refresh(this));
   }
 
   private void initializeEventListeners(Project project) {
@@ -89,23 +86,7 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
         (AttachImageNotifier) filePath -> imageFileAttachmentNotification.show(
             Path.of(filePath).getFileName().toString(),
             "File path: " + filePath));
-    messageBusConnection.subscribe(ProviderChangeNotifier.getTOPIC(),
-        (ProviderChangeNotifier) provider -> {
-          if (provider == ServiceType.PROXYAI) {
-            var userDetails = CodeGPTKeys.CODEGPT_USER_DETAILS.get(project);
-            upgradePlanLink.setVisible(userDetails != null);
-          } else {
-            upgradePlanLink.setVisible(false);
-          }
-        });
-    messageBusConnection.subscribe(CodeGPTUserDetailsNotifier.getCODEGPT_USER_DETAILS_TOPIC(),
-        (CodeGPTUserDetailsNotifier) userDetails -> {
-          if (userDetails != null) {
-            var provider = ModelSettings.getInstance()
-                .getServiceForFeature(FeatureType.CHAT);
-            upgradePlanLink.setVisible(provider == ServiceType.PROXYAI);
-          }
-        });
+
   }
 
   public ChatToolWindowTabbedPane getChatTabbedPane() {
@@ -117,7 +98,11 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
   }
 
   public ChatToolWindowTabPanel createAndSelectNewTabPanel() {
-    var conversation = ConversationService.getInstance().startConversation(project);
+    return createAndSelectNewTabPanel(false);
+  }
+
+  private ChatToolWindowTabPanel createAndSelectNewTabPanel(boolean temporary) {
+    var conversation = ConversationService.getInstance().startConversation(project, temporary);
     return createAndSelectConversationTab(new ToolWindowInitialState(conversation));
   }
 
@@ -141,6 +126,12 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
                 landingPanel.requestFocusForTextArea();
               }
             });
+  }
+
+  public void addContextTag(TagDetails tag) {
+    tabbedPane.tryFindActiveTabPanel().ifPresentOrElse(
+        panel -> panel.addContextTag(tag),
+        () -> landingPanel.addContextTag(tag));
   }
 
   public void showLandingView() {
@@ -180,8 +171,7 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
 
     ApplicationManager.getApplication().invokeLater(() -> {
       setToolbar(new BorderLayoutPanel()
-          .addToLeft(createActionToolbar(project, tabbedPane, onAddNewTab).getComponent())
-          .addToRight(upgradePlanLink));
+          .addToLeft(createActionToolbar(project, tabbedPane, onAddNewTab).getComponent()));
       setContent(new BorderLayoutPanel()
           .addToCenter(centerPanel)
           .addToBottom(imageFileAttachmentNotification));
@@ -194,6 +184,19 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
       Runnable onAddNewTab) {
     var actionGroup = new DefaultCompactActionGroup("TOOLBAR_ACTION_GROUP", false);
     actionGroup.add(new CreateNewConversationAction(onAddNewTab));
+    actionGroup.add(new DumbAwareAction(
+        CodeGPTBundle.get("ui.chat.temporaryChat"),
+        CodeGPTBundle.get("ui.chat.startAChatThatIsKeptOnlyWhileItsTabIsOpen"), AllIcons.General.History) {
+      @Override
+      public boolean displayTextInToolbar() {
+        return true;
+      }
+
+      @Override
+      public void actionPerformed(AnActionEvent event) {
+        createAndSelectNewTabPanel(true);
+      }
+    });
     actionGroup.add(
         new ClearChatWindowAction(() -> tabbedPane.resetCurrentlyActiveTabPanel(project)));
     actionGroup.addSeparator();

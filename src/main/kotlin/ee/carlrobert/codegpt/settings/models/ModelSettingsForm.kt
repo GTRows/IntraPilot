@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.models
 
 import com.intellij.openapi.Disposable
@@ -128,7 +130,7 @@ class ModelSettingsForm(
         }
         
         val codeCompletionModelState = state.getModelSelection(FeatureType.CODE_COMPLETION)
-        val codeCompletionProvider = codeCompletionModelState?.provider ?: ServiceType.PROXYAI
+        val codeCompletionProvider = codeCompletionModelState?.provider ?: ServiceType.CUSTOM_OPENAI
         updateNextEditButtonState(codeCompletionProvider)
     }
 
@@ -194,7 +196,7 @@ class ModelSettingsForm(
             }
 
             else -> {
-                settings.getDefaultModelSelection(featureType)
+                null
             }
         }
 
@@ -208,27 +210,22 @@ class ModelSettingsForm(
     private fun updateNextEditButtonState(codeCompletionProvider: ServiceType) {
         val nextEditButton = modelButtons[FeatureType.NEXT_EDIT] ?: return
         nextEditButton.isEnabled =
-            codeCompletionProvider == ServiceType.PROXYAI || codeCompletionProvider == ServiceType.INCEPTION
+            false
     }
 
     fun isModified(): Boolean {
         val state = settings.state
         return modelButtons.any { (featureType, button) ->
-            state.getModelSelection(featureType)?.let { isModelChanged(button, it) } == true
+            isModelChanged(button, state.getModelSelection(featureType))
         }
     }
 
     private fun isModelChanged(
         button: ModelSelectionButton,
-        modelState: ModelDetailsState
+        modelState: ModelDetailsState?
     ): Boolean {
-        val selectedModel = button.getSelectedModel()
-        return selectedModel?.let { model ->
-            val modelChanged = model.model != modelState.model
-            val providerChanged = model.provider != modelState.provider
-
-            modelChanged || providerChanged
-        } == true
+        val selectedModel = button.getSelectedModel() ?: return false
+        return selectedModel.model != modelState?.model || selectedModel.provider != modelState?.provider
     }
 
     fun applyChanges() {
@@ -247,8 +244,7 @@ class ModelSettingsForm(
         val state = settings.state
 
         modelButtons.forEach { (featureType, button) ->
-            val modelState = state.getModelSelection(featureType)
-            modelState?.let { setModelByIdAndProvider(button, featureType, it) }
+            setModelByIdAndProvider(button, featureType, state.getModelSelection(featureType))
         }
     }
 
@@ -272,9 +268,12 @@ class ModelSettingsForm(
     private fun setModelByIdAndProvider(
         button: ModelSelectionButton,
         featureType: FeatureType,
-        modelState: ModelDetailsState
+        modelState: ModelDetailsState?
     ) {
-        if (modelState.model == null) return
+        if (modelState?.model == null) {
+            button.setSelectedModel(null)
+            return
+        }
 
         val models = getModelsForFeature(featureType)
 

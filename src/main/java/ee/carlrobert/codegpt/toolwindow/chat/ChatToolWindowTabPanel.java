@@ -1,7 +1,7 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat;
 
-import static ee.carlrobert.codegpt.ui.UIUtil.createScrollPaneWithSmartScroller;
-import static java.util.stream.Collectors.toCollection;
 
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
@@ -14,7 +14,6 @@ import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.JBColor;
-import com.intellij.ui.components.JBLabel;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.ui.JBUI;
 import ee.carlrobert.codegpt.CodeGPTBundle;
@@ -34,14 +33,9 @@ import ee.carlrobert.codegpt.conversations.Conversation;
 import ee.carlrobert.codegpt.conversations.ConversationAttachedFile;
 import ee.carlrobert.codegpt.conversations.ConversationService;
 import ee.carlrobert.codegpt.conversations.message.Message;
-import ee.carlrobert.codegpt.mcp.McpResolutionResult;
-import ee.carlrobert.codegpt.mcp.McpSelectionResolver;
-import ee.carlrobert.codegpt.mcp.McpSessionAttachment;
-import ee.carlrobert.codegpt.mcp.McpTagStatusUpdater;
 import ee.carlrobert.codegpt.psistructure.PsiStructureProvider;
 import ee.carlrobert.codegpt.psistructure.models.ClassStructure;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
-import ee.carlrobert.codegpt.telemetry.TelemetryAction;
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction;
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository;
@@ -54,6 +48,7 @@ import ee.carlrobert.codegpt.toolwindow.ui.ChatToolWindowLandingPanel;
 import ee.carlrobert.codegpt.toolwindow.ui.ResponseMessagePanel;
 import ee.carlrobert.codegpt.toolwindow.ui.UserMessagePanel;
 import ee.carlrobert.codegpt.ui.OverlayUtil;
+import ee.carlrobert.codegpt.ui.RequestProgressLabel;
 import ee.carlrobert.codegpt.ui.textarea.UserInputPanel;
 import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorTagDetails;
 import ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails;
@@ -76,6 +71,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -102,7 +98,8 @@ public class ChatToolWindowTabPanel implements Disposable {
   private final TagManager tagManager;
   private final JPanel mcpApprovalContainer;
   private @Nullable ToolwindowChatCompletionRequestHandler requestHandler;
-  private final JBLabel loadingLabel;
+  private final RequestProgressLabel loadingLabel;
+  private long loadingRequestId;
   private final JPanel queuedMessageContainer;
 
   public ChatToolWindowTabPanel(@NotNull Project project, ToolWindowInitialState initialState) {
@@ -126,7 +123,6 @@ public class ChatToolWindowTabPanel implements Disposable {
         this,
         psiStructureRepository);
     userInputPanel = createUserInputPanel();
-    registerMcpTagManager();
     initializeConversationAttachedFiles();
     userInputPanel.requestFocus();
 
@@ -140,8 +136,7 @@ public class ChatToolWindowTabPanel implements Disposable {
     queuedMessageContainer.setBorder(JBUI.Borders.empty());
     queuedMessageContainer.setOpaque(false);
 
-    loadingLabel = new JBLabel("", new AnimatedIcon.Default(), JBLabel.LEFT);
-    loadingLabel.setVisible(false);
+    loadingLabel = new RequestProgressLabel(new AnimatedIcon.Default());
 
     rootPanel = createRootPanel();
 
@@ -153,7 +148,11 @@ public class ChatToolWindowTabPanel implements Disposable {
   }
 
   public void dispose() {
-    LOG.info("Disposing BaseChatToolWindowTabPanel component");
+    loadingRequestId++;
+    loadingLabel.clearStage();
+    if (requestHandler != null) {
+      requestHandler.cancel();
+    }
   }
 
   public JComponent getContent() {
@@ -192,14 +191,14 @@ public class ChatToolWindowTabPanel implements Disposable {
         conversation::getId);
   }
 
-  private void registerMcpTagManager() {
-    ApplicationManager.getApplication()
-        .getService(McpTagStatusUpdater.class)
-        .registerTagManager(conversation.getId(), tagManager);
-  }
+
 
   public void requestFocusForTextArea() {
     userInputPanel.requestFocus();
+  }
+
+  public void addContextTag(TagDetails tag) {
+    userInputPanel.addContextTag(tag);
   }
 
   public void displayLandingView() {
@@ -275,14 +274,18 @@ public class ChatToolWindowTabPanel implements Disposable {
       ConversationType conversationType,
       Set<ClassStructure> psiStructure
   ) {
+    var builder = ChatCompletionParameters.builder(project, conversation, message)
+        .sessionId(chatSession.getId())
+        .conversationType(conversationType);
+    if (conversationType == ConversationType.REVIEW_CHANGES) {
+      return builder.build();
+    }
+
     final var selectedTags = tagManager.getTags().stream()
         .filter(TagDetails::getSelected)
         .collect(Collectors.toList());
 
-    var builder = ChatCompletionParameters.builder(project, conversation, message)
-        .sessionId(chatSession.getId())
-        .conversationType(conversationType)
-        .imageDetailsFromPath(CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project))
+    builder.imageDetailsFromPath(CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project))
         .referencedFiles(ChatContextSupport.getReferencedFiles(project, selectedTags))
         .history(ChatContextSupport.getHistory(getSelectedTags()))
         .psiStructure(psiStructure)
@@ -293,22 +296,6 @@ public class ChatToolWindowTabPanel implements Disposable {
 
     findTagOfType(selectedTags, GitCommitTagDetails.class)
         .ifPresent(tag -> builder.gitDiff(tag.getFullMessage()));
-
-    McpResolutionResult mcpResolution = ApplicationManager.getApplication()
-        .getService(McpSelectionResolver.class)
-        .ensureConnected(conversation.getId(), selectedTags);
-    var mcpTools = mcpResolution.getAttachments().stream()
-        .flatMap(attachment -> attachment.getAvailableTools().stream())
-        .collect(toCollection(ArrayList::new));
-    var mcpServerIds = mcpResolution.getAttachments().stream()
-        .map(McpSessionAttachment::getServerId)
-        .collect(toCollection(ArrayList::new));
-
-    if (!mcpTools.isEmpty()) {
-      builder.mcpTools(mcpTools)
-          .mcpAttachedServerIds(mcpServerIds)
-          .toolApprovalMode(getToolApprovalMode());
-    }
 
     return builder.build();
   }
@@ -480,10 +467,11 @@ public class ChatToolWindowTabPanel implements Disposable {
   private UserMessagePanel createUserMessagePanel(
       Message message,
       ChatCompletionParameters callParameters) {
-    var panel = new UserMessagePanel(project, message, this);
+    var panel = new UserMessagePanel(project, message, this, true);
     panel.addCopyAction(() -> CopyAction.copyToClipboard(message.getPrompt()));
     panel.addReloadAction(() -> reloadMessage(callParameters, panel));
     panel.addDeleteAction(() -> removeMessage(message.getId(), conversation));
+    panel.addBranchAction(() -> branchFromMessage(message), () -> canBranchFromMessage(message));
     return panel;
   }
 
@@ -501,7 +489,7 @@ public class ChatToolWindowTabPanel implements Disposable {
         message.isWebSearchIncluded(),
         fileContextIncluded,
         false,
-        this));
+        this).withChatFontSize());
     return panel;
   }
 
@@ -524,16 +512,26 @@ public class ChatToolWindowTabPanel implements Disposable {
 
       if (responsePanel != null) {
         prevMessage.setResponse("");
-        conversationService.saveMessage(conversation, prevMessage);
+        if (conversation.getMessages().stream().noneMatch(item -> item.getId().equals(prevMessage.getId()))) {
+          conversationService.saveMessage(conversation, prevMessage);
+        } else {
+          conversationService.saveConversation(conversation);
+        }
         call(prevParameters.toBuilder().retry(true).build(), responsePanel, userMessagePanel);
       }
 
       totalTokensPanel.updateConversationTokens(conversation);
 
-      TelemetryAction.IDE_ACTION.createActionMessage()
-          .property("action", ActionType.RELOAD_MESSAGE.name())
-          .send();
     }
+  }
+
+  private boolean canBranchFromMessage(Message message) {
+    return conversation.getMessages().stream().anyMatch(item -> item.getId().equals(message.getId()));
+  }
+
+  private void branchFromMessage(Message message) {
+    conversationService.branchAt(conversation, message.getId()).ifPresent(
+        project.getService(ChatToolWindowContentManager.class)::displayConversation);
   }
 
   private void removeMessage(UUID messageId, Conversation conversation) {
@@ -558,10 +556,12 @@ public class ChatToolWindowTabPanel implements Disposable {
       UserMessagePanel userMessagePanel) {
     var responseContent = responseMessagePanel.getResponseComponent();
     if (responseContent == null) {
+      hideInputLoading();
       return;
     }
 
     if (!CompletionService.isRequestAllowed(FeatureType.CHAT)) {
+      hideInputLoading();
       responseContent.displayMissingCredential();
       return;
     }
@@ -570,6 +570,8 @@ public class ChatToolWindowTabPanel implements Disposable {
     userInputPanel.setStopEnabled(true);
     userMessagePanel.disableActions(List.of("RELOAD", "DELETE"));
     responseMessagePanel.disableActions(List.of("COPY"));
+    var requestId = ++loadingRequestId;
+    var receivedResponse = new AtomicBoolean();
 
     requestHandler = new ToolwindowChatCompletionRequestHandler(
         project,
@@ -580,9 +582,15 @@ public class ChatToolWindowTabPanel implements Disposable {
             totalTokensPanel,
             userInputPanel) {
           @Override
-          public void handleRequestOpen() {
-            super.handleRequestOpen();
-            showInputLoading(CodeGPTBundle.get("toolwindow.chat.loading"));
+          public void handleMessage(String partialMessage) {
+            if (!partialMessage.isEmpty() && receivedResponse.compareAndSet(false, true)) {
+              ApplicationManager.getApplication().invokeLater(() -> {
+                if (loadingRequestId == requestId) {
+                  showInputLoading(CodeGPTBundle.get("requestProgress.generating"));
+                }
+              });
+            }
+            super.handleMessage(partialMessage);
           }
 
           @Override
@@ -590,7 +598,7 @@ public class ChatToolWindowTabPanel implements Disposable {
             try {
               super.handleCompleted(fullMessage, callParameters);
             } finally {
-              hideInputLoading();
+              finishProgress(requestId);
             }
           }
 
@@ -599,7 +607,7 @@ public class ChatToolWindowTabPanel implements Disposable {
             try {
               super.handleError(error, ex);
             } finally {
-              hideInputLoading();
+              finishProgress(requestId);
             }
           }
 
@@ -610,7 +618,7 @@ public class ChatToolWindowTabPanel implements Disposable {
         },
         this);
 
-    showInputLoading(CodeGPTBundle.get("toolwindow.chat.loading"));
+    showInputLoading(CodeGPTBundle.get("requestProgress.waiting"));
     requestHandler.call(callParameters);
   }
 
@@ -641,11 +649,12 @@ public class ChatToolWindowTabPanel implements Disposable {
 
   private Unit handleCancel() {
     if (requestHandler != null) {
+      loadingRequestId++;
       requestHandler.cancel();
+      hideInputLoading();
       ApplicationManager.getApplication().invokeLater(() -> {
         mcpApprovalContainer.removeAll();
         updateUserPromptPanel();
-        hideInputLoading();
         userInputPanel.setSubmitEnabled(true);
         CompletionProgressNotifier.update(project, false);
         requestHandler = null;
@@ -714,20 +723,24 @@ public class ChatToolWindowTabPanel implements Disposable {
   }
 
   private void showInputLoading(String text) {
-    if (loadingLabel != null) {
-      loadingLabel.setText(text);
-      loadingLabel.setVisible(true);
-      rootPanel.revalidate();
-      rootPanel.repaint();
-    }
+    loadingLabel.showStage(text);
+    rootPanel.revalidate();
+    rootPanel.repaint();
   }
 
   private void hideInputLoading() {
-    if (loadingLabel != null) {
-      loadingLabel.setVisible(false);
-      rootPanel.revalidate();
-      rootPanel.repaint();
-    }
+    loadingLabel.clearStage();
+    rootPanel.revalidate();
+    rootPanel.repaint();
+  }
+
+  private void finishProgress(long requestId) {
+    ApplicationManager.getApplication().invokeLater(() -> {
+      if (loadingRequestId == requestId) {
+        loadingRequestId++;
+        hideInputLoading();
+      }
+    });
   }
 
   private void displayConversation() {
@@ -740,7 +753,7 @@ public class ChatToolWindowTabPanel implements Disposable {
   }
 
   private UserMessagePanel getUserMessagePanel(Message message) {
-    var userMessagePanel = new UserMessagePanel(project, message, this);
+    var userMessagePanel = new UserMessagePanel(project, message, this, true);
     userMessagePanel.addCopyAction(() -> CopyAction.copyToClipboard(message.getPrompt()));
     userMessagePanel.addReloadAction(() -> reloadMessage(
         ChatCompletionParameters.builder(project, conversation, message)
@@ -749,13 +762,14 @@ public class ChatToolWindowTabPanel implements Disposable {
             .build(),
         userMessagePanel));
     userMessagePanel.addDeleteAction(() -> removeMessage(message.getId(), conversation));
+    userMessagePanel.addBranchAction(() -> branchFromMessage(message), () -> canBranchFromMessage(message));
     return userMessagePanel;
   }
 
   private ResponseMessagePanel getResponseMessagePanel(Message message) {
     var response = message.getResponse() == null ? "" : message.getResponse();
     var messageResponseBody =
-        new ChatMessageResponseBody(project, false, this).withResponse(response);
+        new ChatMessageResponseBody(project, false, this).withChatFontSize().withResponse(response);
 
     var responseMessagePanel = new ResponseMessagePanel();
     responseMessagePanel.setResponseContent(messageResponseBody);
@@ -765,8 +779,7 @@ public class ChatToolWindowTabPanel implements Disposable {
 
   private JPanel createRootPanel() {
     var rootPanel = new JPanel(new BorderLayout());
-    rootPanel.add(createScrollPaneWithSmartScroller(toolWindowScrollablePanel),
-        BorderLayout.CENTER);
+    rootPanel.add(ChatFontSize.createScrollPane(toolWindowScrollablePanel), BorderLayout.CENTER);
     rootPanel.add(createSouthPanel(createUserPromptPanel()), BorderLayout.SOUTH);
     return rootPanel;
   }

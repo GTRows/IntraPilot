@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor
 
 import com.intellij.openapi.diagnostic.logger
@@ -9,6 +11,7 @@ import ee.carlrobert.codegpt.completions.CompletionError
 import ee.carlrobert.codegpt.completions.CompletionStreamEventListener
 import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier
+import ee.carlrobert.codegpt.toolwindow.chat.editor.header.DefaultHeaderPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.header.DiffHeaderPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.state.EditorStateManager
 import ee.carlrobert.codegpt.toolwindow.chat.parser.*
@@ -18,6 +21,7 @@ class AutoApplyListener(
     private val stateManager: EditorStateManager,
     private val virtualFile: VirtualFile,
     private val originalSuggestion: String,
+    private val headerPanel: DefaultHeaderPanel,
     private val onEditorReplaced: (EditorEx, EditorEx) -> Unit
 ) : CompletionStreamEventListener {
 
@@ -39,9 +43,12 @@ class AutoApplyListener(
     }
 
     override fun onError(error: CompletionError, ex: Throwable) {
-        logger.error("Something went wrong while applying the changes", ex)
-        ErrorHandler.handleError(error, ex)
-        handleComplete()
+        try {
+            logger.warn("Something went wrong while applying the changes", ex)
+            ErrorHandler.handleError(error, ex)
+        } finally {
+            handleComplete()
+        }
     }
 
     override fun onCancelled(messageBuilder: StringBuilder) {
@@ -102,8 +109,9 @@ class AutoApplyListener(
     }
 
     private fun handleComplete() {
-        val editor = stateManager.getCurrentState()?.editor ?: return
-        (editor.permanentHeaderComponent as? DiffHeaderPanel)?.handleDone()
+        val editor = stateManager.getCurrentState()?.editor
+        (editor?.permanentHeaderComponent as? DiffHeaderPanel)?.handleDone()
+        headerPanel.handleDone()
         CompletionProgressNotifier.update(project, false)
         request = null
     }

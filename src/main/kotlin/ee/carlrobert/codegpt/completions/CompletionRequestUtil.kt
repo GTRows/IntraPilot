@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.components.service
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.psistructure.ClassStructureSerializer
@@ -48,12 +51,14 @@ object CompletionRequestUtil {
         val includedFilesSettings = service<IncludedFilesSettings>().state
         val repeatableContext = includedFilesSettings.repeatableContext
         val fileContext = referencedFiles.stream()
+            .filter { item -> runCatching { ModelFileAccess.requireAllowed(item.filePath()) }.isSuccess }
             .map { item: ReferencedFile ->
                 formatCode(item.fileContent(), item.filePath())
             }
             .collect(Collectors.joining("\n\n"))
 
         val structureContext = psiStructure
+            ?.filter { ModelFileAccess.isAllowed(it.virtualFile) }
             ?.map { structure: ClassStructure ->
                 repeatableContext
                     .replace("{FILE_PATH}", structure.virtualFile.path)
@@ -89,12 +94,14 @@ object CompletionRequestUtil {
         val repeatableContext = includedFilesSettings.repeatableContext
 
         val files = referencedFiles.stream()
+            .filter { item -> runCatching { ModelFileAccess.requireAllowed(item.filePath()) }.isSuccess }
             .map { item: ReferencedFile ->
                 formatCode(item.fileContent(), item.filePath())
             }
             .collect(Collectors.joining("\n\n"))
 
         val structures = psiStructure
+            ?.filter { ModelFileAccess.isAllowed(it.virtualFile) }
             ?.map { structure: ClassStructure ->
                 repeatableContext
                     .replace("{FILE_PATH}", structure.virtualFile.path)

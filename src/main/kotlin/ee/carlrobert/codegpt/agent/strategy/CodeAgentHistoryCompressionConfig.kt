@@ -1,60 +1,48 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.strategy
 
-import ai.koog.agents.memory.feature.history.RetrieveFactsFromHistory
-import ai.koog.agents.memory.model.Concept
-import ai.koog.agents.memory.model.FactType
+import ai.koog.agents.core.agent.session.AIAgentLLMWriteSession
+import ai.koog.agents.core.dsl.extension.HistoryCompressionStrategy
 import ai.koog.prompt.dsl.Prompt
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.message.Message
 import ai.koog.prompt.tokenizer.PromptTokenizer
+import ee.carlrobert.codegpt.agent.history.AgentContextCompaction
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun buildHistoryTooBigPredicate(maxPromptTokens: Long): (Prompt, PromptTokenizer) -> Boolean =
     { prompt, tokenizer ->
-        val tokenCount = if (prompt.latestTokenUsage == 0) {
-            tokenizer.tokenCountFor(prompt)
+        val reportedUsage = prompt.latestTokenUsage
+        val estimatedFromReported = if (reportedUsage > 0) {
+            // The reported total ends at the last response and excludes newly appended tool results.
+            val unsentTokens = prompt.messages.asReversed().asSequence()
+                .takeWhile { it !is Message.Response }
+                .sumOf { tokenizer.tokenCountFor(it).toLong() }
+            reportedUsage.toLong() + unsentTokens
         } else {
-            prompt.latestTokenUsage
+            0L
         }
-        tokenCount.toLong() >= maxPromptTokens
+        estimatedFromReported >= maxPromptTokens || tokenizer.tokenCountFor(prompt).toLong() >= maxPromptTokens
     }
 
-val CODE_AGENT_COMPRESSION = RetrieveFactsFromHistory(
-    Concept(
-        "project-structure",
-        "What is the structure of this project?",
-        FactType.MULTIPLE
-    ),
-    Concept(
-        "project-dependencies",
-        "What are the dependencies of this project?",
-        FactType.MULTIPLE
-    ),
-    Concept(
-        "important-achievements",
-        "What has been achieved during the execution of this current agent?",
-        FactType.MULTIPLE
-    ),
-    Concept(
-        "agent-goal",
-        "What is the primary goal or task the agent is trying to accomplish in this session?",
-        FactType.SINGLE
-    ),
-    Concept(
-        "tool-interaction-summary",
-        "Summarize the sequence of tools used, the reason for using each tool, and the key results or outcomes obtained.",
-        FactType.MULTIPLE
-    ),
-    Concept(
-        "key-findings-and-data",
-        "What are the most critical pieces of information, data points, code snippets, or insights discovered or generated during the process, beyond project structure or dependencies?",
-        FactType.MULTIPLE
-    ),
-    Concept(
-        "current-status-and-conclusions",
-        "Describe the current progress status towards the overall goal and summarize any intermediate conclusions reached so far.",
-        FactType.SINGLE
-    ),
-    Concept(
-        "pending-tasks-and-issues",
-        "What are the immediate next steps planned or required? Are there any unresolved questions, issues, decisions to be made, or blockers encountered?",
-        FactType.MULTIPLE
-    )
-)
+internal fun codeAgentCompression(executor: PromptExecutor): HistoryCompressionStrategy =
+    object : HistoryCompressionStrategy() {
+        override suspend fun compress(llmSession: AIAgentLLMWriteSession, memoryMessages: List<Message>) {
+            val model = llmSession.model
+            val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
+            val inputChars = (available - 512L).coerceIn(0L, 24_000L).toInt()
+            val plan = AgentContextCompaction.plan(llmSession.prompt.messages, inputChars, forContinuation = true)
+                ?: return
+            val summary = withTimeoutOrNull(45_000) {
+                executor.execute(plan.createSummaryPrompt(), model, emptyList())
+                    .filterIsInstance<Message.Assistant>().joinToString("\n") { it.content }
+            } ?: return
+            val compacted = plan.withSummary(summary) ?: return
+            val missingMemory = memoryMessages.filterIsInstance<Message.System>().filterNot(compacted::contains)
+            val instructions = compacted.takeWhile { it is Message.System }
+            llmSession.rewritePrompt {
+                it.copy(messages = instructions + missingMemory + compacted.drop(instructions.size))
+            }
+        }
+    }

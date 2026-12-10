@@ -1,19 +1,19 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
+import com.intellij.lang.LanguageCommenters
+import com.intellij.lang.LanguageParserDefinitions
 import com.intellij.openapi.application.runReadAction
-import com.intellij.openapi.components.service
-import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.util.TextRange
-import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import org.apache.commons.text.similarity.LevenshteinDistance
 import kotlin.math.min
 
 class CodeCompletionFormatter(private val editor: Editor) {
 
     companion object {
-        private val logger = thisLogger()
-
         private val OPENING_BRACKETS = listOf('(', '[', '{')
         private val CLOSING_BRACKETS = listOf(')', ']', '}')
         private val QUOTES = listOf('\'', '"', '`')
@@ -35,31 +35,28 @@ class CodeCompletionFormatter(private val editor: Editor) {
     private val charBeforeCursor = if (cursorPosition > lineStartOffset)
         document.getText(TextRange(cursorPosition - 1, cursorPosition))[0] else ' '
     private var completion = ""
-    private var normalizedCompletion = ""
     private var originalCompletion = ""
-    private var isDebugEnabled = false
 
     fun format(completion: String): String {
         this.completion = ""
-        this.normalizedCompletion = completion.trim()
         this.originalCompletion = completion
-        this.isDebugEnabled = service<ConfigurationSettings>().state.debugModeEnabled
 
-        if (isDebugEnabled) {
-            logger.info("Original completion: $originalCompletion")
-            logger.info("Normalized completion: $normalizedCompletion")
-        }
-
-        return this
+        val commentIndent = standaloneLineCommentIndent(editor, cursorPosition)
+        val formatted = this
             .matchCompletionBrackets()
             .removeSuffix()
             .removeDuplicateQuotes()
             .removeMiddleQuotes()
             .ignoreBlankLines()
             .removeOverlapText()
-            .trimStart()
+            .trimStart(keepIndent = commentIndent != null)
             .preventDuplicates()
             .getCompletion()
+
+        if (commentIndent == null || formatted.isEmpty()) return formatted
+
+        return "\n" + formatted.trimIndent().trimStart('\n').lineSequence()
+            .joinToString("\n") { line -> if (line.isBlank()) "" else commentIndent + line }
     }
 
     private fun isMatchingPair(open: Char?, close: Char?): Boolean {
@@ -68,9 +65,6 @@ class CodeCompletionFormatter(private val editor: Editor) {
 
     private fun removeSuffix(): CodeCompletionFormatter {
         completion = completion.removeSuffix(textAfterCursor)
-        if (isDebugEnabled) {
-            logger.info("After removeSuffix: $completion")
-        }
         return this
     }
 
@@ -109,20 +103,12 @@ class CodeCompletionFormatter(private val editor: Editor) {
 
         completion = accumulatedCompletion.trimEnd().ifEmpty { originalCompletion.trimEnd() }
 
-        if (isDebugEnabled) {
-            logger.info("After matchCompletionBrackets: $completion")
-        }
-
         return this
     }
 
     private fun ignoreBlankLines(): CodeCompletionFormatter {
         if (completion.trimStart().isEmpty() && originalCompletion != "\n") {
             completion = completion.trim()
-        }
-
-        if (isDebugEnabled) {
-            logger.info("After ignoreBlankLines: $completion")
         }
 
         return this
@@ -146,10 +132,6 @@ class CodeCompletionFormatter(private val editor: Editor) {
 
         if (overlapLength > 0) {
             completion = completion.dropLast(overlapLength)
-        }
-
-        if (isDebugEnabled) {
-            logger.info("After removeDuplicateText: $completion")
         }
 
         return this
@@ -183,10 +165,6 @@ class CodeCompletionFormatter(private val editor: Editor) {
             if (completion.isNotEmpty() && completion.last() in QUOTES) {
                 completion = completion.dropLast(1)
             }
-        }
-
-        if (isDebugEnabled) {
-            logger.info("After removeUnnecessaryMiddleQuotes: $completion")
         }
 
         return this
@@ -224,10 +202,6 @@ class CodeCompletionFormatter(private val editor: Editor) {
             completion = completion.dropLast(1)
         }
 
-        if (isDebugEnabled) {
-            logger.info("After removeDuplicateQuotes: $completion")
-        }
-
         return this
     }
 
@@ -237,9 +211,6 @@ class CodeCompletionFormatter(private val editor: Editor) {
 
         if (originalCompletion.lines().size >= 3 && document.text.contains(originalCompletion)) {
             completion = ""
-            if (isDebugEnabled) {
-                logger.info("Prevented duplicate completion because the full multi-line completion already exists in the document")
-            }
             return this
         }
 
@@ -254,23 +225,13 @@ class CodeCompletionFormatter(private val editor: Editor) {
 
             if (nextLineNormalized == originalNormalized) {
                 completion = ""
-                if (isDebugEnabled) {
-                    logger.info("Prevented duplicate completion because the next line matches the completion exactly")
-                }
                 break
             }
 
             if (isSimilarCode(nextLineNormalized, originalNormalized) > 0.8) {
                 completion = ""
-                if (isDebugEnabled) {
-                    logger.info("Prevented duplicate completion because a nearby line is too similar to the completion")
-                }
                 break
             }
-        }
-
-        if (isDebugEnabled) {
-            logger.info("After preventDuplicateLine: $completion")
         }
 
         return this
@@ -280,22 +241,38 @@ class CodeCompletionFormatter(private val editor: Editor) {
         if (completion.trim().isEmpty()) {
             completion = ""
         }
-        if (isDebugEnabled) {
-            logger.info("Final formatted completion: $completion")
-        }
         return completion
     }
 
-    private fun trimStart(): CodeCompletionFormatter {
+    private fun trimStart(keepIndent: Boolean): CodeCompletionFormatter {
         val firstNonSpaceIndex = completion.indexOfFirst { !it.isWhitespace() }
-        if (firstNonSpaceIndex > 0 && (cursorPosition - lineStartOffset) <= firstNonSpaceIndex) {
+        if (!keepIndent && firstNonSpaceIndex > 0 && (cursorPosition - lineStartOffset) <= firstNonSpaceIndex) {
             completion = completion.trimStart()
-        }
-
-        if (isDebugEnabled) {
-            logger.info("After trimStart: $completion")
         }
 
         return this
     }
+}
+
+internal fun standaloneLineCommentIndent(editor: Editor, offset: Int, requireContent: Boolean = false): String? {
+    val document = editor.document
+    if (offset !in 0..document.textLength) return null
+    val line = document.getLineNumber(offset)
+    if (document.getText(TextRange(offset, document.getLineEndOffset(line))).isNotBlank()) return null
+
+    val start = document.getLineStartOffset(line)
+    val before = document.getText(TextRange(start, offset))
+    val indent = before.takeWhile { it == ' ' || it == '\t' }
+    val commentStart = start + indent.length
+    if (commentStart == offset) return null
+
+    val iterator = (editor as? EditorEx)?.highlighter?.createIterator(commentStart) ?: return null
+    if (iterator.atEnd() || iterator.start != commentStart) return null
+
+    val token = iterator.tokenType
+    val definition = LanguageParserDefinitions.INSTANCE.forLanguage(token.language) ?: return null
+    val prefix = LanguageCommenters.INSTANCE.forLanguage(token.language)?.lineCommentPrefix ?: return null
+    if (!definition.commentTokens.contains(token) || !before.startsWith(prefix, indent.length)) return null
+    if (requireContent && before.substring(indent.length + prefix.length).isBlank()) return null
+    return indent
 }

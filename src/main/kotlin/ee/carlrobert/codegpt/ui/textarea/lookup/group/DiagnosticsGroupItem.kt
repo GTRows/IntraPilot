@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.lookup.group
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.icons.AllIcons
 import ee.carlrobert.codegpt.diagnostics.DiagnosticsFilter
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
@@ -11,7 +14,7 @@ class DiagnosticsGroupItem(
     private val tagManager: TagManager
 ) : AbstractLookupGroupItem() {
 
-    override val displayName: String = "Diagnostics"
+    override val displayName: String = CodeGPTBundle.get("ui.context.diagnostics")
     override val icon = AllIcons.General.InspectionsEye
     override val enabled: Boolean
         get() = selectedContextFiles(tagManager.getTags()).isNotEmpty()

@@ -1,14 +1,15 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
 import ee.carlrobert.codegpt.agent.tools.*
-import ee.carlrobert.codegpt.agent.tools.ide.BreakpointTool
-import ee.carlrobert.codegpt.agent.tools.ide.DebugSessionControlTool
-import ee.carlrobert.codegpt.agent.tools.ide.ExecuteRunConfigurationTool
-import ee.carlrobert.codegpt.agent.tools.ide.GetBreakpointsTool
-import ee.carlrobert.codegpt.agent.tools.ide.GetDebugSessionsTool
-import ee.carlrobert.codegpt.agent.tools.ide.GetRunOutputTool
-import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.FileChangeSnapshot
 import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolKind
+
+enum class SubagentStatus(val label: String) {
+    WAITING("Waiting"), RUNNING("Running"), COMPLETED("Completed"), FAILED("Failed"), STOPPED("Stopped");
+
+    val isActive: Boolean get() = this == WAITING || this == RUNNING
+}
 
 sealed class RunEntry {
     abstract val id: String
@@ -17,7 +18,6 @@ sealed class RunEntry {
     abstract val toolName: String
     abstract val args: Any?
     abstract val result: Any?
-    open val fileChangeSnapshot: FileChangeSnapshot? = null
     abstract fun withAnyResult(result: Any?): RunEntry
 
     data class ReadEntry(
@@ -56,36 +56,14 @@ sealed class RunEntry {
             copy(result = result as? BashTool.Result)
     }
 
-    data class WebEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: WebSearchTool.Args? = null,
-        override val result: WebSearchTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.WEB
-        override val toolName: String = "WebSearch"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? WebSearchTool.Result)
-    }
 
-    data class WebFetchEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: WebFetchTool.Args? = null,
-        override val result: WebFetchTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.WEB
-        override val toolName: String = "WebFetch"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? WebFetchTool.Result)
-    }
+
 
     data class WriteEntry(
         override val id: String,
         override val parentId: String? = null,
         override val args: WriteTool.Args? = null,
         override val result: WriteTool.Result? = null,
-        override val fileChangeSnapshot: FileChangeSnapshot? = null,
     ) : RunEntry() {
         override val kind: ToolKind = ToolKind.WRITE
         override val toolName: String = "Write"
@@ -98,7 +76,6 @@ sealed class RunEntry {
         override val parentId: String? = null,
         override val args: EditTool.Args? = null,
         override val result: EditTool.Result? = null,
-        override val fileChangeSnapshot: FileChangeSnapshot? = null,
     ) : RunEntry() {
         override val kind: ToolKind = ToolKind.EDIT
         override val toolName: String = "Edit"
@@ -112,6 +89,7 @@ sealed class RunEntry {
         override val args: TaskTool.Args? = null,
         override val result: TaskTool.Result? = null,
         val summary: TaskSummary? = null,
+        val status: SubagentStatus = SubagentStatus.WAITING,
     ) : RunEntry() {
         override val kind: ToolKind = ToolKind.TASK
         override val toolName: String = "Task"
@@ -131,130 +109,50 @@ sealed class RunEntry {
             copy(result = result as? String)
     }
 
-    data class McpEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: McpTool.Args? = null,
-        override val result: McpTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.MCP
-        override val toolName: String = "MCP"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? McpTool.Result)
-    }
 
-    data class LibraryResolveEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: ResolveLibraryIdTool.Args? = null,
-        override val result: ResolveLibraryIdTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.LIBRARY_RESOLVE
-        override val toolName: String = "ResolveLibraryId"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? ResolveLibraryIdTool.Result)
-    }
 
-    data class LibraryDocsEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: GetLibraryDocsTool.Args? = null,
-        override val result: GetLibraryDocsTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.LIBRARY_DOCS
-        override val toolName: String = "GetLibraryDocs"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? GetLibraryDocsTool.Result)
-    }
 
-    data class BreakpointEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: BreakpointTool.Args? = null,
-        override val result: BreakpointTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_BREAKPOINT
-        override val toolName: String = "Breakpoint"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? BreakpointTool.Result)
-    }
 
-    data class GetBreakpointsEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: GetBreakpointsTool.Args? = null,
-        override val result: GetBreakpointsTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_BREAKPOINTS
-        override val toolName: String = "GetBreakpoints"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? GetBreakpointsTool.Result)
-    }
-
-    data class DebugSessionsEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: GetDebugSessionsTool.Args? = null,
-        override val result: GetDebugSessionsTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_DEBUG_SESSIONS
-        override val toolName: String = "GetDebugSessions"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? GetDebugSessionsTool.Result)
-    }
-
-    data class DebugSessionControlEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: DebugSessionControlTool.Args? = null,
-        override val result: DebugSessionControlTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_DEBUG_SESSION_CONTROL
-        override val toolName: String = "DebugSessionControl"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? DebugSessionControlTool.Result)
-    }
-
-    data class RunOutputEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: GetRunOutputTool.Args? = null,
-        override val result: GetRunOutputTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_RUN_OUTPUT
-        override val toolName: String = "GetRunOutput"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? GetRunOutputTool.Result)
-    }
-
-    data class ExecuteRunConfigurationEntry(
-        override val id: String,
-        override val parentId: String? = null,
-        override val args: ExecuteRunConfigurationTool.Args? = null,
-        override val result: ExecuteRunConfigurationTool.Result? = null,
-    ) : RunEntry() {
-        override val kind: ToolKind = ToolKind.IDE_EXECUTE_RUN_CONFIGURATION
-        override val toolName: String = "ExecuteRunConfiguration"
-        override fun withAnyResult(result: Any?): RunEntry =
-            copy(result = result as? ExecuteRunConfigurationTool.Result)
-    }
 
     data class OtherEntry(
         override val id: String,
         override val parentId: String? = null,
         val name: String,
+        override val args: Any? = null,
+        override val result: Any? = null,
     ) : RunEntry() {
         override val kind: ToolKind = ToolKind.OTHER
         override val toolName: String get() = name
-        override val args: Any? = null
-        override val result: Any? = null
-        override fun withAnyResult(result: Any?): RunEntry = this
+        override fun withAnyResult(result: Any?): RunEntry = copy(result = result)
     }
 }
 
 class AgentRunViewModel {
-    var expandAll: Boolean = false
+    private val expandedTasks = mutableSetOf<String>()
     var items: List<RunEntry> = emptyList()
+        private set
+
+    fun isExpanded(taskId: String): Boolean = taskId in expandedTasks
+
+    fun toggleTask(taskId: String) {
+        if (!expandedTasks.remove(taskId)) expandedTasks.add(taskId)
+    }
+
+    fun setExpanded(taskIds: Collection<String>, expanded: Boolean) {
+        if (expanded) expandedTasks.addAll(taskIds) else expandedTasks.removeAll(taskIds.toSet())
+    }
+
+    fun markTaskStarted(id: String) {
+        items = items.map {
+            if (it is RunEntry.TaskEntry && it.id == id && it.status == SubagentStatus.WAITING) {
+                it.copy(status = SubagentStatus.RUNNING)
+            } else it
+        }
+    }
+
+    fun finishActiveTasks(status: SubagentStatus) {
+        items = items.map { if (it is RunEntry.TaskEntry && it.status.isActive) it.copy(status = status) else it }
+    }
 
     fun addEntry(entry: RunEntry) {
         items = items + entry
@@ -262,7 +160,7 @@ class AgentRunViewModel {
 
     fun completeEntry(id: String, result: Any?) {
         val updated = items.map { existing ->
-            if (existing.id != id) existing else when (existing) {
+            if (existing.id != id || (existing is RunEntry.TaskEntry && !existing.status.isActive)) existing else when (existing) {
                 is RunEntry.TaskEntry -> {
                     val children = items.filter { it.parentId == existing.id }
                     val calls = children.size
@@ -274,8 +172,16 @@ class AgentRunViewModel {
                         )
                     }.toLong()
 
+                    val taskResult = result as? TaskTool.Result
+                    val completedStatus = when {
+                        existing.status == SubagentStatus.WAITING || taskResult == null ||
+                            taskResult.output.startsWith("Error:") -> SubagentStatus.FAILED
+                        else -> SubagentStatus.COMPLETED
+                    }
+
                     existing.copy(
-                        result = result as? TaskTool.Result,
+                        result = taskResult,
+                        status = completedStatus,
                         summary = existing.summary?.copy(
                             toolCalls = calls,
                             tokens = totalTokens
@@ -293,7 +199,7 @@ class AgentRunViewModel {
     }
 }
 
- data class TaskSummary(
+data class TaskSummary(
     val toolCalls: Int,
     val tokens: Long,
     val runtimeLabel: String? = null,

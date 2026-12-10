@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions.psi
 
 import com.intellij.openapi.editor.VisualPosition
@@ -5,10 +7,14 @@ import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiJavaFile
 import com.intellij.psi.PsiMethod
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.TempDirTestFixture
+import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl
 import ee.carlrobert.codegpt.util.file.FileUtil.getResourceContent
 import org.assertj.core.api.Assertions.assertThat
 
 class JavaContextFinderTest : BasePlatformTestCase() {
+
+    override fun createTempDirTestFixture(): TempDirTestFixture = TempDirTestFixtureImpl()
 
     private val contextFinder = JavaContextFinder()
 
@@ -42,7 +48,7 @@ class JavaContextFinderTest : BasePlatformTestCase() {
     }
 
     fun testFindRelevantElements() {
-        val file = myFixture.configureByText(
+        val file = myFixture.addFileToProject(
             "Util.java",
             getResourceContent("/codecompletions/psi/java.txt")
         )

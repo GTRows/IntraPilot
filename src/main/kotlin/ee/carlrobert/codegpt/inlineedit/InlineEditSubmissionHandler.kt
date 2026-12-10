@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -40,35 +43,53 @@ class InlineEditSubmissionHandler(
     fun getSessionConversation(): Conversation = sessionConversation
 
     fun handleSubmit(
+        requestId: Long,
         userPrompt: String,
         referencedFiles: List<ReferencedFile>? = null,
         gitDiff: String? = null,
         conversationHistory: List<Conversation>? = null,
         diagnosticsInfo: String? = null,
-        forceApply: Boolean = false
+        forceApply: Boolean = false,
+        selectionRange: TextRange? = null,
+        selectionStamp: Long? = null
     ) {
-        prepareSubmission(userPrompt)
-
         val file = FileDocumentManager.getInstance().getFile(editor.document)
         val editorEx = editor as? EditorEx ?: return
         val inlay = editorEx.getUserData(InlineEditInlay.INLAY_KEY) ?: return
+        if (!isCurrentRequest(requestId)) return
+        val (range, selectedText) = runReadAction {
+            require(selectionStamp == null || editor.document.modificationStamp == selectionStamp) {
+                CodeGPTBundle.get("configurationConfigurable.inlineHelp.selectionChanged")
+            }
+            val range = selectionRange ?: TextRange(editor.selectionModel.selectionStart, editor.selectionModel.selectionEnd)
+            range to editor.document.getText(range).takeIf { it.isNotBlank() }
+        }
+        prepareSubmission(userPrompt)
+
+        runInEdt {
+            if (isCurrentRequest(requestId)) {
+                inlay.setThinkingVisible(true, CodeGPTBundle.get("requestProgress.waiting"))
+            }
+        }
         val selectedService =
             ModelSettings.getInstance().getServiceForFeature(FeatureType.INLINE_EDIT)
 
         if (!forceApply && inlay.isQuickQuestionEnabled()) {
             handleAskSubmission(
+                requestId,
                 userPrompt,
                 referencedFiles,
                 conversationHistory,
-                editorEx,
                 inlay,
                 file,
-                selectedService
+                selectedService,
+                selectedText
             )
             return
         }
 
         handleInlineEditSubmission(
+            requestId,
             userPrompt,
             referencedFiles,
             gitDiff,
@@ -76,11 +97,14 @@ class InlineEditSubmissionHandler(
             diagnosticsInfo,
             editorEx,
             inlay,
-            file
+            file,
+            range,
+            selectedText
         )
     }
 
     private fun prepareSubmission(userPrompt: String) {
+        ModelFileAccess.requireAllowed(editor.document)
         editor.project?.let { CompletionProgressNotifier.update(it, true) }
         observableProperties.loading.set(true)
         observableProperties.submitted.set(true)
@@ -90,30 +114,36 @@ class InlineEditSubmissionHandler(
     }
 
     private fun handleAskSubmission(
+        requestId: Long,
         userPrompt: String,
         referencedFiles: List<ReferencedFile>?,
         conversationHistory: List<Conversation>?,
-        editorEx: EditorEx,
         inlay: InlineEditInlay,
         file: VirtualFile?,
-        selectedService: ServiceType
+        selectedService: ServiceType,
+        selectedText: String?
     ) {
-        val message = Message(userPrompt)
+        ModelFileAccess.requireAllowed(editor.document)
+        val prompt = selectedText?.let {
+            val code = CompletionRequestUtil.formatCodeWithLanguage(it, file?.extension ?: "text")
+            "$userPrompt\n\nSelected code:\n$code"
+        } ?: userPrompt
+        val message = Message(prompt)
         sessionConversation.addMessage(message)
 
         inlay.resetAskContainer()
 
-        val withCurrentFile = buildReferencedFilesWithCurrent(file, referencedFiles)
+        val files = if (selectedText == null) buildReferencedFilesWithCurrent(file, referencedFiles) else referencedFiles
 
         val params = ChatCompletionParameters
             .builder(editor.project!!, sessionConversation, message)
-            .referencedFiles(withCurrentFile)
+            .referencedFiles(files)
             .history(conversationHistory)
             .chatMode(ChatMode.ASK)
             .featureType(FeatureType.INLINE_EDIT)
             .build()
 
-        sendAskRequest(editorEx, inlay, selectedService, params)
+        sendAskRequest(requestId, inlay, selectedService, params)
     }
 
     private fun buildReferencedFilesWithCurrent(
@@ -131,13 +161,13 @@ class InlineEditSubmissionHandler(
     }
 
     private fun sendAskRequest(
-        editorEx: EditorEx,
+        requestId: Long,
         inlay: InlineEditInlay,
         selectedService: ServiceType,
         params: ChatCompletionParameters
     ) {
         try {
-            currentRequestRef.getAndSet(null)?.cancel()
+            if (!isCurrentRequest(requestId)) return
 
             val project = editor.project ?: return
             val prompt = CompletionRequestFactory.getFactory(selectedService)
@@ -147,7 +177,7 @@ class InlineEditSubmissionHandler(
             val listener = ChatCompletionEventListener(
                 project,
                 params,
-                InlineAskResponseListener(project, inlay)
+                InlineAskResponseListener(project, inlay) { isCurrentRequest(requestId) }
             )
 
             val request = CompletionRequestService.getChatCompletionAsync(
@@ -158,23 +188,24 @@ class InlineEditSubmissionHandler(
                 callParameters = params,
                 eventListener = listener
             )
-            currentRequestRef.set(request)
+            trackRequest(requestId, request)
         } catch (ex: Exception) {
             logger.warn("InlineAsk: request dispatch failed", ex)
             runInEdt {
+                if (!isCurrentRequest(requestId)) return@runInEdt
                 OverlayUtil.showNotification(
                     ex.message ?: CodeGPTBundle.get("error.askRequestFailed"),
                     NotificationType.ERROR
                 )
                 observableProperties.loading.set(false)
-                observableProperties.submitted.set(false)
-                editorEx.getUserData(InlineEditInlay.INLAY_KEY)
-                    ?.setThinkingVisible(false)
+                inlay.onCompletionFinished()
+                editor.project?.let { CompletionProgressNotifier.update(it, false) }
             }
         }
     }
 
     private fun handleInlineEditSubmission(
+        requestId: Long,
         userPrompt: String,
         referencedFiles: List<ReferencedFile>?,
         gitDiff: String?,
@@ -182,12 +213,15 @@ class InlineEditSubmissionHandler(
         diagnosticsInfo: String?,
         editorEx: EditorEx,
         inlay: InlineEditInlay,
-        file: VirtualFile?
+        file: VirtualFile?,
+        range: TextRange,
+        selectedText: String?
     ) {
         sessionConversation.addMessage(Message(userPrompt))
 
+        ModelFileAccess.requireAllowed(editor.document)
         val parameters = InlineEditCompletionParameters(
-            runReadAction { editor.selectionModel.selectedText },
+            selectedText,
             file?.path,
             file?.extension,
             editor.project?.basePath,
@@ -199,54 +233,46 @@ class InlineEditSubmissionHandler(
             runReadAction { editor.caretModel.offset }
         )
 
-        val requestId = System.nanoTime()
-        editorEx.putUserData(InlineEditSearchReplaceListener.REQUEST_ID_KEY, requestId)
-
         val listener = InlineEditSearchReplaceListener(
             editorEx,
             observableProperties,
-            TextRange(
-                runReadAction { editor.selectionModel.selectionStart },
-                runReadAction { editor.selectionModel.selectionEnd },
-            ),
+            range,
             requestId,
             sessionConversation
         )
 
         editorEx.putUserData(InlineEditSearchReplaceListener.LISTENER_KEY, listener)
 
-        inlay.apply {
-            setInlineEditControlsVisible(false)
-            setThinkingVisible(true)
-        }
+        runInEdt { if (isCurrentRequest(requestId)) inlay.setInlineEditControlsVisible(false) }
 
-        sendInlineEditRequest(editorEx, parameters, listener)
+        sendInlineEditRequest(requestId, inlay, parameters, listener)
     }
 
     private fun sendInlineEditRequest(
-        editorEx: EditorEx,
+        requestId: Long,
+        inlay: InlineEditInlay,
         parameters: InlineEditCompletionParameters,
         listener: InlineEditSearchReplaceListener
     ) {
         try {
-            currentRequestRef.getAndSet(null)?.cancel()
+            if (!isCurrentRequest(requestId)) return
 
             val request = service<CompletionService>().getInlineEditCompletion(
                 parameters,
                 listener
             )
-            currentRequestRef.set(request)
+            trackRequest(requestId, request)
         } catch (ex: Exception) {
             logger.warn("InlineEdit: request dispatch failed", ex)
             runInEdt {
+                if (!isCurrentRequest(requestId)) return@runInEdt
                 OverlayUtil.showNotification(
                     ex.message ?: CodeGPTBundle.get("error.inlineEditRequestFailed"),
                     NotificationType.ERROR
                 )
                 observableProperties.loading.set(false)
-                observableProperties.submitted.set(false)
-                editorEx.getUserData(InlineEditInlay.INLAY_KEY)
-                    ?.setThinkingVisible(false)
+                inlay.onCompletionFinished()
+                editor.project?.let { CompletionProgressNotifier.update(it, false) }
             }
         }
     }
@@ -278,7 +304,7 @@ class InlineEditSubmissionHandler(
         }
     }
 
-    fun handleReject() {
+    fun handleReject(restorePrompt: Boolean = true) {
         cancelActiveRequest()
         (editor as? EditorEx)?.getUserData(InlineEditInlay.INLAY_KEY)?.setThinkingVisible(false)
         val prevSource = previousSourceRef.get()
@@ -286,7 +312,7 @@ class InlineEditSubmissionHandler(
             revertAllChanges(prevSource)
         }
 
-        restorePreviousPrompt()
+        if (restorePrompt) restorePreviousPrompt()
         runInEdt {
             val editorEx = editor as? EditorEx
             val existingListener =
@@ -315,10 +341,30 @@ class InlineEditSubmissionHandler(
         currentRequestRef.getAndSet(null)?.cancel()
     }
 
+    internal fun dispose() {
+        cancelActiveRequest()
+        if (observableProperties.loading.get()) {
+            editor.project?.let { CompletionProgressNotifier.update(it, false) }
+        }
+    }
+
+    private fun isCurrentRequest(requestId: Long): Boolean =
+        !editor.isDisposed && editor.getUserData(InlineEditSearchReplaceListener.REQUEST_ID_KEY) == requestId
+
+    internal fun trackRequest(requestId: Long, request: CancellableRequest) {
+        if (!isCurrentRequest(requestId)) {
+            request.cancel()
+            return
+        }
+        currentRequestRef.getAndSet(request)?.cancel()
+        if (!isCurrentRequest(requestId) && currentRequestRef.compareAndSet(request, null)) request.cancel()
+    }
+
     private fun revertAllChanges(prevSource: String) {
         editor.project?.let { project ->
             runInEdt {
                 WriteCommandAction.runWriteCommandAction(project) {
+                    ModelFileAccess.requireAllowed(editor.document)
                     editor.document.replaceString(
                         0,
                         editor.document.textLength,

@@ -1,7 +1,10 @@
+// Modified by the IntraPilot contributors.
+
 @file:Suppress("DEPRECATION", "DEPRECATION_ERROR")
 
 package ee.carlrobert.codegpt.psistructure
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.psi.PsiFile
@@ -18,7 +21,7 @@ class PsiStructureProvider {
         analyzeDepth: Int,
     ): Set<ClassStructure> {
         val physicalPsiFiles = psiFiles.filter { psiFile ->
-            psiFile.virtualFile?.isValid == true
+            psiFile.virtualFile?.let { it.isValid && ModelFileAccess.isAllowed(it) } == true
         }
         if (physicalPsiFiles.isEmpty()) {
             return emptySet()
@@ -49,6 +52,10 @@ class PsiStructureProvider {
                         coroutineContext.ensureActive()
 
                         val psiFile = psiFileDepthQueue.pop()
+                        if (psiFile != null && (psiFile.virtualFile == null || !ModelFileAccess.isAllowed(psiFile.virtualFile))) {
+                            processedPsiFiles.add(psiFile)
+                            continue
+                        }
 
                         when {
                             processedPsiFiles.contains(psiFile) -> Unit

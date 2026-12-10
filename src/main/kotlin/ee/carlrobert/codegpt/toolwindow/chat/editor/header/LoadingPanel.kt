@@ -1,12 +1,14 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.header
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.ui.*
-import com.intellij.ui.components.JBLabel
 import ee.carlrobert.codegpt.completions.CancellableRequest
 import ee.carlrobert.codegpt.ui.IconActionButton
+import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import javax.swing.BoxLayout
 import javax.swing.JPanel
 
@@ -16,7 +18,7 @@ class LoadingPanel(
     private val onCancel: (() -> Unit)? = null
 ) : JPanel() {
 
-    private val loadingLabel = JBLabel(initialText, AnimatedIcon.Default(), JBLabel.LEFT)
+    private val loadingLabel = RequestProgressLabel(AnimatedIcon.Default()).apply { showStage(initialText) }
     
     private val stopButton = IconActionButton(
         object : AnAction("Stop", "Stop the current operation", AllIcons.Actions.Suspend) {
@@ -44,8 +46,10 @@ class LoadingPanel(
     }
     
     fun setText(text: String) {
-        loadingLabel.text = text
+        loadingLabel.showStage(text)
     }
+
+    fun clearText() = loadingLabel.clearStage()
     
     fun setRequest(request: CancellableRequest?) {
         this.request = request

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.configuration
 
 import com.intellij.openapi.components.service
@@ -8,6 +10,8 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
 import java.awt.Toolkit
+import javax.swing.JSpinner
+import javax.swing.SpinnerNumberModel
 
 class ChatCompletionConfigurationForm {
 
@@ -34,6 +38,8 @@ class ChatCompletionConfigurationForm {
         CodeGPTBundle.get("configurationConfigurable.section.chatCompletion.clickableLinks.title"),
         service<ConfigurationSettings>().state.chatCompletionSettings.clickableLinksEnabled
     )
+    private val pickerFileLimit = JSpinner(SpinnerNumberModel(200, 1, 200, 1))
+    private val pickerFolderLimit = JSpinner(SpinnerNumberModel(200, 1, 200, 1))
 
     private val sendWithAltEnterCheckBox = JBCheckBox(
         Toolkit.getProperty("AWT.alt", "Alt"),
@@ -75,6 +81,10 @@ class ChatCompletionConfigurationForm {
                 cell(psiStructureAnalyzeDepthField)
                     .comment(CodeGPTBundle.get("configurationConfigurable.section.chatCompletion.psiStructure.analyzeDepth.comment"))
             }
+            group("Context picker") {
+                row("Maximum file matches:") { cell(pickerFileLimit) }
+                row("Maximum folder matches:") { cell(pickerFolderLimit) }
+            }
             group(CodeGPTBundle.get("configurationConfigurable.section.chatCompletion.sendMessageShortcut.title")) {
                 row {
                     comment(CodeGPTBundle.get("configurationConfigurable.section.chatCompletion.sendMessageShortcut.description"))
@@ -98,6 +108,8 @@ class ChatCompletionConfigurationForm {
         psiStructureCheckBox.isSelected = prevState.psiStructureEnabled
         psiStructureAnalyzeDepthField.number = prevState.psiStructureAnalyzeDepth
         clickableLinksCheckBox.isSelected = prevState.clickableLinksEnabled
+        pickerFileLimit.value = prevState.contextPickerFileLimit.coerceIn(1, 200)
+        pickerFolderLimit.value = prevState.contextPickerFolderLimit.coerceIn(1, 200)
         sendWithAltEnterCheckBox.isSelected = prevState.sendWithAltEnter
         sendWithCtrlEnterCheckBox.isSelected = prevState.sendWithCtrlEnter
         sendWithShiftEnterCheckBox.isSelected = prevState.sendWithShiftEnter
@@ -110,6 +122,8 @@ class ChatCompletionConfigurationForm {
             this.psiStructureEnabled = psiStructureCheckBox.isSelected
             this.psiStructureAnalyzeDepth = psiStructureAnalyzeDepthField.number
             this.clickableLinksEnabled = clickableLinksCheckBox.isSelected
+            this.contextPickerFileLimit = pickerFileLimit.value as Int
+            this.contextPickerFolderLimit = pickerFolderLimit.value as Int
             this.sendWithAltEnter = sendWithAltEnterCheckBox.isSelected
             this.sendWithCtrlEnter = sendWithCtrlEnterCheckBox.isSelected
             this.sendWithShiftEnter = sendWithShiftEnterCheckBox.isSelected

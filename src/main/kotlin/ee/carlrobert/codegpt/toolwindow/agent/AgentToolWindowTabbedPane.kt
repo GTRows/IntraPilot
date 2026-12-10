@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
@@ -49,6 +52,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         tabComponentInsets = null
         setComponentPopupMenu(TabPopupMenu())
         addChangeListener {
+            if (project.isDisposed) return@addChangeListener
             refreshTabState()
             project.messageBus.syncPublisher(AgentUiStateNotifier.AGENT_UI_STATE_TOPIC)
                 .activeSessionChanged()
@@ -366,11 +370,10 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
             closeTabAt(selectedIndex)
             val newSession = AgentSession(
                 UUID.randomUUID().toString(),
-                Conversation(),
+                Conversation().apply { isTemporary = oldSession.conversation.isTemporary },
                 displayName = oldDisplayName,
                 serviceType = oldSession.serviceType,
                 modelCode = oldSession.modelCode,
-                externalAgentId = oldSession.externalAgentId
             )
             project.service<AgentToolWindowContentManager>().createNewAgentTab(newSession)
             repaint()
@@ -396,7 +399,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
             preferredSize = Dimension(closeIcon.iconWidth, closeIcon.iconHeight)
             border = BorderFactory.createEmptyBorder()
             isContentAreaFilled = false
-            toolTipText = "Close Agent"
+            toolTipText = CodeGPTBundle.get("ui.agent.closeAgent")
             rolloverIcon = AllIcons.Actions.CloseHovered
         }
         panel.addToRight(button)
@@ -458,6 +461,10 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
 
     override fun dispose() {
         clearAll()
+    }
+
+    internal fun closeSession(sessionId: String) {
+        tryFindTabTitle(sessionId).ifPresent { closeTabAt(indexOfTab(it)) }
     }
 
     private fun closeTabAt(tabIndex: Int) {

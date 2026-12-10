@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui;
 
 import static javax.swing.event.HyperlinkEvent.EventType.ACTIVATED;
@@ -135,14 +137,6 @@ public class UIUtil {
       return;
     }
 
-    var url = event.getURL();
-    if (url != null) {
-      try {
-        BrowserUtil.browse(url.toURI());
-      } catch (URISyntaxException e) {
-        LOG.warn("Failed to browse URL: " + url, e);
-      }
-    }
   }
 
   public static void addShiftEnterInputMap(JTextArea textArea, AbstractAction onSubmit) {

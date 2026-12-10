@@ -1,0 +1,1625 @@
+package ee.carlrobert.codegpt
+
+import ai.koog.http.client.KoogHttpClientException
+import ai.koog.agents.core.agent.AIAgentService
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.features.tokenizer.feature.MessageTokenizer
+import ai.koog.prompt.dsl.ModerationResult
+import ai.koog.prompt.dsl.Prompt
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.message.RequestMetaInfo
+import ai.koog.prompt.message.ResponseMetaInfo
+import ai.koog.prompt.message.Message as PromptMessage
+import ai.koog.prompt.streaming.StreamFrame
+import ai.koog.prompt.tokenizer.Tokenizer
+import com.intellij.codeInsight.inline.completion.InlineCompletionEvent
+import com.intellij.codeInsight.inline.completion.elements.InlineCompletionElement
+import com.intellij.codeInsight.inline.completion.TypingEvent
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.EditorKind
+import com.intellij.ide.DataManager
+import com.intellij.ide.impl.HeadlessDataManager
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.options.ConfigurableGroup
+import com.intellij.openapi.options.ex.Settings
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.vcs.VcsException
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
+import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBTextField
+import com.intellij.util.xmlb.XmlSerializer
+import com.intellij.psi.PsiJavaFile
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.TempDirTestFixture
+import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl
+import ee.carlrobert.codegpt.agent.tools.DiagnosticsTool
+import ee.carlrobert.codegpt.agent.tools.ChildTaskExecution
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
+import ee.carlrobert.codegpt.agent.ProxyAIAgent
+import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.AgentEvents
+import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
+import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
+import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
+import ee.carlrobert.codegpt.agent.MessageWithContext
+import ee.carlrobert.codegpt.agent.koogJsonSerializer
+import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
+import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
+import ee.carlrobert.codegpt.agent.tools.TodoWriteTool
+import ee.carlrobert.codegpt.agent.tools.ReadTool
+import ee.carlrobert.codegpt.agent.tools.TaskTool
+import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolCallDescriptorFactory
+import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolCallView
+import ee.carlrobert.codegpt.codecompletions.psi.JavaContextFinder
+import ee.carlrobert.codegpt.conversations.Conversation
+import ee.carlrobert.codegpt.conversations.ConversationService
+import ee.carlrobert.codegpt.conversations.ConversationsState
+import ee.carlrobert.codegpt.settings.hooks.HookManager
+import ee.carlrobert.codegpt.settings.agents.ResolvedSubagentRuntime
+import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
+import ee.carlrobert.codegpt.settings.GeneralSettingsConfigurable
+import ee.carlrobert.codegpt.settings.agents.AgentConfigurable
+import ee.carlrobert.codegpt.settings.configuration.ChatCompletionConfigurationForm
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationConfigurable
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettingsState
+import ee.carlrobert.codegpt.settings.configuration.InlineHelpTrigger
+import ee.carlrobert.codegpt.settings.configuration.ChatCompletionSettingsState
+import ee.carlrobert.codegpt.settings.models.ModelSelection
+import ee.carlrobert.codegpt.settings.models.ModelSettings
+import ee.carlrobert.codegpt.settings.models.ModelSettingsForm
+import ee.carlrobert.codegpt.settings.models.ModelSettingsState
+import ee.carlrobert.codegpt.settings.models.SettingsModelComboBoxAction
+import ee.carlrobert.codegpt.settings.service.FeatureType
+import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
+import ee.carlrobert.codegpt.settings.service.ServiceType
+import ee.carlrobert.codegpt.settings.service.custom.CustomServiceConfigurable
+import ee.carlrobert.codegpt.settings.service.custom.CustomServiceSettingsState
+import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
+import ee.carlrobert.codegpt.settings.prompts.form.details.AbstractEditorPromptPanel
+import ee.carlrobert.codegpt.settings.prompts.form.details.CoreActionPromptDetails
+import ee.carlrobert.codegpt.settings.usage.UsageConfigurable
+import ee.carlrobert.codegpt.settings.usage.UsageHistory
+import ee.carlrobert.codegpt.settings.usage.UsageHistoryState
+import ee.carlrobert.codegpt.settings.usage.UsagePeriod
+import ee.carlrobert.codegpt.toolwindow.agent.AgentEventHandler
+import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
+import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
+import ee.carlrobert.codegpt.toolwindow.agent.historyThroughPrompts
+import ee.carlrobert.codegpt.toolwindow.agent.AgentSession
+import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowTabPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.TodoListPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.AgentModelComboBoxAction
+import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatMessageResponseBody
+import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.ModelComboBoxAction
+import ee.carlrobert.codegpt.ui.ThoughtProcessPanel
+import ee.carlrobert.codegpt.ui.IconActionButton
+import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
+import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
+import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorSelectionTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagPanel
+import ee.carlrobert.codegpt.util.GitUtil
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.channels.SendChannel
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.ArrayDeque
+import org.assertj.core.api.Assertions.assertThat
+import org.jetbrains.concurrency.AsyncPromise
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.awt.Component
+import java.awt.Container
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.JComboBox
+import javax.swing.JPanel
+import javax.swing.JSpinner
+import javax.swing.JTable
+import javax.swing.JToggleButton
+
+class FunctionalEdgeCasesTest : BasePlatformTestCase() {
+    fun testEditorTypingDoesNotRequestCompletionWithDefaultInlineHelpSettings() {
+        val configuration = service<ConfigurationSettings>()
+        val previousConfiguration = configuration.state
+        val models = service<ModelSettings>()
+        val previousModels = ModelSettingsState().apply { copyFrom(models.state) }
+        val connections = service<CustomServicesSettings>().state.services
+        val connection = CustomServiceSettingsState().apply {
+            codeCompletionSettings.url = "https://model.internal.example/v1/chat/completions"
+            codeCompletionSettings.body["model"] = "synthetic-completion"
+            codeCompletionSettings.codeCompletionsEnabled = true
+        }
+        connections.add(connection)
+        try {
+            configuration.loadState(ConfigurationSettingsState())
+            models.setModel(FeatureType.CODE_COMPLETION, connection.id, ServiceType.CUSTOM_OPENAI)
+            assertNotNull(models.getModelSelection(FeatureType.CODE_COMPLETION))
+            val provider = ee.carlrobert.codegpt.codecompletions.DebouncedCodeCompletionProvider()
+            fun typing(line: String, symbol: Char = 'e'): Boolean =
+                withMainEditor("class Fixture {\n    $line\n}") { editor ->
+                    val event = InlineCompletionEvent.DocumentChange(
+                        TypingEvent.OneSymbol(symbol, editor.caretModel.offset - 1), editor
+                    )
+                    assertFalse(provider.isEnabled(InlineCompletionEvent.DirectCall(editor, editor.caretModel.currentCaret)))
+                    provider.isEnabled(event)
+                }
+
+            val comment = "// add code here<caret>"
+            assertFalse(typing(comment))
+            configuration.state.codeCompletionSettings.inlineHelpTrigger = InlineHelpTrigger.LINE_COMMENTS
+            assertTrue("A standalone comment in the main editor should be eligible", typing(comment))
+            assertFalse(typing("int value; // add code here<caret>"))
+            assertFalse(typing("String value = \"// add code here<caret>\";"))
+            assertFalse(typing("/* add code here<caret>"))
+            assertFalse(typing("//<caret>", '/'))
+            assertFalse(typing("// add code here <caret>", ' '))
+        } finally {
+            configuration.loadState(previousConfiguration)
+            models.loadState(previousModels)
+            connections.remove(connection)
+        }
+    }
+
+    fun testInlineHelpSettingControlsTheNativeSelectionAction() {
+        val configuration = service<ConfigurationSettings>()
+        val previousConfiguration = configuration.state
+        val configurable = ConfigurationConfigurable()
+        try {
+            configuration.loadState(ConfigurationSettingsState())
+            val settingsPanel = configurable.createComponent()!!
+            val trigger = settingsComponents(settingsPanel).filterIsInstance<JComboBox<*>>()
+                .single { it.getItemAt(0) is InlineHelpTrigger }
+            assertEquals(InlineHelpTrigger.SELECTION_TOOLBAR, trigger.selectedItem)
+
+            val actions = ActionManager.getInstance()
+            val action = actions.getAction("CodeGPT.FloatingMenuInlineEditAction")!!
+            val group = actions.getAction("CodeGPT.FloatingCodeToolbarMenuRootGroup") as ActionGroup
+            val toolbar = actions.getAction("Floating.CodeToolbar") as ActionGroup
+            assertTrue(group.getChildren(null).contains(action))
+            assertTrue(toolbar.getChildren(null).contains(group))
+            withMainEditor("class Fixture {}") { editor ->
+                val context = SimpleDataContext.builder()
+                    .add(CommonDataKeys.PROJECT, project)
+                    .add(CommonDataKeys.EDITOR, editor)
+                    .build()
+                fun actionIsAvailable(): Boolean {
+                    val event = AnActionEvent.createFromAnAction(action, null, "Floating.CodeToolbar", context)
+                    action.update(event)
+                    return event.presentation.isEnabledAndVisible
+                }
+
+                assertFalse(actionIsAvailable())
+                editor.selectionModel.setSelection(0, 5)
+                assertTrue("The selection action should be available in the main editor", actionIsAvailable())
+                trigger.selectedItem = InlineHelpTrigger.LINE_COMMENTS
+                assertTrue(configurable.isModified)
+                configurable.apply()
+                assertEquals(InlineHelpTrigger.LINE_COMMENTS, configuration.state.codeCompletionSettings.inlineHelpTrigger)
+                assertFalse(actionIsAvailable())
+            }
+        } finally {
+            configurable.disposeUIResources()
+            configuration.loadState(previousConfiguration)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun testAutocompleteDiscardsPendingResultsAfterDisableAndModeChanges() {
+        val configuration = service<ConfigurationSettings>()
+        val previousConfiguration = configuration.state
+        val models = service<ModelSettings>()
+        val previousModels = ModelSettingsState().apply { copyFrom(models.state) }
+        val connections = service<CustomServicesSettings>().state.services
+        val connection = CustomServiceSettingsState().apply {
+            codeCompletionSettings.url = "https://model.internal.example/v1/chat/completions"
+            codeCompletionSettings.body["model"] = "synthetic-completion"
+            codeCompletionSettings.codeCompletionsEnabled = true
+        }
+        val configurable = ConfigurationConfigurable()
+        connections.add(connection)
+        try {
+            configuration.loadState(ConfigurationSettingsState().apply {
+                codeCompletionSettings.inlineHelpTrigger = InlineHelpTrigger.LINE_COMMENTS
+            })
+            models.setModel(FeatureType.CODE_COMPLETION, connection.id, ServiceType.CUSTOM_OPENAI)
+            val trigger = settingsComponents(configurable.createComponent()!!).filterIsInstance<JComboBox<*>>()
+                .single { it.getItemAt(0) is InlineHelpTrigger }
+            val prefix = "class Fixture {\n    // add a field"
+            val file = addSearchFile(useSearchContentRoot(), "InlineDelayFixture.java", "$prefix\n}")
+            val document = requireNotNull(com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file))
+            val editors = EditorFactory.getInstance()
+            val editor = editors.createEditor(document, project, file, false, EditorKind.MAIN_EDITOR)
+            try {
+                editor.caretModel.moveToOffset(prefix.length)
+                fun receiveAfter(toggle: () -> Unit): InlineCompletionElement? {
+                    val result = Channel<InlineCompletionElement>(1)
+                    val sink = object : ProducerScope<InlineCompletionElement>, SendChannel<InlineCompletionElement> by result {
+                        override val channel: SendChannel<InlineCompletionElement> = result
+                        override val coroutineContext = EmptyCoroutineContext
+                    }
+                    val listener = ee.carlrobert.codegpt.codecompletions.CodeCompletionEventListener(editor, sink)
+                    toggle()
+                    listener.onComplete(StringBuilder("private int value;"))
+                    return result.tryReceive().getOrNull()
+                }
+
+                assertNotNull("An eligible response should reach the editor", receiveAfter {})
+                fun toggleCompletion(action: com.intellij.openapi.actionSystem.AnAction) {
+                    val event = AnActionEvent.createFromAnAction(action, null, "Test", DataContext.EMPTY_CONTEXT)
+                    action.actionPerformed(event)
+                }
+                assertNull("A response from before Disable must be discarded even after Enable", receiveAfter {
+                    toggleCompletion(ee.carlrobert.codegpt.actions.DisableCompletionsAction())
+                    toggleCompletion(ee.carlrobert.codegpt.actions.EnableCompletionsAction())
+                })
+                assertNull("A response from the previous inline mode must be discarded", receiveAfter {
+                    trigger.selectedItem = InlineHelpTrigger.SELECTION_TOOLBAR
+                    configurable.apply()
+                    trigger.selectedItem = InlineHelpTrigger.LINE_COMMENTS
+                    configurable.apply()
+                })
+            } finally {
+                editors.releaseEditor(editor)
+            }
+        } finally {
+            configurable.disposeUIResources()
+            configuration.loadState(previousConfiguration)
+            models.loadState(previousModels)
+            connections.remove(connection)
+        }
+    }
+
+    fun testModelRenameSuggestionsRequireOptIn() {
+        val configuration = service<ConfigurationSettings>()
+        val previousConfiguration = configuration.state
+        val configurable = ConfigurationConfigurable()
+        try {
+            configuration.loadState(ConfigurationSettingsState())
+            val label = CodeGPTBundle.get("configurationConfigurable.enableMethodNameGeneration.label")
+            val setting = settingsComponents(configurable.createComponent()!!)
+                .filterIsInstance<javax.swing.JCheckBox>().single { it.text == label }
+            assertFalse("A fresh profile must not send code for automatic rename suggestions", setting.isSelected)
+            setting.isSelected = true
+            configurable.apply()
+            assertTrue(configuration.state.methodNameGenerationEnabled)
+        } finally {
+            configurable.disposeUIResources()
+            configuration.loadState(previousConfiguration)
+        }
+    }
+
+    private fun <T> withMainEditor(code: String, test: (Editor) -> T): T {
+        val file = myFixture.configureByText("Fixture.java", code).virtualFile
+        val fixtureEditor = myFixture.editor
+        val factory = EditorFactory.getInstance()
+        val editor = factory.createEditor(fixtureEditor.document, project, file, false, EditorKind.MAIN_EDITOR)
+        return try {
+            editor.caretModel.moveToOffset(fixtureEditor.caretModel.offset)
+            test(editor)
+        } finally {
+            factory.releaseEditor(editor)
+        }
+    }
+
+    fun testChatCompletionFiltersPromptEchoAndMarkdownWrappers() {
+        fun parse(response: String?, chatBasedFim: Boolean = true): String {
+            val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+            val payload = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+                mapOf("choices" to listOf(mapOf("message" to mapOf("content" to response))))
+            )
+            return ee.carlrobert.codegpt.agent.clients.parseOpenAIChatCompletion(payload, chatBasedFim)
+        }
+
+        val code = "    return 42;\n    // Done"
+        assertEquals(code, parse(code))
+        assertEquals("", parse(null))
+        assertEquals("", parse(null, chatBasedFim = false))
+        assertEquals("null", parse("null"))
+        assertEquals("", parse("<PREFIX>\n$code\n</PREFIX>\n<SUFFIX>\n}\n</SUFFIX>\nComplete:"))
+        val bareEcho = "PREFIX\nclass Fixture {\n    // return 42\nSUFFIX\n}\n"
+        assertEquals("", parse(bareEcho))
+        assertEquals("", parse("PREFIX:\n$code\nSUFFIX:\n}"))
+        assertEquals("", parse("```java\n${bareEcho.trimEnd()}\n```"))
+        assertEquals(bareEcho, parse(bareEcho, chatBasedFim = false))
+        assertEquals("return PREFIX + SUFFIX;", parse("return PREFIX + SUFFIX;"))
+        assertEquals(code, parse("```java\n$code\n```"))
+        assertEquals("", parse("The proposed completion is:\n```java\n$code\n```"))
+        assertEquals("", parse("```java\n$code"))
+        assertEquals("", parse("```java\n$code\n```\n```java\n$code\n```"))
+        assertEquals("```java\n$code\n```", parse("```java\n$code\n```", chatBasedFim = false))
+    }
+
+    fun testAutocompleteInsertsCodeOnAnIndentedLineAfterALineComment() {
+        val before = "class Fixture {\n    // add code here"
+        val after = "\n}\n"
+        myFixture.configureByText("Fixture.java", "$before<caret>$after")
+        val formatter = ee.carlrobert.codegpt.codecompletions.CodeCompletionFormatter(myFixture.editor)
+        val expected = "\n    private int first = 1;\n    private int second = 2;"
+        assertEquals(expected, formatter.format("private int first = 1;\nprivate int second = 2;"))
+        assertEquals(expected, formatter.format("\r\n    private int first = 1;\r\n    private int second = 2;"))
+
+        val cache = project.service<ee.carlrobert.codegpt.codecompletions.CodeCompletionCacheService>()
+        cache.set(cache.getKey(before, after), expected)
+        assertEquals(expected, cache.getCache(before, after))
+        assertNull(cache.getCache("$before\n    ", after))
+    }
+
+    fun testAutocompleteKeepsOrdinaryInlineTextAtTheCaret() {
+        myFixture.configureByText("Fixture.java", "class Fixture { int value = <caret>; }")
+        assertEquals("42", ee.carlrobert.codegpt.codecompletions.CodeCompletionFormatter(myFixture.editor).format("42"))
+
+        myFixture.configureByText("Fixture.java", "class Fixture {\n    String value = \"\"\"\n        // literal<caret>\n        \"\"\";\n}")
+        assertEquals(" text", ee.carlrobert.codegpt.codecompletions.CodeCompletionFormatter(myFixture.editor).format(" text"))
+    }
+
+    fun testModelProgressKeepsElapsedTimeAcrossStagesAndResetsOnStop() {
+        var now = 0L
+        val label = ee.carlrobert.codegpt.ui.RequestProgressLabel(clock = { now })
+
+        assertFalse(label.isVisible)
+        label.showStage("Waiting for the model…")
+        assertEquals("Waiting for the model…", label.text)
+
+        now = 5_000_000_000L
+        label.showStage("Generating response…")
+        assertEquals(CodeGPTBundle.get("requestProgress.elapsed", "Generating response…", 5), label.text)
+
+        label.clearStage()
+        assertFalse(label.isVisible)
+        assertTrue(label.text.isEmpty())
+        label.showStage("Waiting for the model…")
+        assertEquals("Waiting for the model…", label.text)
+
+        label.showStage("<html><b>Working</b></html>")
+        assertNull(label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey))
+    }
+
+    fun testModelProgressFinishesOnlyItsOwnRequest() {
+        val progress = ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier
+        val first = progress.begin(project, "Waiting for code completion…")
+        val second = progress.begin(project, "Waiting for a commit message…")
+
+        try {
+            assertEquals("Waiting for a commit message…", progress.activeStatus(project))
+            progress.update(project, false)
+            first.close()
+            assertEquals("Waiting for a commit message…", progress.activeStatus(project))
+        } finally {
+            first.close()
+            second.close()
+        }
+
+        assertNull(progress.activeStatus(project))
+    }
+
+    fun testClosingInlineProgressCancelsTheOwnedRequest() {
+        val editor = myFixture.configureByText("Progress.java", "class Progress {}").let { myFixture.editor }
+        val inlay = ee.carlrobert.codegpt.inlineedit.InlineEditInlay(editor)
+        try {
+            val handler = inlay.javaClass.getDeclaredField("submissionHandler").apply { isAccessible = true }
+                .get(inlay) as ee.carlrobert.codegpt.inlineedit.InlineEditSubmissionHandler
+            val requestKey = ee.carlrobert.codegpt.inlineedit.InlineEditSearchReplaceListener.REQUEST_ID_KEY
+            var cancelled = false
+            editor.putUserData(requestKey, 41L)
+            handler.trackRequest(41L, ee.carlrobert.codegpt.completions.CancellableRequest { cancelled = true })
+
+            inlay.close()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue(cancelled)
+            assertFalse(editor.getUserData(requestKey) == 41L)
+            assertNull(editor.getUserData(ee.carlrobert.codegpt.inlineedit.InlineEditInlay.INLAY_KEY))
+        } finally {
+            Disposer.dispose(inlay)
+        }
+    }
+
+    override fun createTempDirTestFixture(): TempDirTestFixture = TempDirTestFixtureImpl()
+
+    fun testGitCommitSummaryPreservesMultilineMessagesAndRejectsPartialRecords() {
+        val first = "a".repeat(40)
+        val second = "b".repeat(64)
+        val summaries = GitUtil.parseCommitSummaries(listOf(
+            "$first\u0000First subject\u0000First subject",
+            "",
+            "Details remain intact.",
+            "\u0000$second\u0000Second subject\u0000Second subject",
+            "\u0000"
+        ))
+        assertThat(summaries).containsExactly(
+            GitUtil.CommitSummary(first, "First subject", "First subject\n\nDetails remain intact."),
+            GitUtil.CommitSummary(second, "Second subject", "Second subject")
+        )
+        assertThatThrownBy { GitUtil.parseCommitSummaries(listOf("$first\u0000First subject")) }
+            .isInstanceOf(VcsException::class.java)
+        assertThatThrownBy { GitUtil.parseCommitSummaries(listOf("HEAD\u0000Subject\u0000Body\u0000")) }
+            .isInstanceOf(VcsException::class.java)
+    }
+
+    fun testGitHistoricalPathsAllowMissingDirectoriesAndRejectProtectedPaths() {
+        val access = ProjectFileAccess(project.basePath)
+        val historical = "removed/subdir/Old.java"
+        assertThat(access.resolveHistorical(historical)).isEqualTo(Path.of(project.basePath!!).resolve(historical))
+        assertThatThrownBy { access.resolve(historical, creating = true) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { access.resolveHistorical(".idea/removed/Workspace.xml") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { access.resolveHistorical("../Outside.java") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    fun testAgentSubagentTreeCanExpandAndShowsLiveCompletionAndStop() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("subagent-tree-fixture", Conversation()))
+        try {
+            val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+                .get(panel) as AgentEventHandler
+            val body = ChatMessageResponseBody(project, false, testRootDisposable)
+            events.setCurrentResponseBody(body)
+            val first = TaskTool.Args("Inspect API", "Inspect the fixture", "explore")
+            val second = TaskTool.Args("Review callers", "Review fixture callers", "general-purpose")
+            events.onToolStarting("first", TaskTool.NAME, first)
+            events.onToolStarting("second", TaskTool.NAME, second)
+            events.onSubAgentStarted("first")
+            events.onSubAgentToolStarting("first", "Read", ReadTool.Args("fixture-a.txt"))
+            events.onSubAgentToolStarting("second", "Read", ReadTool.Args("fixture-b.txt"))
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+
+            fun cards() = settingsComponents(body).filterIsInstance<ToolCallView>().map { it.getDescriptor() }.toList()
+            fun links() = settingsComponents(body).filterIsInstance<ActionLink>().toList()
+            assertThat(cards().map { it.titleMain }).containsExactly("Inspect API", "Review callers")
+            assertThat(cards().map { it.summary }).containsExactly("Running · 1 tool", "Waiting · 1 tool")
+            links().first { it.text == "Show tools" }.doClick(0)
+            assertThat(cards()).hasSize(3)
+            links().single { it.text == "Expand all" }.doClick(0)
+            assertThat(cards()).hasSize(4)
+            links().single { it.text == "Collapse all" }.doClick(0)
+            assertThat(cards()).hasSize(2)
+
+            events.onToolCompleted("first", TaskTool.NAME,
+                TaskTool.Result("explore", first.description, first.prompt, "Fixture done", 100, 42))
+            events.stopSubagents()
+            events.onSubAgentStarted("second")
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(cards().map { it.summary }).containsExactly("Completed · 1 tool · 42 tokens", "Stopped · 1 tool")
+            assertThat(cards().first().actions).isNotEmpty()
+
+            val status = panel.javaClass.getDeclaredField("loadingLabel").apply { isAccessible = true }
+                .get(panel) as ee.carlrobert.codegpt.ui.RequestProgressLabel
+            events.onHistoryCompressionStateChanged(true)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue(status.isVisible)
+            panel.javaClass.getDeclaredMethod("handleCancel").apply { isAccessible = true }.invoke(panel)
+            events.onHistoryCompressionStateChanged(false)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertFalse(status.isVisible)
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testCompactAndBranchAreVisibleAndEmptyContextDoesNotStartARequest() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("agent-context-controls-fixture", Conversation()))
+        try {
+            val links = settingsComponents(panel).filterIsInstance<ActionLink>().toList()
+            assertThat(links.map { it.text }).contains("Compact", "Branch")
+            links.single { it.text == "Compact" }.doClick(0)
+            assertThat(settingsComponents(panel).filterIsInstance<javax.swing.JLabel>().map { it.text }.toList())
+                .contains("There is no earlier context to compact.")
+            assertThat(project.service<AgentService>().isSessionCompacting("agent-context-controls-fixture")).isFalse()
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testNarrowComposerKeepsSendAndStopInsideTheFooter() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("narrow-footer-fixture", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val controls = settingsComponents(input).filterIsInstance<IconActionButton>().toList()
+            val submit = controls.single { it.getClientProperty("actionCode") == "SUBMIT" }
+            val stop = controls.single { it.getClientProperty("actionCode") == "STOP" }
+            val actions = submit.parent
+            val footer = actions.parent
+            footer.setSize(240, 60)
+            footer.doLayout()
+            actions.doLayout()
+            for (button in listOf(submit, stop)) {
+                val bounds = javax.swing.SwingUtilities.convertRectangle(button.parent, button.bounds, footer)
+                assertThat(bounds.x).isGreaterThanOrEqualTo(0)
+                assertThat(bounds.x + bounds.width).isLessThanOrEqualTo(footer.width)
+                assertThat(bounds.width).isPositive()
+            }
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testContextReviewIsWithTheAttachmentsAndNotTheSendButtons() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("context-header-fixture", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val header = settingsComponents(input)
+                .filterIsInstance<ee.carlrobert.codegpt.ui.textarea.header.UserInputHeaderPanel>().single()
+            val review = settingsComponents(header).filterIsInstance<IconActionButton>()
+                .single { it.getClientProperty("actionCode") == "REVIEW_CONTEXT" }
+            assertThat(review.isVisible).isTrue()
+            val findSymbol = settingsComponents(header).filterIsInstance<ActionLink>()
+                .single { it.name == "FIND_JAVA_SYMBOL" }
+            assertThat(findSymbol.isVisible).isTrue()
+            assertThat(settingsComponents(header).filterIsInstance<IconActionButton>()
+                .none { it.getClientProperty("actionCode") == "SUBMIT" }).isTrue()
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testRemoveEditorSelectionChipWhenTheEditorHasNoSelection() {
+        val file = myFixture.configureByText("Selection.txt", "selection fixture").virtualFile
+        val selection = myFixture.editor.selectionModel
+        val panel = AgentToolWindowTabPanel(project, AgentSession("remove-selection-fixture", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            input.setTextAndFocus("Keep this draft.")
+            assertThat(selection.hasSelection()).isFalse()
+            input.addContextTag(EditorSelectionTagDetails(file, selection))
+
+            val chip = settingsComponents(input).filterIsInstance<SelectionTagPanel>().single()
+            chip.components.filterIsInstance<JButton>().single().doClick(0)
+
+            assertThat(input.getSelectedTags().filterIsInstance<EditorSelectionTagDetails>()).isEmpty()
+            assertThat(settingsComponents(input).filterIsInstance<SelectionTagPanel>().toList()).isEmpty()
+            assertThat(input.currentPromptText()).isEqualTo("Keep this draft.")
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testExplicitSelectionAttachmentUsesItsOwnSnapshot() {
+        val root = useSearchContentRoot()
+        val first = addSearchFile(root, "First.txt", "FIRST_WITNESS")
+        val second = addSearchFile(root, "Second.txt", "SECOND_WITNESS")
+        myFixture.openFileInEditor(first)
+        val originalSelection = myFixture.editor.selectionModel
+        originalSelection.setSelection(0, "FIRST_WITNESS".length)
+        val tag = SelectionTagDetails(first, originalSelection)
+        originalSelection.removeSelection()
+        myFixture.openFileInEditor(second)
+        myFixture.editor.selectionModel.setSelection(0, "SECOND_WITNESS".length)
+
+        val context = StringBuilder()
+        TagProcessorFactory.getProcessor(project, tag)
+            .process(ee.carlrobert.codegpt.conversations.message.Message(""), context)
+
+        assertThat(context.toString()).contains(first.path, "FIRST_WITNESS").doesNotContain("SECOND_WITNESS")
+    }
+
+    fun testPromptActionsUseTheSelectedTurnAndSurviveHttp400() {
+        val first = PromptMessage.User("duplicate", RequestMetaInfo.Empty)
+        val firstResponse = PromptMessage.Assistant("Earlier answer", ResponseMetaInfo.Empty)
+        val last = PromptMessage.User("duplicate", RequestMetaInfo.Empty)
+        val lastResponse = PromptMessage.Assistant("Later answer", ResponseMetaInfo.Empty)
+        val history = listOf(first, firstResponse, last, lastResponse)
+        assertThat(historyThroughPrompts(history, null, 1)).containsExactly(first, firstResponse)
+
+        val session = AgentSession(
+            "prompt-actions-fixture",
+            AgentCheckpointConversationMapper.toConversation(history, null),
+            seededMessageHistory = history
+        )
+        val model = service<ModelSettings>()
+        val previousSettings = ModelSettingsState().apply { copyFrom(model.state) }
+        val services = service<CustomServicesSettings>().state.services
+        val fixtureModel = CustomServiceSettingsState().apply {
+            name = "Prompt actions fixture"
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        services.add(fixtureModel)
+        model.setModel(FeatureType.AGENT, fixtureModel.id, ServiceType.CUSTOM_OPENAI)
+        val panel = AgentToolWindowTabPanel(project, session)
+        try {
+            fun buttons(code: String) = settingsComponents(panel).filterIsInstance<IconActionButton>()
+                .filter { it.getClientProperty("actionCode") == code }.toList()
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+            while (buttons("EDIT_PROMPT").size < 2 && System.nanoTime() < deadline) {
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                Thread.sleep(10)
+            }
+            assertThat(buttons("EDIT_PROMPT")).hasSize(2)
+            // The source panel is intentionally not registered with AgentService.
+            panel.submitMessage(MessageWithContext("Fix rejected prompt"))
+            val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+                .get(panel) as AgentEventHandler
+            events.onAgentException(ServiceType.CUSTOM_OPENAI, KoogHttpClientException("bad request", 400, null, null, null))
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+
+            for (code in listOf("EDIT_PROMPT", "BRANCH_PROMPT", "REPLY_PROMPT", "UNDO_PROMPT")) {
+                assertThat(buttons(code)).hasSize(3)
+            }
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            input.setTextAndFocus("Check this.")
+            buttons("REPLY_PROMPT").first().click()
+            assertThat(input.currentPromptText()).isEqualTo("> duplicate\n\nCheck this.")
+
+            val manager = project.service<AgentToolWindowContentManager>()
+            buttons("BRANCH_PROMPT").first().click()
+            val branched = awaitPromptBranch(manager, session.sessionId)
+            assertThat(manager.getSession(branched.getSessionId())?.seededMessageHistory)
+                .containsExactly(first, firstResponse)
+            val branchedId = branched.getSessionId()
+
+            buttons("EDIT_PROMPT").last().click()
+            val edited = awaitPromptBranch(manager, branchedId)
+            val editInput = settingsComponents(edited).filterIsInstance<UserInputPanel>().single()
+            assertThat(editInput.currentPromptText()).isEqualTo("Fix rejected prompt")
+            assertThat(manager.getSession(edited.getSessionId())?.seededMessageHistory)
+                .containsExactlyElementsOf(history)
+            assertThat(session.conversation.messages.map { it.response }).containsExactly("Earlier answer", "Later answer")
+
+            manager.removeSession(branchedId)
+            manager.removeSession(edited.getSessionId())
+        } finally {
+            Disposer.dispose(panel)
+            services.remove(fixtureModel)
+            model.loadState(previousSettings)
+        }
+    }
+
+    private fun awaitPromptBranch(manager: AgentToolWindowContentManager, originalId: String): AgentToolWindowTabPanel {
+        val end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < end) {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            manager.getActiveTabPanel()?.takeIf { it.getSessionId() != originalId }?.let { return it }
+            Thread.sleep(10)
+        }
+        error("Prompt action did not open the new Agent tab")
+    }
+
+    fun testStopHidesTheLiveTaskList() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("stop-live-tasks", Conversation()))
+        try {
+            val events = panel.javaClass.getDeclaredField("eventHandler").apply {
+                isAccessible = true
+            }.get(panel) as AgentEventHandler
+            val tasks = panel.javaClass.getDeclaredField("todoListPanel").apply {
+                isAccessible = true
+            }.get(panel) as TodoListPanel
+            val stop = panel.javaClass.getDeclaredMethod("handleCancel").apply {
+                isAccessible = true
+            }
+            val todo = TodoWriteTool.TodoItem(
+                "Check fixture", TodoWriteTool.TodoStatus.IN_PROGRESS, "Checking fixture"
+            )
+
+            events.onToolStarting("todo-fixture", TodoWriteTool.NAME, TodoWriteTool.Args("Check fixture", listOf(todo)))
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(tasks.isVisible).isTrue()
+
+            val body = ChatMessageResponseBody(project, false, testRootDisposable)
+            events.setCurrentResponseBody(body)
+            events.onThinkingDelta("Checking the current task")
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            val first = thinkingPanels(body).single()
+            assertThat(first.isFinished()).isFalse()
+            events.onRetry(2, 5)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(first.isFinished()).isTrue()
+
+            events.onThinkingDelta("Checking again")
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            val stage = thinkingPanels(body).last()
+            assertThat(stage).isNotSameAs(first)
+            assertThat(stage.isFinished()).isFalse()
+            stop.invoke(panel)
+            events.onThinkingDelta("Late chunk")
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(tasks.isVisible).isFalse()
+            assertThat(stage.isFinished()).isTrue()
+            assertThat(thinkingPanels(body)).containsExactly(first, stage)
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testLiveThinkingStartsAFreshVisibleStageAfterATool() {
+        val body = ChatMessageResponseBody(project, false, testRootDisposable)
+        body.appendThinking("Looking for the declaration")
+        val first = thinkingPanels(body).single()
+        assertThat(first.isFinished()).isFalse()
+        body.addToolStatusPanel(JPanel())
+        assertThat(first.isFinished()).describedAs("A tool closes the preceding Thinking stage").isTrue()
+
+        body.appendThinkingDelta("Checking")
+        body.appendThinkingDelta(" the tool result")
+        val second = thinkingPanels(body).last()
+        assertThat(thinkingPanels(body)).hasSize(2)
+        assertThat(second.isFinished()).isFalse()
+        assertThat((second.getComponent(0) as JToggleButton).isSelected).isTrue()
+        val content = second.getComponent(1) as JPanel
+        assertThat((content.getComponent(0) as javax.swing.JEditorPane).text).contains("Checking the tool result")
+        body.updateMessage("The declaration was found.")
+        assertThat(second.isFinished()).isTrue()
+    }
+
+    private fun thinkingPanels(component: Component): List<ThoughtProcessPanel> = when (component) {
+        is ThoughtProcessPanel -> listOf(component)
+        is Container -> component.components.flatMap(::thinkingPanels)
+        else -> emptyList()
+    }
+
+    fun testStopDiscardsOnlyTheSelectedSessionsQueuedMessages() {
+        val service = project.service<AgentService>()
+        val stopped = "stop-queued-turn-fixture"
+        val other = "other-queued-turn-fixture"
+        try {
+            service.addToQueue(MessageWithContext("Discard this turn"), stopped)
+            service.addToQueue(MessageWithContext("Keep this turn"), other)
+
+            service.cancelCurrentRun(stopped)
+
+            assertThat(service.getPendingMessages(stopped)).isEmpty()
+            assertThat(service.getPendingMessages(other).map { it.text }).containsExactly("Keep this turn")
+            service.addToQueue(MessageWithContext("New turn after Stop"), stopped)
+            assertThat(service.getPendingMessages(stopped).map { it.text }).containsExactly("New turn after Stop")
+        } finally {
+            service.removeSession(stopped)
+            service.removeSession(other)
+        }
+    }
+
+    fun testJavaContextReadsPhysicalSource() {
+        val file = myFixture.addFileToProject(
+            "Fixture.java",
+            "class Fixture { String sample() { return String.valueOf(42); } }"
+        ) as PsiJavaFile
+        assertThat(ModelFileAccess.isAllowed(file.virtualFile)).isTrue()
+        val method = file.classes.single().methods.single()
+
+        val context = JavaContextFinder().findRelevantElements(method, method)
+
+        assertThat(context.map { it.text }).contains("String", "String.valueOf(42)")
+    }
+
+    fun testConversationNavigationWithDistinctTimestamps() {
+        withConversations { service, state ->
+            val older = service.startConversation(project)
+            val newer = service.startConversation(project)
+            older.updatedOn = LocalDateTime.of(2026, 1, 1, 12, 0)
+            newer.updatedOn = older.updatedOn.plusSeconds(1)
+
+            assertThat(service.previousConversation.orElseThrow()).isEqualTo(older)
+            state.setCurrentConversation(older)
+            assertThat(service.nextConversation.orElseThrow()).isEqualTo(newer)
+        }
+    }
+
+    fun testEqualConversationTimestampsKeepTheNewerEntryFirst() {
+        withConversations { service, _ ->
+            val older = service.startConversation(project)
+            val newer = service.startConversation(project)
+            older.updatedOn = LocalDateTime.of(2026, 1, 1, 12, 0)
+            newer.updatedOn = older.updatedOn
+
+            assertThat(service.sortedConversations).containsExactly(newer, older)
+        }
+    }
+
+    fun testDiagnosticsReturnsAnErrorForAMissingProjectFile() {
+        val file = Path.of(requireNotNull(project.basePath)).resolve("missing-fixture.java")
+        Files.createDirectories(file.parent)
+        assertThat(runDiagnostics(file).error).contains("File not found")
+    }
+
+    fun testDiagnosticsAcceptsAnExistingProjectFile() {
+        val projectRoot = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
+        val file = Files.createTempFile(projectRoot, "intrapilot-diagnostic", ".java")
+        file.toFile().deleteOnExit()
+        Files.writeString(file, "class Fixture {}")
+        assertThat(runDiagnostics(file).error).isNull()
+    }
+
+    fun testDiagnosticsRejectsAnExistingFileOutsideTheProject() {
+        val projectRoot = Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+        val parent = requireNotNull(projectRoot.parent).toFile()
+        val directory = FileUtil.createTempDirectory(parent, "intrapilot-diagnostics-audit", null, true)
+            .toPath().toAbsolutePath().normalize()
+        val file = Files.writeString(directory.resolve("Fixture.java"), "class Fixture {}")
+        assertThat(file.startsWith(projectRoot)).isFalse()
+        VfsRootAccess.allowRootAccess(testRootDisposable, directory.toString())
+        assertThat(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)).isNotNull()
+
+        val result = runDiagnostics(file)
+
+        assertThat(result.error).describedAs("Diagnostics must refuse a non-project file")
+            .containsPattern("(?i)(outside|denied|not allowed|not within)")
+    }
+
+    fun testSlashCommandsCombineBuiltInsAndProjectSkills() {
+        val root = useSearchContentRoot()
+        val catalog = project.service<SkillDiscoveryService>()
+        assertThat(catalog.slashCommands("").map { it.name })
+            .containsExactly("find-callers", "project-overview", "review-changes")
+        fun writeSkill(directory: String, name: String) = addSearchFile(
+            root, "$directory/$name/SKILL.md",
+            "---\nname: $name\ndescription: A local test skill.\n---\nUse the current project."
+        )
+        writeSkill(".proxyai/skills", "known-project-skill")
+        writeSkill(".intrapilot/skills", "special-project-skill")
+        writeSkill(".agents/skills", "agent-project-skill")
+        assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
+            "agent-project-skill", "find-callers", "known-project-skill", "project-overview",
+            "review-changes", "special-project-skill"
+        )
+        assertThat(catalog.slashCommands("sp").single().relativePath)
+            .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
+        assertThat(catalog.listSkills().map { it.name }).containsExactly("known-project-skill")
+    }
+
+    fun testModelChatFileLookupRejectsPathsBeforeResolving() {
+        val file = addSearchFile(useSearchContentRoot(), "review/Local.txt", "local fixture")
+        assertThat(ModelFileAccess.findProjectFile(project, "review/Local.txt")).isEqualTo(file)
+        assertThat(ModelFileAccess.findProjectFile(project, "../Local.txt")).isNull()
+        assertThat(ModelFileAccess.projectPath(project, ".idea/ReviewNotes.txt", creating = true)).isNull()
+        assertThat(ModelFileAccess.projectPath(project, "review/NewLocal.txt", creating = true))
+            .isEqualTo(Path.of(file.path).parent.resolve("NewLocal.txt"))
+    }
+
+    fun testComposerSymbolSearchResolvesOverloadsAndKeepsTheirPaths() {
+        val projectRoot = useSearchContentRoot()
+        val sourceRoot = Files.createDirectories(projectRoot.resolve("symbol-fixture"))
+        val virtualRoot = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(sourceRoot))
+        PsiTestUtil.addSourceRoot(myFixture.module, virtualRoot)
+        val source = addSearchFile(sourceRoot, "Witness.java",
+            "class Witness { void verifyScope(int value) {} void verifyScope(String value) {} }")
+        val matches = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { ee.carlrobert.codegpt.ui.textarea.findComposerSymbols(project, "verifyScope") }
+        })
+        assertEquals(2, matches.size)
+        assertEquals(2, matches.map { it.symbolKey }.distinct().size)
+        assertTrue(matches.all { it.relativePath.endsWith(source.name) })
+    }
+
+    fun testAgentContextPreviewUsesTheSelectedFilesOnly() {
+        val root = useSearchContentRoot()
+        val included = addSearchFile(root, "Included.txt", "INCLUDED_FILE_WITNESS")
+        val removed = addSearchFile(root, "Removed.txt", "REMOVED_FILE_WITNESS")
+        val tags = listOf(
+            ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(included),
+            ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(removed).apply { selected = false },
+        )
+        val promptContext = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, tags)
+        assertThat(promptContext).contains("INCLUDED_FILE_WITNESS").doesNotContain("REMOVED_FILE_WITNESS")
+    }
+
+    fun testComposerShowsDistinctSymbolLookupItemsWithCallerOption() {
+        val root = useSearchContentRoot()
+        val sourceRoot = Files.createDirectories(root.resolve("symbol-picker"))
+        PsiTestUtil.addSourceRoot(myFixture.module,
+            requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(sourceRoot)))
+        addSearchFile(sourceRoot, "Picker.java", "class Picker { void pickerMethod(int n) {} void pickerMethod() {} }")
+        val manager = ee.carlrobert.codegpt.ui.textarea.SearchManager(project,
+            ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager(), FeatureType.CHAT)
+        val group = manager.getDefaultGroups().filterIsInstance<ee.carlrobert.codegpt.ui.textarea.ComposerSymbolsGroup>().single()
+        val matches = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { group.getLookupItems("pickerMethod") }
+        })
+        assertThat(matches).hasSize(4)
+        assertThat(matches.map { it.createLookupElement("pickerMethod", null).getObject() }.distinct()).hasSize(4)
+    }
+
+    fun testIntelliJSearchFindsResolvedJavaCallers() {
+        val projectRoot = useSearchContentRoot()
+        val sourceRoot = Files.createDirectories(projectRoot.resolve("fixture-src"))
+        val sourceFolder = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(sourceRoot))
+        PsiTestUtil.addSourceRoot(myFixture.module, sourceFolder)
+        addSearchFile(
+            sourceRoot,
+            "review/CallerFixture.java",
+            """
+                package review;
+                class CallerFixture {
+                    int getParameterValue() { return 7; }
+                    int callTarget() { return getParameterValue(); }
+                    String describe() { return "getParameterValue"; }
+                }
+            """.trimIndent()
+        )
+        val result = runSearch(IntelliJSearchTool.Args("getParameterValue", mode = "callers"))
+        assertThat(result.matches).extracting<String> { it.text }
+            .containsExactly("review.CallerFixture.callTarget references getParameterValue")
+    }
+
+    fun testIntelliJSearchFindsLiteralTextInTheRequestedDirectory() {
+        val marker = "/v2/payments/retry"
+        val root = useSearchContentRoot()
+        val expected = addSearchFile(root, "gateway/Routes.txt", "heading\nroute=$marker")
+        addSearchFile(root, "gateway/Notes.md", "route=$marker")
+        addSearchFile(root, "archive/Routes.txt", "route=$marker")
+        addSearchFile(root, "gateway/Case.txt", "route=" + marker.uppercase())
+        assertThat(ProjectFileIndex.getInstance(project).isInContent(expected)).isTrue()
+
+        val result = runSearch(
+            IntelliJSearchTool.Args(
+                pattern = marker,
+                path = "gateway",
+                fileType = "txt",
+                caseSensitive = true,
+                mode = "text"
+            )
+        )
+
+        assertThat(result.matches).describedAs(result.output).hasSize(1)
+        val match = result.matches.single()
+        assertThat(match.file).isEqualTo(expected.path)
+        assertThat(match.line).isEqualTo(2)
+        assertThat(match.column).isEqualTo(6)
+        assertThat(match.text).isEqualTo(marker)
+    }
+
+    fun testIntelliJSearchDoesNotWidenAnInvalidFileScope() {
+        val marker = "fixture-only-route"
+        val root = useSearchContentRoot()
+        val readable = addSearchFile(root, "Other.txt", marker)
+        addSearchFile(root, ".ai/Protected.txt", marker)
+        assertThat(ProjectFileIndex.getInstance(project).isInContent(readable)).isTrue()
+
+        val missing = runSearch(IntelliJSearchTool.Args(marker, scope = "file", path = "Missing.txt", mode = "text"))
+        val protected = runSearch(IntelliJSearchTool.Args(marker, path = ".ai/Protected.txt", mode = "text"))
+        val invalid = runSearch(IntelliJSearchTool.Args(marker, scope = "unknown", mode = "text"))
+        val project = runSearch(IntelliJSearchTool.Args(marker, mode = "text"))
+
+        assertThat(missing.matches).isEmpty()
+        assertThat(missing.output).contains("Search failed")
+        assertThat(protected.matches).isEmpty()
+        assertThat(invalid.output).contains("Search scope must be")
+        assertThat(project.matches.map { it.file }).describedAs(project.output).containsExactly(readable.path)
+        val module = runSearch(IntelliJSearchTool.Args(marker, scope = "module", mode = "text"))
+        assertThat(module.matches).isEqualTo(project.matches)
+    }
+
+    fun testPromptEditorNormalizesImportedWindowsLineEndings() {
+        val details = CoreActionPromptDetails("Synthetic", "First line\r\nSecond line", null)
+        val panel = object : AbstractEditorPromptPanel(details) {
+            override fun getPanel(): JPanel = JPanel()
+            val documentText: String get() = editor.document.text
+        }
+        try {
+            assertThat(panel.documentText).isEqualTo("First line\nSecond line")
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testSubagentKeepsItsParentSelectionAndRejectsTaskModelChanges() {
+        val parent = ModelSelection(
+            ServiceType.CUSTOM_OPENAI,
+            LLModel(
+                id = "synthetic-model",
+                provider = CustomOpenAILLMClient.CustomOpenAI,
+                capabilities = emptyList(),
+                contextLength = 4096
+            ),
+            "Synthetic model",
+            serviceId = "synthetic-service"
+        )
+        val inherited = SubagentRuntimeResolver.resolve(null, parent, parent.modelId)
+            as ResolvedSubagentRuntime.Native
+        assertThat(inherited.selection).isSameAs(parent)
+        assertThatThrownBy { SubagentRuntimeResolver.resolve(null, parent, "other-synthetic-model") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    fun testChildTasksWaitForTheirSharedConnectionAndCancelCleanly() = runBlocking<Unit> {
+        val execution = ChildTaskExecution()
+        val release = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            execution.run("shared") {
+                events += "first"
+                release.await()
+                events += "first completed"
+            }
+        }
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+            execution.run("shared") { events += "cancelled child started" }
+        }
+        execution.run("other") { events += "other connection" }
+        assertThat(events).containsExactly("first", "other connection")
+        waiting.cancelAndJoin()
+        release.complete(Unit)
+        first.join()
+        execution.run("shared") { events += "next child" }
+        assertThat(events).containsExactly("first", "other connection", "first completed", "next child")
+    }
+
+    fun testLocalUsagePersistsCountsAndMissingCoverage() {
+        val history = UsageHistory().apply { setPreferences(tracking = true, streamUsage = false) }
+        val day = LocalDate.of(2028, 2, 29)
+        history.record(day, 100, 20, 120)
+        history.record(day, null, null, 45)
+        history.record(day, null, null, null)
+        history.record(day, 50, null, null)
+        history.setPreferences(tracking = false, streamUsage = true)
+        history.record(day, 10, 10, 20)
+
+        val xml = XmlSerializer.serialize(history.getState())
+        val restored = UsageHistory()
+        restored.loadState(XmlSerializer.deserialize(xml, UsageHistoryState::class.java))
+        val stored = restored.getState().days.single()
+        assertThat(stored.day).isEqualTo(day.toEpochDay())
+        assertThat(stored.totalTokens).isEqualTo(165)
+        assertThat(stored.inputTokens).isEqualTo(100)
+        assertThat(stored.outputTokens).isEqualTo(20)
+        assertThat(stored.responses).isEqualTo(4)
+        assertThat(stored.responsesWithUsage).isEqualTo(2)
+        assertThat(stored.responsesWithBreakdown).isEqualTo(1)
+        assertThat(restored.getState().tracking).isFalse()
+        assertThat(restored.getState().streamUsage).isTrue()
+    }
+
+    fun testUsagePeriodsHandleLeapDaysAndYearBoundaries() {
+        val history = UsageHistory().apply { setPreferences(tracking = true, streamUsage = false) }
+        val leapDay = LocalDate.of(2028, 2, 29)
+        history.record(leapDay, 30, 10, null)
+        history.record(leapDay.plusDays(1), 20, 10, 30)
+        history.record(LocalDate.of(2027, 12, 31), 100, 10, 110)
+        val days = history.getState().days
+
+        assertThat(UsagePeriod.DAY.bins(leapDay, days).single().totalTokens).isEqualTo(40)
+        assertThat(UsagePeriod.WEEK.bins(leapDay, days).map { it.totalTokens }).containsExactly(0, 40, 30, 0, 0, 0, 0)
+        assertThat(UsagePeriod.MONTH.bins(leapDay, days)).hasSize(29)
+        assertThat(UsagePeriod.YEAR.bins(leapDay, days).map { it.totalTokens }.take(3)).containsExactly(0, 40, 30)
+    }
+
+    fun testUsageSettingsRenderTheFourCalendarRanges() {
+        val settings = UsageConfigurable()
+        try {
+            val pane = settings.createComponent()
+            fun all(component: Component): Sequence<Component> = sequence {
+                yield(component)
+                if (component is Container) component.components.forEach { yieldAll(all(it)) }
+            }
+            val range = all(pane).filterIsInstance<JComboBox<*>>().single()
+            val overview = all(pane).filterIsInstance<JToggleButton>().singleOrNull { it.text == "Overview" }
+            assertThat(overview).describedAs("Usage opens on the Overview dashboard").isNotNull()
+            assertThat(checkNotNull(overview).isSelected).isTrue()
+            assertThat(range.selectedItem).isEqualTo(UsagePeriod.MONTH)
+            val analytics = all(pane).filterIsInstance<JToggleButton>().single { it.text == "Analytics" }
+            analytics.doClick()
+            all(pane).filterIsInstance<JToggleButton>().single { it.text == "Table" }.doClick()
+            val chart = all(pane).filterIsInstance<JTable>()
+                .single { it.accessibleContext.accessibleName == "Usage data" }
+            val date = all(pane).filterIsInstance<JSpinner>().single()
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            date.value = Date.from(today.atStartOfDay(zone).toInstant())
+            assertThat(range.itemCount).isEqualTo(4)
+            assertThat(chart.columnCount).isEqualTo(5)
+            range.selectedItem = UsagePeriod.DAY
+            assertThat(chart.rowCount).isEqualTo(1)
+            assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
+            range.selectedItem = UsagePeriod.WEEK
+            assertThat(chart.rowCount).isEqualTo(today.dayOfWeek.value)
+            assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
+            range.selectedItem = UsagePeriod.MONTH
+            assertThat(chart.rowCount).isEqualTo(today.dayOfMonth)
+            assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
+            range.selectedItem = UsagePeriod.YEAR
+            assertThat(chart.rowCount).isEqualTo(today.monthValue)
+            assertThat(chart.getValueAt(0, 0)).isEqualTo(today.month.getDisplayName(TextStyle.FULL, Locale.getDefault()))
+
+            val previousMonth = today.minusMonths(1)
+            date.value = Date.from(previousMonth.atStartOfDay(zone).toInstant())
+            range.selectedItem = UsagePeriod.MONTH
+            val previousMonthLength = previousMonth.lengthOfMonth()
+            assertThat(chart.rowCount).isEqualTo(previousMonthLength)
+            assertThat(chart.getValueAt(0, 0)).isEqualTo(previousMonth.withDayOfMonth(previousMonthLength).toString())
+            assertThat(chart.getValueAt(1, 0)).isEqualTo(previousMonth.withDayOfMonth(previousMonthLength - 1).toString())
+            overview.doClick()
+            assertThat(range.selectedItem).isEqualTo(UsagePeriod.MONTH)
+            val days = all(pane).filterIsInstance<JButton>()
+                .mapNotNull { it.accessibleContext.accessibleName?.substringBefore(" · ") }
+                .filter { it.startsWith(previousMonth.toString().take(7)) }
+                .toList()
+            assertThat(days).containsExactlyElementsOf(
+                (1..previousMonthLength).map { previousMonth.withDayOfMonth(it).toString() }
+            )
+
+            date.value = Date.from(today.plusMonths(1).atStartOfDay(zone).toInstant())
+            assertThat(chart.rowCount).isZero()
+        } finally {
+            settings.disposeUIResources()
+        }
+    }
+
+    fun testUsageAnnualGridDistinguishesMissingCountsFromZeroAndEmptyDays() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val fixture = UsageHistory().apply { setPreferences(tracking = true, streamUsage = false) }
+        val leapDay = LocalDate.of(2024, 2, 29)
+        fixture.record(leapDay.minusDays(1), null, null, null)
+        fixture.record(leapDay, 0, 0, 0)
+        val settings = UsageConfigurable()
+        history.loadState(fixture.getState())
+        try {
+            val pane = settings.createComponent()
+            fun all(component: Component): Sequence<Component> = sequence {
+                yield(component)
+                if (component is Container) component.components.forEach { yieldAll(all(it)) }
+            }
+            val date = all(pane).filterIsInstance<JSpinner>().single()
+            date.value = Date.from(leapDay.atStartOfDay(ZoneId.systemDefault()).toInstant())
+            all(pane).filterIsInstance<JComboBox<*>>().single().selectedItem = UsagePeriod.YEAR
+            val grid = all(pane).filterIsInstance<JTable>()
+                .single { it.accessibleContext.accessibleName == "Annual activity" }
+            assertThat(grid.rowCount).isEqualTo(7)
+            assertThat(grid.columnCount).isEqualTo(53)
+            val values = (0 until grid.columnCount).flatMap { week ->
+                (0 until grid.rowCount).mapNotNull { row -> grid.getValueAt(row, week)?.toString() }
+            }
+            assertThat(values).anyMatch { it.startsWith("2024-02-27") && it.contains("No responses") }
+            assertThat(values).anyMatch { it.startsWith("2024-02-28") && it.contains("Token count unavailable") }
+            assertThat(values).anyMatch { it.startsWith("2024-02-29") && it.contains("0 tokens") }
+            val column = (0 until grid.columnCount).first { grid.getValueAt(3, it)?.toString()?.startsWith("2024-02-29") == true }
+            grid.changeSelection(3, column, false, false)
+            assertThat(all(pane).filterIsInstance<com.intellij.ui.components.JBLabel>()
+                .map { it.text }.filterNotNull().toList()).anyMatch { it.startsWith("2024-02-29") && it.contains("0 tokens") }
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
+        }
+    }
+
+    fun testSettingsHomeRoutesToTheExistingWorkflowsAndPreservesDrafts() {
+        val settings = GeneralSettingsConfigurable()
+        val home = checkNotNull(settings.createComponent())
+        assertThat(linkLabels(home)).describedAs("The settings home provides direct workflow navigation")
+            .containsExactly("Model Server", "Models", "Agent", "Chat and Editor", "Prompts", "Usage", "Advanced Settings")
+        val displayName = settingsComponents(home).filterIsInstance<JBTextField>().single()
+        val original = displayName.text
+        displayName.text = "Unsaved display name fixture"
+        assertThat(settings.isModified).isTrue()
+        val modelServer = CustomServiceConfigurable()
+        val group = object : ConfigurableGroup {
+            override fun getDisplayName() = "Test settings"
+            override fun getConfigurables() = arrayOf<Configurable>(modelServer)
+        }
+        val selected = mutableListOf<Configurable>()
+        val dialog = object : Settings(listOf(group)) {
+            override fun selectImpl(configurable: Configurable): AsyncPromise<Any?> =
+                AsyncPromise<Any?>().apply {
+                    selected.add(configurable)
+                    setResult(null)
+                }
+
+            override fun getConfigurableWithInitializedUiComponentImpl(
+                configurable: Configurable,
+                ensureInitialized: Boolean
+            ) = configurable
+
+            override fun checkModifiedImpl(configurable: Configurable) = Unit
+
+            override fun setSearchText(text: String?) = Unit
+        }
+        val contextLifetime = Disposer.newDisposable(testRootDisposable)
+        val dataManager = DataManager.getInstance() as HeadlessDataManager
+        dataManager.setTestDataProvider({ id -> if (id == Settings.KEY.name) dialog else null }, contextLifetime)
+        try {
+            val link = settingsComponents(home).filterIsInstance<ActionLink>().single { it.text == "Model Server" }
+            assertThat(settings.preferredFocusedComponent).isSameAs(link)
+            assertThat(dialog.find(CustomServiceConfigurable::class.java)).isSameAs(modelServer)
+            assertThat(Settings.KEY.getData(dataManager.getDataContext(link))).isSameAs(dialog)
+            link.doClick(0)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(selected).containsExactly(modelServer)
+            assertThat(displayName.text).isEqualTo("Unsaved display name fixture")
+            settings.reset()
+            assertThat(displayName.text).isEqualTo(original)
+            assertThat(settings.isModified).isFalse()
+        } finally {
+            Disposer.dispose(contextLifetime)
+        }
+    }
+
+    fun testSettingsAgentAndChatEditorPagesHaveTaskFocusedLabels() {
+        val agent = AgentConfigurable()
+        assertThat(linkLabels(checkNotNull(agent.createComponent()))).containsExactly("Subagents", "Skills", "Hooks")
+        assertThat(ConfigurationConfigurable().displayName).isEqualTo("Chat and Editor")
+    }
+
+    fun testModelPickersListConnectionsDirectly() {
+        val services = service<CustomServicesSettings>().state.services
+        val original = services.toList()
+        val east = CustomServiceSettingsState().apply {
+            name = "East fixture"
+            chatCompletionSettings.body["model"] = "shared-model"
+        }
+        val west = CustomServiceSettingsState().apply {
+            name = "West fixture"
+            chatCompletionSettings.body["model"] = "shared-model"
+        }
+        services.clear()
+        services.addAll(listOf(east, west))
+        try {
+            val provider = ServiceType.CUSTOM_OPENAI
+            val models = ModelSettings.getInstance().getAvailableModels(FeatureType.CHAT)
+            val selected = mutableListOf<String>()
+            val settings = SettingsModelComboBoxAction(FeatureType.CHAT, models.first(), {
+                selected.add(it.selectionId)
+            }, showConfigureModels = false)
+            val context = DataContext.EMPTY_CONTEXT
+            val chat = object : ModelComboBoxAction({}, provider, listOf(provider), false, FeatureType.CHAT) {
+                fun popup(): DefaultActionGroup = createPopupActionGroup(createCustomComponent("Test"))
+            }
+            val agent = AgentModelComboBoxAction(
+                project, AgentSession("model-picker-test", Conversation()), {}, provider, listOf(provider), false
+            )
+
+            val settingsPopup = settings.createPopupActionGroup(JButton(), context)
+            val agentPopupMethod = AgentModelComboBoxAction::class.java.getDeclaredMethod(
+                "createPopupActionGroup", JComponent::class.java, DataContext::class.java
+            )
+            agentPopupMethod.isAccessible = true
+            val agentPopup = agentPopupMethod.invoke(
+                agent, agent.createCustomComponent("Test"), context
+            ) as DefaultActionGroup
+            for (popup in listOf(settingsPopup, agentPopup, chat.popup())) {
+                val actions = popup.getChildren(null)
+                assertThat(actions.filterIsInstance<ActionGroup>()).isEmpty()
+                assertThat(actions.map { it.templatePresentation.text })
+                    .containsExactly("East fixture (shared-model)", "West fixture (shared-model)")
+            }
+
+            assertThat(settings.templatePresentation.text).isEqualTo("East fixture (shared-model)")
+            val westAction = settingsPopup.getChildren(null)[1]
+            val event = AnActionEvent.createFromAnAction(westAction, null, "Test", context)
+            westAction.update(event)
+            assertThat(event.presentation.isEnabled).isTrue()
+            westAction.actionPerformed(event)
+            assertThat(selected).containsExactly(west.id)
+            settings.updateTemplatePresentation(models.first())
+            westAction.update(event)
+            assertThat(event.presentation.isEnabled).isTrue()
+        } finally {
+            services.clear()
+            services.addAll(original)
+        }
+    }
+
+    fun testFirstModelRoleSelectionCanApplyAndReset() {
+        val settings = ModelSettings.getInstance()
+        val originalSettings = settings.state
+        val services = service<CustomServicesSettings>().state.services
+        val originalServices = services.toList()
+        val connection = CustomServiceSettingsState().apply {
+            name = "Model role fixture"
+            chatCompletionSettings.body["model"] = "role-fixture"
+        }
+        val features = listOf(FeatureType.COMMIT_MESSAGE, FeatureType.AUTO_APPLY)
+
+        try {
+            services.clear()
+            services.add(connection)
+            settings.loadState(ModelSettingsState())
+            val selections = features.associateWith { settings.getAvailableModels(it).single() }
+            val canceled = ModelSettingsForm(initialModelSelections = selections)
+            try {
+                assertTrue(canceled.isModified())
+                canceled.resetForm()
+                assertFalse(canceled.isModified())
+                features.forEach { assertNull(settings.state.getModelSelection(it)) }
+            } finally {
+                Disposer.dispose(canceled)
+            }
+
+            val accepted = ModelSettingsForm(initialModelSelections = selections)
+            try {
+                assertTrue(accepted.isModified())
+                accepted.applyChanges()
+                features.forEach { feature ->
+                    assertEquals(connection.id, settings.getModelSelection(feature)?.selectionId)
+                }
+                assertFalse(accepted.isModified())
+            } finally {
+                Disposer.dispose(accepted)
+            }
+        } finally {
+            services.clear()
+            services.addAll(originalServices)
+            settings.loadState(originalSettings)
+        }
+    }
+
+    private fun linkLabels(component: Component): List<String> =
+        settingsComponents(component).filterIsInstance<ActionLink>().map { it.text }.toList()
+
+    private fun settingsComponents(component: Component): Sequence<Component> = sequence {
+        yield(component)
+        if (component is Container) component.components.forEach { yieldAll(settingsComponents(it)) }
+    }
+
+    fun testChatRetryRetainsEarlierContextAndExcludesLaterTurns() {
+        val conversation = Conversation()
+        val earlier = ee.carlrobert.codegpt.conversations.message.Message("SYNTHETIC_EARLIER")
+        val selected = ee.carlrobert.codegpt.conversations.message.Message("SYNTHETIC_SELECTED")
+        val later = ee.carlrobert.codegpt.conversations.message.Message("SYNTHETIC_LATER")
+        listOf(earlier, selected, later).forEach { message ->
+            message.response = message.prompt + "_REPLY"
+            conversation.addMessage(message)
+        }
+        val reference = Conversation()
+        val parameters = ee.carlrobert.codegpt.completions.ChatCompletionParameters
+            .builder(project, conversation, selected)
+            .history(listOf(reference))
+            .build().toBuilder().retry(true).build()
+        val prompt = ee.carlrobert.codegpt.completions.CompletionRequestFactory
+            .getFactory(ServiceType.CUSTOM_OPENAI).createChatCompletionPrompt(parameters)
+
+        assertEquals(listOf(reference), parameters.history)
+        assertEquals(
+            listOf("SYNTHETIC_EARLIER", "SYNTHETIC_SELECTED"),
+            prompt.messages.filterIsInstance<PromptMessage.User>().map { it.content }
+        )
+        assertFalse(prompt.messages.any { it.content.contains("SYNTHETIC_LATER") })
+    }
+
+    fun testContextPickerLimitsRoundTripThroughConfigurationForm() {
+        val form = ChatCompletionConfigurationForm()
+        form.resetForm(ChatCompletionSettingsState().apply {
+            contextPickerFileLimit = 30
+            contextPickerFolderLimit = 12
+        })
+        assertThat(form.getFormState().contextPickerFileLimit).isEqualTo(30)
+        assertThat(form.getFormState().contextPickerFolderLimit).isEqualTo(12)
+    }
+
+    fun testProjectInstructionsReadOnlyTheBoundedProjectRecipe() {
+        val directory = FileUtil.createTempDirectory("intrapilot-project-instructions", null, true).toPath()
+        val file = directory.resolve("PROXYAI.md")
+        Files.writeString(file, "Synthetic instructions")
+        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString()))
+            .isEqualTo("Synthetic instructions")
+
+        Files.writeString(file, "x".repeat(1024 * 1024 + 1))
+        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString())).isNull()
+    }
+
+    private fun runDiagnostics(file: Path): DiagnosticsTool.Result {
+        return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking {
+                DiagnosticsTool(project, "diagnostics-audit", HookManager(project))
+                    .execute(DiagnosticsTool.Args(file.toAbsolutePath().toString()))
+            }
+        })
+    }
+
+    private fun runSearch(args: IntelliJSearchTool.Args): IntelliJSearchTool.Result {
+        return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking {
+                IntelliJSearchTool(project, "search-audit", HookManager(project)).execute(args)
+            }
+        })
+    }
+
+    fun testReadUsesTheSameDenyRuleForRelativeAndAbsolutePaths() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "ReadPolicy.txt", "synthetic read witness")
+        val absolutePath = Path.of(file.path).toRealPath().toString().replace('\\', '/')
+        val settings = root.resolve(".proxyai/settings.json")
+        Files.createDirectories(settings.parent)
+        val denyRule = JsonPrimitive("Read($absolutePath)")
+        Files.writeString(settings, """{"permissions":{"deny":[$denyRule]}}""")
+        val tool = ReadTool(project, "read-path-permissions", HookManager(project))
+
+        for (path in listOf("ReadPolicy.txt", absolutePath)) {
+            val result = runBlocking { tool.execute(ReadTool.Args(path)) }
+            assertThat(result).isEqualTo(ReadTool.Result.Error(path, "Access denied by permissions.deny for Read"))
+        }
+    }
+
+    fun testReadCardLinksToTheProjectFileForRelativeInput() {
+        val relativePath = "read-links/ReadCard.txt"
+        val file = addSearchFile(useSearchContentRoot(), relativePath, "synthetic read content")
+        val args = ReadTool.Args(relativePath)
+        val tool = ReadTool(project, "read-link-path", HookManager(project))
+        val result = runBlocking { tool.execute(args) }
+        assertThat(result).isInstanceOf(ReadTool.Result.Success::class.java)
+
+        val descriptor = ToolCallDescriptorFactory.create(project, ReadTool.NAME, args, result)
+        assertThat(descriptor.fileLink?.path).isEqualTo(file.path)
+    }
+
+    fun testReadPagesLargeRangesWithoutSkippingLines() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(
+            root,
+            "ReadPage.txt",
+            (1..9_000).joinToString("\n") { "line $it " + "sample data ".repeat(7) }
+        )
+        val tool = ReadTool(project, "read-page-test", HookManager(project))
+        val first = runBlocking { tool.execute(ReadTool.Args(file.path, 5_934, 5_948)) }
+            as ReadTool.Result.Success
+        assertEquals(5_934, first.startLine)
+        assertTrue(first.lineCount in 1 until 250)
+        assertTrue(first.truncated)
+        val lastLine = checkNotNull(first.endLine)
+        assertEquals(5_933 + first.lineCount, lastLine)
+        assertTrue(first.content.lineSequence().first().startsWith("5934\tline 5934 "))
+        assertTrue(first.content.lineSequence().last().startsWith("$lastLine\tline $lastLine "))
+        assertEquals(first.lineCount, first.content.lineSequence().count())
+        assertTrue(tool.encodeResultToString(first, koogJsonSerializer).contains("offset=${lastLine + 1}."))
+
+        val second = runBlocking { tool.execute(ReadTool.Args(file.path, lastLine + 1, 4)) }
+            as ReadTool.Result.Success
+        assertEquals(lastLine + 1, second.startLine)
+        assertEquals(4, second.lineCount)
+        assertTrue(second.content.startsWith("${lastLine + 1}\tline ${lastLine + 1} "))
+
+        val minimum = runBlocking { tool.execute(ReadTool.Args(file.path, 5_934, 0)) }
+            as ReadTool.Result.Success
+        assertEquals(1, minimum.lineCount)
+        assertEquals(5_934, minimum.endLine)
+    }
+
+    fun testAutomaticCompactKeepsTheCompletedToolResultAndQueuedMessage() {
+        val file = addSearchFile(useSearchContentRoot(), "CompactWitness.txt", "COMPACT_READ_RESULT")
+        val sessionId = "automatic-compact-fixture"
+        val model = LLModel(
+            id = "compact-fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
+            capabilities = emptyList(), contextLength = 4096
+        )
+        val requests = mutableListOf<Prompt>()
+        val requestedToolNames = mutableListOf<List<String>>()
+        val queue = ArrayDeque<MessageWithContext>()
+        val compressionStates = mutableListOf<Boolean>()
+        val events = object : AgentEvents {
+            override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+            override fun onHistoryCompressionStateChanged(isCompressing: Boolean) {
+                compressionStates += isCompressing
+                if (isCompressing) queue.add(MessageWithContext("QUEUED_AFTER_READ"))
+            }
+        }
+        val executor = object : PromptExecutor() {
+            override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): List<PromptMessage.Response> {
+                requests += prompt
+                requestedToolNames += tools.map { it.name }
+                return when (requests.size) {
+                    1 -> listOf(PromptMessage.Tool.Call(
+                        "compact-read",
+                        "Read",
+                        """{"file_path":""" + JsonPrimitive(file.path) + "}",
+                        ResponseMetaInfo.Empty
+                    ))
+                    2 -> listOf(PromptMessage.Assistant("COMPACT_FIXTURE_SUMMARY", ResponseMetaInfo.Empty))
+                    3 -> listOf(PromptMessage.Assistant("Finished.", ResponseMetaInfo.Empty))
+                    else -> error("Unexpected fixture request")
+                }
+            }
+
+            override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                error("Unexpected streaming request")
+
+            override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                error("Unexpected moderation request")
+
+            override fun close() = Unit
+        }
+        val service = AIAgentService<MessageWithContext, String>(
+            promptExecutor = executor,
+            strategy = SingleRunStrategyProvider().build(
+                project, executor, queue, HistoryCompressionConfig(
+                    isLimitExceeded = { _, _ -> true },
+                    compressionStrategy = codeAgentCompression(executor)
+                ), events, sessionId, ServiceType.CUSTOM_OPENAI, stream = false
+            ),
+            agentConfig = AIAgentConfig(
+                prompt = prompt("automatic-compact-fixture") {
+                    system("Use Read on the synthetic file.")
+                    user("OLDER_FIXTURE_TURN " + "Earlier synthetic context for this test. ".repeat(25))
+                    assistant("Older turn completed.")
+                },
+                model = model,
+                maxAgentIterations = 10,
+                serializer = koogJsonSerializer
+            ),
+            toolRegistry = ToolRegistry { tool(ReadTool(project, sessionId, HookManager(project))) }
+        ) {
+            install(MessageTokenizer) {
+                tokenizer = object : Tokenizer {
+                    override fun countTokens(text: String): Int = text.length
+                }
+                enableCaching = false
+            }
+        }
+        val agent = runBlocking { service.createAgent() }
+        try {
+            assertThat(runBlocking { withTimeout(15_000) { agent.run(MessageWithContext("Check the file.")) } })
+                .isEqualTo("Finished.")
+        } finally {
+            runBlocking { agent.close() }
+        }
+        assertThat(compressionStates).containsExactly(true, false)
+        assertThat(requests).hasSize(3)
+        assertThat(requestedToolNames[1]).isEmpty()
+        assertThat(requests[1].messages.joinToString { it.content })
+            .contains("OLDER_FIXTURE_TURN")
+            .doesNotContain("Use Read on the synthetic file.", "COMPACT_READ_RESULT", "Check the file.")
+        val continued = requests.last().messages
+        assertThat(continued.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }).containsExactly("compact-read")
+        val results = continued.filterIsInstance<PromptMessage.Tool.Result>()
+        assertThat(results.map { it.id }).containsExactly("compact-read")
+        assertThat(results.single().content).contains("COMPACT_READ_RESULT")
+        assertThat(continued.filterIsInstance<PromptMessage.User>().map { it.content })
+            .containsOnlyOnce("QUEUED_AFTER_READ")
+            .containsOnlyOnce("Check the file.")
+        assertThat(continued.count { it.content.contains("COMPACT_FIXTURE_SUMMARY") }).isEqualTo(1)
+        assertThat(continued.joinToString { it.content }).doesNotContain("OLDER_FIXTURE_TURN")
+        assertThat(queue).isEmpty()
+    }
+
+    private fun useSearchContentRoot(): Path {
+        val root = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
+        val directory = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(root))
+        if (!ProjectFileIndex.getInstance(project).isInContent(directory)) {
+            PsiTestUtil.addContentRoot(myFixture.module, directory)
+        }
+        return root
+    }
+
+    private fun addSearchFile(root: Path, name: String, text: String): VirtualFile {
+        val path = root.resolve(name)
+        Files.createDirectories(path.parent)
+        Files.writeString(path, text)
+        return requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+    }
+
+    private fun withConversations(check: (ConversationService, ConversationsState) -> Unit) {
+        val state = ConversationsState.getInstance()
+        val saved = state.conversations
+        val current = state.currentConversation
+        state.conversations = mutableListOf()
+        try {
+            check(ConversationService.getInstance(), state)
+        } finally {
+            state.conversations = saved
+            state.setCurrentConversation(current)
+        }
+    }
+}

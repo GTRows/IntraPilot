@@ -1,7 +1,11 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.history
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.SearchTextField
+import com.intellij.icons.AllIcons
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
@@ -33,6 +37,9 @@ class AgentHistoryListPanel(
     }
 
     var onOpen: ((AgentHistoryThreadSummary) -> Unit)? = null
+    var onPin: ((AgentHistoryThreadSummary) -> Unit)? = null
+    var onArchive: ((AgentHistoryThreadSummary) -> Unit)? = null
+    var onDelete: ((AgentHistoryThreadSummary) -> Unit)? = null
     var onLoadPage: ((query: String, offset: Int, limit: Int, onResult: (List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit) -> Unit)? =
         null
 
@@ -59,7 +66,7 @@ class AgentHistoryListPanel(
     private val emptyPanel = BorderLayoutPanel().apply {
         border = JBUI.Borders.empty(12, 8)
         addToCenter(
-            JBLabel("No conversations found", SwingConstants.LEFT).apply {
+            JBLabel(CodeGPTBundle.get("ui.history.noConversationsFound"), SwingConstants.LEFT).apply {
                 foreground = UIUtil.getContextHelpForeground()
             }
         )
@@ -88,8 +95,18 @@ class AgentHistoryListPanel(
         searchField.border = JBUI.Borders.empty(4, 0, 2, 0)
         historyList.border = JBUI.Borders.emptyTop(4)
 
+        val historyActions = JButton(AllIcons.General.GearPlain).apply {
+            toolTipText = CodeGPTBundle.get("ui.history.conversationActions")
+            accessibleContext.accessibleName = toolTipText
+            isEnabled = false
+            historyList.addListSelectionListener { isEnabled = historyList.selectedValue != null }
+            addActionListener {
+                val selected = historyList.selectedValue ?: return@addActionListener
+                showActions(this, 0, height, selected)
+            }
+        }
         val topPanel = BorderLayoutPanel()
-            .addToTop(searchField)
+            .addToTop(BorderLayoutPanel().addToCenter(searchField).addToRight(historyActions))
             .addToBottom(statusLabel)
         addToTop(topPanel)
         addToCenter(listScrollPane)
@@ -120,6 +137,10 @@ class AgentHistoryListPanel(
                 }
             }
 
+            override fun mousePressed(e: MouseEvent) = showPopupIfTriggered(e)
+
+            override fun mouseReleased(e: MouseEvent) = showPopupIfTriggered(e)
+
             override fun mouseExited(e: MouseEvent) {
                 historyList.cursor = Cursor.getDefaultCursor()
             }
@@ -142,6 +163,28 @@ class AgentHistoryListPanel(
                 openSelected()
             }
         })
+    }
+
+    private fun showPopupIfTriggered(event: MouseEvent) {
+        if (!event.isPopupTrigger) return
+        val index = indexAt(event)
+        if (index < 0) return
+        historyList.selectedIndex = index
+        showActions(historyList, event.x, event.y, listModel.getElementAt(index))
+    }
+
+    private fun showActions(anchor: JComponent, x: Int, y: Int, thread: AgentHistoryThreadSummary) {
+        val menu = JPopupMenu()
+        menu.add(JMenuItem(if (thread.pinned) "Unpin" else "Pin").apply {
+            addActionListener { onPin?.invoke(thread) }
+        })
+        menu.add(JMenuItem("Archive").apply {
+            addActionListener { onArchive?.invoke(thread) }
+        })
+        menu.add(JMenuItem("Delete Permanently").apply {
+            addActionListener { onDelete?.invoke(thread) }
+        })
+        menu.show(anchor, x, y)
     }
 
     private fun requestPage(reset: Boolean) {

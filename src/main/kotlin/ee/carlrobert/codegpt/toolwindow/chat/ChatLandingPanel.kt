@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
@@ -21,6 +24,7 @@ import ee.carlrobert.codegpt.toolwindow.ui.ChatToolWindowLandingPanel
 import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.ui.UIUtil.createScrollPaneWithSmartScroller
 import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
+import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers
@@ -71,6 +75,10 @@ class ChatLandingPanel(
 
     fun requestFocusForTextArea() {
         userInputPanel.requestFocus()
+    }
+
+    fun addContextTag(tag: TagDetails) {
+        userInputPanel.addContextTag(tag)
     }
 
     override fun dispose() = Unit
@@ -150,9 +158,9 @@ class ChatLandingPanel(
             if (editor == null || !editor.selectionModel.hasSelection()) {
                 OverlayUtil.showWarningBalloon(
                     if (editor == null) {
-                        "Unable to locate a selected editor"
+                        CodeGPTBundle.get("ui.chat.unableToLocateASelectedEditor")
                     } else {
-                        "Please select a target code before proceeding"
+                        CodeGPTBundle.get("ui.chat.pleaseSelectATargetCodeBeforeProceeding")
                     },
                     locationOnScreen
                 )

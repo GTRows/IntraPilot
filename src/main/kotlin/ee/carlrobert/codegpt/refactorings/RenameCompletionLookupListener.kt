@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.refactorings
 
 import com.intellij.codeInsight.completion.PrefixMatcher
@@ -11,13 +13,16 @@ import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.psi.PsiFile
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.CodeGPTKeys.IS_PROMPT_TEXT_FIELD_DOCUMENT
 import ee.carlrobert.codegpt.Icons
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
+import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier
 import ee.carlrobert.codegpt.completions.CompletionService
 import ee.carlrobert.codegpt.completions.LookupCompletionParameters
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTApiException
 import ee.carlrobert.codegpt.ui.OverlayUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,40 +44,38 @@ class RenameCompletionLookupListener : LookupManagerListener {
 
         val isPromptTextFieldDocument =
             IS_PROMPT_TEXT_FIELD_DOCUMENT[newLookup.editor.document] ?: false
-        val featureEnabled = service<ConfigurationSettings>().state.methodNameGenerationEnabled
-        if (isPromptTextFieldDocument
-            || !featureEnabled
-            || !CompletionService.isRequestAllowed(FeatureType.CHAT)
-        ) {
-            return
-        }
+        if (isPromptTextFieldDocument || !isNameLookupEnabled()) return
 
-        newLookup.psiElement?.context?.let { context ->
-            val renamingEnabled = context.getUserData(DefaultNameSuggestionProvider.KEY) ?: false
-            if (renamingEnabled) {
-                val selection = runReadAction { context.text }
-                scope.launch {
-                    try {
-                        val lookupCompletion = service<CompletionService>()
-                            .getLookupCompletion(LookupCompletionParameters(selection))
-                        if (lookupCompletion.isNotEmpty()) {
-                            addCompletionLookupValues(newLookup, lookupCompletion)
-                        }
-                    } catch (ex: CodeGPTApiException) {
-                        OverlayUtil.showNotification(
-                            ex.detail ?: ex.message ?: "Request failed",
-                            NotificationType.ERROR
-                        )
-                    } catch (ex: Exception) {
-                        logger.error(
-                            "Something went wrong while requesting completion lookup values.",
-                            ex
-                        )
-                    }
+        val project = newLookup.editor.project ?: return
+        val file = newLookup.editor.virtualFile?.takeIf { it.isInLocalFileSystem } ?: return
+        val context = newLookup.psiElement?.context ?: return
+        if (context is PsiFile || context.getUserData(DefaultNameSuggestionProvider.KEY) != true) return
+        context.putUserData(DefaultNameSuggestionProvider.KEY, null)
+
+        scope.launch {
+            if (ModelFileAccess.projectPath(project, file.path) == null) return@launch
+            val code = runReadAction {
+                context.takeIf { !project.isDisposed && it.isValid && it.containingFile?.virtualFile == file }?.text
+            }?.takeIf { it.isNotBlank() } ?: return@launch
+            if (!isNameLookupEnabled()) return@launch
+
+            val progress = CompletionProgressNotifier.begin(project, CodeGPTBundle.get("requestProgress.rename"))
+            try {
+                val lookupCompletion = service<CompletionService>()
+                    .getLookupCompletion(LookupCompletionParameters(code))
+                if (lookupCompletion.isNotEmpty()) {
+                    addCompletionLookupValues(newLookup, lookupCompletion)
                 }
+            } catch (ex: Exception) {
+                logger.error("Something went wrong while requesting completion lookup values.", ex)
+            } finally {
+                progress.close()
             }
         }
     }
+
+    private fun isNameLookupEnabled(): Boolean = ConfigurationSettings.getState().methodNameGenerationEnabled &&
+        CompletionService.isRequestAllowed(FeatureType.CHAT) && CompletionService.isRequestAllowed(FeatureType.LOOKUP)
 
     private fun addCompletionLookupValues(lookup: LookupImpl, response: String) {
         val values = response.split(",".toRegex())

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit.engine
 
 import com.intellij.openapi.application.runInEdt
@@ -28,7 +30,7 @@ class ProxyAIApplyStrategy : ApplyStrategy {
 
         coroutineScope.launch {
             runInEdt {
-                ctx.inlay.setThinkingVisible(true, CodeGPTBundle.get("inlineEdit.applying"))
+                ctx.inlay.setThinkingVisible(true, CodeGPTBundle.get("requestProgress.apply"))
             }
 
             val merged = try {

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.conversations.message;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
@@ -39,6 +41,18 @@ public class Message {
   public Message(@JsonProperty("prompt") String prompt) {
     this.id = UUID.randomUUID();
     this.prompt = prompt;
+  }
+
+  public Message copyForBranch() {
+    var copy = new Message(prompt, response);
+    copy.referencedFilePaths = referencedFilePaths == null ? null : List.copyOf(referencedFilePaths);
+    copy.conversationsHistoryIds = conversationsHistoryIds == null ? null : List.copyOf(conversationsHistoryIds);
+    copy.imageFilePath = imageFilePath;
+    copy.webSearchIncluded = webSearchIncluded;
+    copy.personaName = personaName;
+    copy.setToolCalls(toolCalls);
+    copy.setToolCallResults(toolCallResults);
+    return copy;
   }
 
   public UUID getId() {

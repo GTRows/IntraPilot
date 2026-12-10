@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom
 
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -50,6 +52,11 @@ class CustomServiceFormTabbedPane(
         super.setEnabled(enabled)
         headersTable.isEnabled = enabled
         bodyTable.isEnabled = enabled
+    }
+
+    internal fun onRequestChanged(listener: () -> Unit) {
+        headersTable.model.addTableModelListener { listener() }
+        bodyTable.model.addTableModelListener { listener() }
     }
 
     private fun createHeadersTable(headers: Map<String, String>): JBTable {

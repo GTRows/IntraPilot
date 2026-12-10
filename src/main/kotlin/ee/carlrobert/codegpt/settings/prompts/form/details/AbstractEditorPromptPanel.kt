@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form.details
 
 import com.intellij.openapi.Disposable
@@ -35,7 +37,7 @@ abstract class AbstractEditorPromptPanel(
     private fun createEditor(): Editor {
         return service<EditorFactory>()
             .run {
-                createEditor(createDocument(details.instructions ?: ""))
+                createEditor(createDocument(StringUtil.convertLineSeparators(details.instructions ?: "")))
             }
             .apply {
                 settings.additionalLinesCount = 0

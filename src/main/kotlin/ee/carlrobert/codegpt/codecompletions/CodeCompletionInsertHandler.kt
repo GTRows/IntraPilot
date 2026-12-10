@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
 import com.intellij.codeInsight.inline.completion.InlineCompletionInsertEnvironment
@@ -10,10 +12,8 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.TextRange
 import ee.carlrobert.codegpt.CodeGPTKeys
 import ee.carlrobert.codegpt.autoimport.AutoImportOrchestrator
-import ee.carlrobert.codegpt.codecompletions.edit.GrpcClientService
 import ee.carlrobert.codegpt.nextedit.NextEditCoordinator
 import ee.carlrobert.codegpt.nextedit.NextEditDiffViewer
-import ee.carlrobert.service.NextEditResponse
 import kotlinx.coroutines.*
 
 class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
@@ -53,12 +53,7 @@ class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
         CodeGPTKeys.RECENT_COMPLETION_TEXT.set(editor, completion)
         CodeGPTKeys.RECENT_COMPLETION_RANGE.set(editor, TextRange(start, caretOffset))
 
-        val responseId = CodeGPTKeys.LAST_COMPLETION_RESPONSE_ID.get(editor)
-        if (responseId != null) {
-            editor.project?.service<GrpcClientService>()
-                ?.acceptCodeCompletion(responseId, completion)
-            CodeGPTKeys.LAST_COMPLETION_RESPONSE_ID.set(editor, null)
-        }
+
     }
 
     private fun showImportDiffViewer(
@@ -66,12 +61,7 @@ class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
         oldRevision: String,
         contentWithImports: String
     ) {
-        val importResponse = NextEditResponse.newBuilder()
-            .setId("import-${System.currentTimeMillis()}")
-            .setOldRevision(oldRevision)
-            .setNextRevision(contentWithImports)
-            .build()
+        NextEditDiffViewer.displayNextEdit(editor, contentWithImports)
 
-        NextEditDiffViewer.displayNextEdit(editor, importResponse)
     }
 }

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
@@ -5,7 +7,6 @@ import com.fasterxml.jackson.core.type.TypeReference
 import com.intellij.openapi.components.*
 import com.intellij.util.xmlb.annotations.OptionTag
 import ee.carlrobert.codegpt.codecompletions.InfillPromptTemplate
-import ee.carlrobert.codegpt.credentials.CredentialsStore
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.ServiceType
@@ -20,32 +21,15 @@ private const val DEFAULT_SERVICE_SETTINGS_NAME = "Default"
 const val DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE = 200_000L
 const val DEFAULT_CUSTOM_OPENAI_MAX_OUTPUT_TOKENS = 32_768L
 
-@Service
-@State(
-    name = "CodeGPT_CustomServiceSettings",
-    storages = [Storage("CodeGPT_CustomServiceSettings.xml")]
-)
-@Deprecated("Migrate to CustomServicesSettings")
-class CustomServiceSettings :
-    SimplePersistentStateComponent<CustomServiceSettingsState>(CustomServiceSettingsState()) {
-
-    override fun loadState(state: CustomServiceSettingsState) {
-        if (state.url != null || state.body.isNotEmpty() || state.headers.isNotEmpty()) {
-            super.loadState(this.state.apply {
-                // Migrate old settings
-                template = state.template
-                chatCompletionSettings.url = state.url
-                chatCompletionSettings.body = state.body
-                chatCompletionSettings.headers = state.headers
-                url = null
-                body = mutableMapOf()
-                headers = mutableMapOf()
-            })
-        } else {
-            super.loadState(state)
-        }
-    }
+data class DetectedModelContext(val endpoint: String, val model: String, val tokens: Long) {
+    internal fun matches(endpoint: String?, model: String?): Boolean =
+        this.endpoint == endpoint?.trim() && this.model == model?.trim() && tokens in 1L..Int.MAX_VALUE.toLong()
 }
+
+internal fun Map<String, Any>.configuredOutputLimits(): List<Long> =
+    listOf("max_tokens", "maxTokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens").mapNotNull { key ->
+        get(key)?.let { (it as? Number)?.toLong() ?: it.toString().toLongOrNull() }
+    }
 
 @Service
 @State(
@@ -55,72 +39,12 @@ class CustomServiceSettings :
 class CustomServicesSettings :
     SimplePersistentStateComponent<CustomServicesState>(CustomServicesState()) {
 
-    override fun initializeComponent() {
-        super.initializeComponent()
-        val oldSettingsService = serviceOrNull<CustomServiceSettings>()
 
-        // This line checks if the legacy API key exists to determine if migration of old settings is needed
-        val oldApiKey =
-            CredentialsStore.getCredential(CredentialsStore.CredentialKey.CustomServiceApiKeyLegacy)
 
-        if (oldSettingsService != null && oldApiKey != null) {
-            val migrated = CustomServiceSettingsState().apply { copyFrom(oldSettingsService.state) }
-            state.services.clear()
-            state.services.add(migrated)
-
-            CredentialsStore.setCredential(
-                CredentialsStore.CredentialKey.CustomServiceApiKeyLegacy,
-                null
-            )
-
-            oldSettingsService.state.apply {
-                template = CustomServiceTemplate.OPENAI
-                chatCompletionSettings = chatCompletionSettings.apply {
-                    url = ""
-                    headers = mutableMapOf()
-                    body = mutableMapOf()
-                }
-                codeCompletionSettings = codeCompletionSettings.apply {
-                    codeCompletionsEnabled = false
-                    parseResponseAsChatCompletions = false
-                    infillTemplate = InfillPromptTemplate.OPENAI
-                    url = ""
-                    headers = mutableMapOf()
-                    body = mutableMapOf()
-                }
-                url = null
-                body = mutableMapOf()
-                headers = mutableMapOf()
-            }
-        }
-
-        state.services.forEach { svc ->
-            if (svc.id.isNullOrBlank()) {
-                svc.id = UUID.randomUUID().toString()
-            }
-        }
-
-        runCatching {
-            val services = state.services.filter { !it.id.isNullOrBlank() }
-            val groups = services.groupBy { it.name ?: "" }
-            services.forEach { svc ->
-                val id = svc.id ?: return@forEach
-                val name = svc.name ?: return@forEach
-                val unique = name.isNotEmpty() && (groups[name]?.size == 1)
-                if (unique) {
-                    val idKey = CredentialsStore.CredentialKey.CustomServiceApiKeyById(id)
-                    val hasId = !CredentialsStore.getCredential(idKey).isNullOrEmpty()
-                    if (!hasId) {
-                        val legacy = CredentialsStore.getCredential(
-                            CredentialsStore.CredentialKey.CustomServiceApiKey(name)
-                        )
-                        if (!legacy.isNullOrEmpty()) {
-                            CredentialsStore.setCredential(idKey, legacy)
-                        }
-                    }
-                }
-            }
-        }
+    override fun loadState(state: CustomServicesState) {
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
+        super.loadState(state)
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
     }
 
     fun customServiceStateForFeatureType(featureType: FeatureType): CustomServiceSettingsState {
@@ -158,8 +82,12 @@ class CustomServicesState(
 class CustomServiceSettingsState : BaseState() {
     var id by string(UUID.randomUUID().toString())
     var name by string(DEFAULT_SERVICE_SETTINGS_NAME)
-    var template by enum(CustomServiceTemplate.OPENAI)
+    var template by enum(CustomServiceTemplate.INTERNAL)
     var contextWindowSize by property(DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE)
+    var useDetectedContext by property(true)
+    var detectedContextTokens by property(0L)
+    var detectedContextModel by string()
+    var detectedContextEndpoint by string()
     var chatCompletionSettings by property(CustomServiceChatCompletionSettingsState())
     var codeCompletionSettings by property(CustomServiceCodeCompletionSettingsState())
 
@@ -172,35 +100,46 @@ class CustomServiceSettingsState : BaseState() {
     @get:OptionTag(converter = MapConverter::class)
     @Deprecated("", ReplaceWith("this.chatCompletionSettings.body"))
     var body by map<String, Any>()
+
+    internal fun detectedContext(): DetectedModelContext? {
+        val endpoint = detectedContextEndpoint ?: return null
+        val model = detectedContextModel ?: return null
+        return DetectedModelContext(endpoint, model, detectedContextTokens).takeIf {
+            it.matches(chatCompletionSettings.url, chatCompletionSettings.body["model"] as? String)
+        }
+    }
+
+    internal fun detectedContextFor(model: String): Long? =
+        detectedContext()?.takeIf { useDetectedContext && it.model == model.trim() }?.tokens
 }
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 class CustomServiceChatCompletionSettingsState : BaseState() {
-    var url by string(CustomServiceChatCompletionTemplate.OPENAI.url)
+    var url by string(CustomServiceChatCompletionTemplate.INTERNAL.url)
     var headers by map<String, String>()
 
     @get:OptionTag(converter = MapConverter::class)
     var body by map<String, Any>()
 
     init {
-        headers.putAll(CustomServiceChatCompletionTemplate.OPENAI.headers)
-        body.putAll(CustomServiceChatCompletionTemplate.OPENAI.body)
+        headers.putAll(CustomServiceChatCompletionTemplate.INTERNAL.headers)
+        body.putAll(CustomServiceChatCompletionTemplate.INTERNAL.body)
     }
 }
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 class CustomServiceCodeCompletionSettingsState : BaseState() {
-    var codeCompletionsEnabled by property(true)
+    var codeCompletionsEnabled by property(false)
     var parseResponseAsChatCompletions by property(false)
     var infillTemplate by enum(InfillPromptTemplate.OPENAI)
-    var url by string(CustomServiceCodeCompletionTemplate.OPENAI.url)
+    var url by string(CustomServiceCodeCompletionTemplate.INTERNAL.url)
     var headers by map<String, String>()
 
     @get:OptionTag(converter = MapConverter::class)
     var body by map<String, Any>()
 
     init {
-        headers.putAll(CustomServiceCodeCompletionTemplate.OPENAI.headers)
-        body.putAll(CustomServiceCodeCompletionTemplate.OPENAI.body)
+        headers.putAll(CustomServiceCodeCompletionTemplate.INTERNAL.headers)
+        body.putAll(CustomServiceCodeCompletionTemplate.INTERNAL.body)
     }
 }

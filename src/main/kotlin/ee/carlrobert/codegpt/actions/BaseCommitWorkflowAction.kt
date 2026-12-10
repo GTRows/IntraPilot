@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions
 
 import com.intellij.notification.Notification
@@ -6,11 +8,11 @@ import com.intellij.notification.Notifications
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diff.impl.patch.IdeaTextPatchBuilder
 import com.intellij.openapi.diff.impl.patch.UnifiedDiffWriter
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.DumbAwareAction
@@ -19,21 +21,26 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vcs.VcsDataKeys
 import com.intellij.openapi.vcs.changes.Change
 import com.intellij.vcs.commit.CommitWorkflowUi
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier
 import ee.carlrobert.codegpt.completions.CompletionError
+import ee.carlrobert.codegpt.completions.CommitMessageCompletionParameters
 import ee.carlrobert.codegpt.completions.CompletionStreamEventListener
 import ee.carlrobert.codegpt.completions.CompletionService
+import ee.carlrobert.codegpt.settings.models.ModelSettingsConfigurable
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.ui.OverlayUtil
-import ee.carlrobert.codegpt.util.CommitWorkflowChanges
+import ee.carlrobert.codegpt.util.GitUtil
 import ee.carlrobert.codegpt.util.GitUtil.getProjectRepository
 import ee.carlrobert.codegpt.util.ThinkingOutputParser
 import git4idea.repo.GitRepository
 import java.io.StringWriter
 import java.nio.file.Path
 
-abstract class BaseCommitWorkflowAction : DumbAwareAction() {
+abstract class BaseCommitWorkflowAction(
+    private val feature: FeatureType = FeatureType.COMMIT_MESSAGE,
+) : DumbAwareAction() {
 
     companion object {
         const val MAX_TOKEN_COUNT_WARNING: Int = 16392
@@ -44,23 +51,50 @@ abstract class BaseCommitWorkflowAction : DumbAwareAction() {
     abstract fun performAction(
         project: Project,
         commitWorkflowUi: CommitWorkflowUi,
-        gitDiff: String
+        gitDiff: String,
+        includedChanges: List<Change>,
     )
 
     override fun update(event: AnActionEvent) {
-        val commitWorkflowUi = event.getData(VcsDataKeys.COMMIT_WORKFLOW_UI) ?: return
-        val requestAllowed = CompletionService.isRequestAllowed(FeatureType.COMMIT_MESSAGE)
-        runInEdt {
-            event.presentation.isEnabled =
-                requestAllowed && CommitWorkflowChanges(commitWorkflowUi).isFilesSelected
-            event.presentation.text = getTitle(commitWorkflowUi)
+        val workflow = event.getData(VcsDataKeys.COMMIT_WORKFLOW_UI)
+        val requestAllowed = missingModelFeatures().isEmpty()
+        event.presentation.isEnabled = workflow != null && workflow.getIncludedChanges().isNotEmpty()
+        if (workflow != null) {
+            event.presentation.text = getTitle(workflow)
         }
+        event.presentation.description = if (requestAllowed) null else "Open IntraPilot Models to configure the required model"
     }
+
+    protected open fun missingModelFeatures(): List<FeatureType> =
+        listOf(feature).filterNot { CompletionService.isRequestAllowed(it) }
 
     override fun actionPerformed(event: AnActionEvent) {
         val project: Project = event.project ?: return
         val commitWorkflowUi = event.getData(VcsDataKeys.COMMIT_WORKFLOW_UI) ?: return
-        val includedChanges = commitWorkflowUi.getIncludedChanges()
+        val includedChanges = commitWorkflowUi.getIncludedChanges().toList()
+        if (includedChanges.isEmpty()) return
+        val missingFeatures = missingModelFeatures()
+        if (missingFeatures.isNotEmpty()) {
+            val roles = missingFeatures.joinToString(", ") {
+                when (it) {
+                    FeatureType.COMMIT_MESSAGE -> "Commit messages"
+                    FeatureType.CHAT -> "Chat"
+                    else -> it.name
+                }
+            }
+            if (Messages.showOkCancelDialog(
+                    project,
+                    "Choose an approved model for $roles in IntraPilot Models, then run this action again.",
+                    "IntraPilot Model Setup",
+                    "Open Models",
+                    "Cancel",
+                    Messages.getInformationIcon()
+                ) == Messages.OK
+            ) {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, ModelSettingsConfigurable::class.java)
+            }
+            return
+        }
 
         object : Task.Backgroundable(project, "Preparing Commit Diff", true) {
             private var gitDiff: String? = null
@@ -80,14 +114,19 @@ abstract class BaseCommitWorkflowAction : DumbAwareAction() {
                     return
                 }
 
-                performAction(project, commitWorkflowUi, diff)
+                if (project.isDisposed || missingModelFeatures().isNotEmpty()) return
+                try {
+                    performAction(project, commitWorkflowUi, diff, includedChanges)
+                } catch (_: IllegalStateException) {
+                    onThrowable(IllegalStateException("The selected IntraPilot model is unavailable for this action."))
+                }
             }
 
             override fun onThrowable(error: Throwable) {
                 Notifications.Bus.notify(
                     Notification(
                         "proxyai.notification.group",
-                        "ProxyAI",
+                        "IntraPilot",
                         error.message ?: "Unable to create git diff",
                         NotificationType.ERROR
                     ),
@@ -98,7 +137,7 @@ abstract class BaseCommitWorkflowAction : DumbAwareAction() {
     }
 
     override fun getActionUpdateThread(): ActionUpdateThread {
-        return ActionUpdateThread.BGT
+        return ActionUpdateThread.EDT
     }
 
     private fun getDiff(project: Project, includedChanges: List<Change>): String {
@@ -119,6 +158,7 @@ abstract class BaseCommitWorkflowAction : DumbAwareAction() {
         includedChanges: List<Change>,
         repositoryPath: Path
     ): String = runCatching {
+        GitUtil.requireProjectChanges(project, includedChanges)
         val filePatches = IdeaTextPatchBuilder.buildPatch(
             project,
             includedChanges,
@@ -150,12 +190,23 @@ class CommitMessageEventListener(
 
     private val messageBuilder = StringBuilder()
     private val thinkingOutputParser = ThinkingOutputParser()
+    private var progress: AutoCloseable? = null
 
-    override fun onOpen() {
-        withCommitMessageUi {
-            it.startLoading()
+    fun submit(params: CommitMessageCompletionParameters) {
+        progress = CompletionProgressNotifier.begin(
+            project,
+            CodeGPTBundle.get("requestProgress.commitMessage")
+        )
+        withCommitMessageUi { it.startLoading() }
+        try {
+            service<CompletionService>().getCommitMessage(params, this)
+        } catch (ex: Exception) {
+            stopLoading()
+            throw ex
         }
     }
+
+    override fun onOpen() = Unit
 
     override fun onMessage(message: String) {
         val processedChunk = thinkingOutputParser.processChunk(message)
@@ -183,7 +234,7 @@ class CommitMessageEventListener(
         Notifications.Bus.notify(
             Notification(
                 "proxyai.notification.group",
-                "ProxyAI",
+                "IntraPilot",
                 error.message,
                 NotificationType.ERROR
             )
@@ -196,10 +247,8 @@ class CommitMessageEventListener(
     }
 
     private fun stopLoading() {
-        withCommitMessageUi {
-            it.stopLoading()
-            CompletionProgressNotifier.update(project, false)
-        }
+        progress?.close()
+        withCommitMessageUi { it.stopLoading() }
     }
 
     private fun updateCommitMessage(message: String?) {

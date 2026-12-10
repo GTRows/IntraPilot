@@ -1,64 +1,18 @@
 # IntraPilot
 
-![IntraPilot](src/main/resources/META-INF/pluginIcon.svg)
+<!-- Modified by the IntraPilot contributors. -->
 
-An independent JetBrains assistant fork targeting approved organization-hosted
-model servers. Based on [ProxyAI](https://github.com/carlrobertoh/ProxyAI).
+IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
-**Development foundation only. The inherited runtime is not yet converted and
-must not be installed or launched on confidential projects.**
+- Ask about your code in Chat and continue previous conversations.
+- Search and read project files with Agent. Review and approve proposed edits in the IDE.
+- Use local Skills and delegate read-only investigation to Explorer.
+- Configure editor autocomplete with an approved model.
 
-## Required product behavior
+See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Security](docs/pages/privacy.mdx) for what the plugin sends and stores.
 
-- Connect only to explicitly approved internal model servers, including Qwen.
-- Free distribution; no paid-plugin licensing calls.
-- Optional token-authenticated read-only internal Bitbucket connection; no Bitbucket Cloud.
-- Separate inline edit/completion/next-edit switches, initially disabled.
-- Independent controls for all user features; mandatory security rules remain enforced.
-- Local recorded token totals, input/output summaries, daily Usage charts, and model/feature breakdown with explicit missing-data coverage.
-- No public cloud/free-model providers or fallback.
-- No model inference, model weights, or model server running on the workstation.
-- No telemetry, analytics, remote crash reports, account sync, or plugin-owned
-  update requests.
-- Retain project file reading/search, approved edits/diff previews, IDE
-  diagnostics, chat, agents, and task tracking.
-- Exclude web search/fetch, Context7, remote MCP, external agents, arbitrary shell
-  execution, and project run/debug execution from the first release.
-- Invalid policy, server, or model configuration stops the action.
+IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-These are acceptance requirements, not claims about the inherited code.
-Deployment network restrictions and verification of the internal model gateway
-are required independently of the plugin.
+## License
 
-## Project documents
-
-- [Design](docs/INTERNAL_ONLY_DESIGN.md)
-- [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
-- [Current status](docs/STATUS.md)
-- [Security and release acceptance](SECURITY.md)
-- [Contributor instructions](AGENTS.md)
-- [AI Base development tooling](docs/DEVELOPMENT.md)
-- [Empty example deployment policy](config/internal-model-policy.example.json)
-
-## Verify the foundation
-
-Run `python scripts/verify-bootstrap.py` and `git diff --check`.
-This verifies project metadata, icons, documentation, and the initial blocker;
-it does not build or launch the inherited plugin or prove network confinement.
-
-`STARTUP_BLOCKED` initially stops all Gradle execution. After source conversion
-and review, validation builds may proceed while `RELEASE_BLOCKED` still prevents
-signing/publication. No bypass flag is provided. Fork GitHub Actions is disabled.
-
-## Distribution target
-
-JetBrains Marketplace publication and a reviewed offline ZIP, after complete
-security conversion, runtime observation, package review, and Plugin Verifier.
-Host-IDE Marketplace installation/update traffic is separate from plugin runtime
-traffic and must be controlled separately in restricted deployments.
-
-## License and origin
-
-Apache-2.0. ProxyAI Copyright 2023 Carl-Robert Linnupuu.
-See [LICENSE](LICENSE), [NOTICE](NOTICE), and notices in inherited source.
-This is an independent fork, not an upstream-endorsed ProxyAI release.
+IntraPilot is an independent fork of [ProxyAI 3.8.1](https://github.com/carlrobertoh/ProxyAI/releases/tag/3.8.1). ProxyAI copyright 2023 Carl-Robert Linnupuu. See [Apache-2.0](LICENSE) and [NOTICE](NOTICE).

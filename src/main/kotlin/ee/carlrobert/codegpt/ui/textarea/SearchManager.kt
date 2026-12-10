@@ -1,9 +1,11 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.psi.codeStyle.MinusculeMatcher
-import ee.carlrobert.codegpt.settings.configuration.ContextSuggestionSettings
+import ee.carlrobert.codegpt.integrations.IntegrationContextAction
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupActionItem
@@ -11,7 +13,6 @@ import ee.carlrobert.codegpt.ui.textarea.lookup.LookupGroupItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatchers
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.ImageActionItem
-import ee.carlrobert.codegpt.ui.textarea.lookup.action.WebActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.git.IncludeCurrentChangesActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.group.*
@@ -32,6 +33,7 @@ class SearchManager(
 ) {
     private val fileSearchProvider = NativeFileSearchProvider(project)
     private val filesGroupItem = FilesGroupItem(project, tagManager, fileSearchProvider)
+    private val symbolsGroup = ComposerSymbolsGroup(project)
     private var cachedSearchText: String = ""
     private var cachedSearchResults: List<LookupActionItem> = emptyList()
 
@@ -54,21 +56,22 @@ class SearchManager(
 
     private fun getAgentGroups() = listOfNotNull(
         filesGroupItem,
+        symbolsGroup,
         if (GitFeatureAvailability.isAvailable) GitGroupItem(project) else null,
-        MCPGroupItem(tagManager),
         DiagnosticsGroupItem(tagManager),
-        ImageActionItem(project, tagManager)
+        ImageActionItem(project, tagManager),
+        IntegrationContextAction()
     ).filter { it.enabled }
 
     private fun getAllGroups() = listOfNotNull(
         filesGroupItem,
+        symbolsGroup,
         if (GitFeatureAvailability.isAvailable) GitGroupItem(project) else null,
         HistoryGroupItem(),
         PersonasGroupItem(tagManager),
-        MCPGroupItem(tagManager),
         DiagnosticsGroupItem(tagManager),
-        WebActionItem(tagManager),
-        ImageActionItem(project, tagManager)
+        ImageActionItem(project, tagManager),
+        IntegrationContextAction()
     ).filter { it.enabled }
 
     suspend fun performInstantSearch(searchText: String): List<LookupActionItem> {
@@ -80,8 +83,8 @@ class SearchManager(
         }
 
         val lightGroups = groups
-            .filterNot { it is FilesGroupItem || it is GitGroupItem }
-            .filterNot { it is WebActionItem || it is ImageActionItem }
+            .filterNot { it is FilesGroupItem || it is GitGroupItem || it is ComposerSymbolsGroup }
+            .filterNot { it is ImageActionItem }
 
         lightGroups.forEach { group ->
             try {
@@ -94,13 +97,6 @@ class SearchManager(
                 throw e
             } catch (e: Exception) {
                 logger.error("Error getting instant results from ${group::class.simpleName}", e)
-            }
-        }
-
-        if (featureType != FeatureType.INLINE_EDIT && featureType != FeatureType.AGENT) {
-            val webAction = WebActionItem(tagManager)
-            if (webAction.enabled()) {
-                results.add(webAction)
             }
         }
 
@@ -143,6 +139,9 @@ class SearchManager(
             }.flatMap { it.await() }
         }
 
+    suspend fun searchSymbols(searchText: String): List<LookupActionItem> =
+        if (featureType == FeatureType.INLINE_EDIT) emptyList() else symbolsGroup.getLookupItems(searchText)
+
     fun mergeResults(
         primaryResults: List<LookupActionItem>,
         secondaryResults: List<LookupActionItem>,
@@ -184,7 +183,7 @@ class SearchManager(
     suspend fun performGlobalSearch(searchText: String): List<LookupActionItem> {
         val instant = performInstantSearch(searchText)
         val fileResults = performFileSearch(searchText)
-        val earlyResults = mergeResults(fileResults, instant, searchText)
+        val earlyResults = mergeResults(fileResults, instant + searchSymbols(searchText), searchText)
         val deferredResults = performDeferredHeavySearch(searchText)
         return mergeResults(earlyResults, deferredResults, searchText)
     }
@@ -203,7 +202,7 @@ class SearchManager(
         }
             .sortedByDescending { it.second }
             .map { it.first }
-            .take(ContextSuggestionSettings.maxLookupResults())
+            .take(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
     }
 
     private fun createMatcher(searchText: String): MinusculeMatcher {
@@ -216,13 +215,7 @@ class SearchManager(
         matcher: MinusculeMatcher
     ): Int {
         return when (result) {
-            is WebActionItem -> {
-                if (searchText.contains("web", ignoreCase = true)) {
-                    100
-                } else {
-                    Int.MIN_VALUE
-                }
-            }
+
 
             is FileActionItem -> {
                 maxOf(
@@ -251,6 +244,8 @@ class SearchManager(
 
             is FolderActionItem ->
                 "folder:${result.folder.path}"
+
+            is ComposerSymbolActionItem -> "symbol:${result.symbolKey}"
 
             else -> "${result::class.qualifiedName}:${result.displayName}"
         }

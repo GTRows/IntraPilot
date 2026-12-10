@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
 import ai.koog.agents.snapshot.feature.AgentCheckpointData
@@ -240,7 +242,7 @@ internal class AgentSessionTimelineController(
                     return@runInEdt
                 }
 
-                val seededConversation = payload.conversation
+                val seededConversation = payload.conversation.apply { isTemporary = agentSession.conversation.isTemporary }
                 val newSession = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
                     conversation = seededConversation,
@@ -771,7 +773,7 @@ internal class AgentSessionTimelineController(
             }
 
             runInEdt {
-                val seededConversation = payload.conversation
+                val seededConversation = payload.conversation.apply { isTemporary = agentSession.conversation.isTemporary }
                 val newSession = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
                     conversation = seededConversation,

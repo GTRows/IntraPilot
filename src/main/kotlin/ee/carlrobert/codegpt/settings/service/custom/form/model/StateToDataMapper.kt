@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom.form.model
 
 import ee.carlrobert.codegpt.credentials.CredentialsStore
@@ -19,6 +21,8 @@ fun CustomServiceSettingsState.mapToData(): CustomServiceSettingsData =
             CredentialsStore.getCredential(CredentialsStore.CredentialKey.CustomServiceApiKeyById(id!!))
         else null,
         contextWindowSize = contextWindowSize,
+        useDetectedContext = useDetectedContext,
+        detectedContext = detectedContext(),
         chatCompletionSettings = chatCompletionSettings.mapToData(),
         codeCompletionSettings = codeCompletionSettings.mapToData()
     )

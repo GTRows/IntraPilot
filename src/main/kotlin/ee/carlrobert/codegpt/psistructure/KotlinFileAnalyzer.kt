@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.psistructure
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.roots.PackageIndex
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiJavaFile
@@ -52,6 +55,8 @@ class KotlinFileAnalyzer(
     }
 
     private fun getDependencyFqNames(file: PsiElement): List<String> {
+        val virtualFile = file.containingFile?.virtualFile ?: return emptyList()
+        if (!ModelFileAccess.isAllowed(virtualFile)) return emptyList()
         val types = mutableListOf<String>()
         when (file) {
             is KtFile -> PsiTreeUtil.findChildrenOfType(file, KtClassOrObject::class.java)

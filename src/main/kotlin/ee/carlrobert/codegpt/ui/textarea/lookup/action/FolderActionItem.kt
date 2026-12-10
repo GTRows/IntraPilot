@@ -20,7 +20,13 @@ class FolderActionItem(
 
     override fun setPresentation(element: LookupElement, presentation: LookupElementPresentation) {
         super.setPresentation(element, presentation)
-        presentation.typeText = contextSuggestionTypeText(project, folder)
+
+        val projectDir = project.guessProjectDir()
+        presentation.typeText = if (projectDir != null) {
+            VfsUtil.getRelativePath(folder, projectDir) ?: folder.path
+        } else {
+            folder.path
+        }
         presentation.isTypeGrayed = true
     }
 

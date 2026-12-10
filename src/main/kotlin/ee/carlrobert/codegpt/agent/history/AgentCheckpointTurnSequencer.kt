@@ -1,8 +1,7 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.history
 
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import ai.koog.prompt.message.Message as PromptMessage
 
 object AgentCheckpointTurnSequencer {
@@ -93,7 +92,7 @@ object AgentCheckpointTurnSequencer {
                         }
 
                         flushTurn()
-                        if (isHiddenUserMessage(message, projectInstructions)) {
+                        if (shouldHideInAgentToolWindow(message, projectInstructions)) {
                             currentPrompt = null
                             currentUserNonSystemMessageCount = 0
                             return@forEachIndexed
@@ -165,35 +164,5 @@ object AgentCheckpointTurnSequencer {
     fun isSyntheticTimelineUserMessage(message: PromptMessage.User): Boolean {
         val normalized = message.content.lowercase()
         return normalized.contains("haven't created a todo list yet")
-    }
-
-    private fun isHiddenUserMessage(
-        message: PromptMessage.User,
-        projectInstructions: String?
-    ): Boolean {
-        return isCacheableInstructionMessage(message) ||
-                isProjectInstructionsMessage(message.content, projectInstructions)
-    }
-
-    private fun isCacheableInstructionMessage(message: PromptMessage.User): Boolean {
-        val cacheable = message.metaInfo.metadata
-            ?.get("cacheable")
-            ?.jsonPrimitive
-            ?: return false
-        return cacheable.booleanOrNull ?: (cacheable.contentOrNull?.equals(
-            "true",
-            ignoreCase = true
-        ) == true)
-    }
-
-    private fun isProjectInstructionsMessage(text: String, projectInstructions: String?): Boolean {
-        if (projectInstructions.isNullOrBlank()) {
-            return false
-        }
-        return normalize(text) == normalize(projectInstructions)
-    }
-
-    private fun normalize(value: String): String {
-        return value.replace("\\s+".toRegex(), " ").trim()
     }
 }

@@ -1,22 +1,19 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.codeInsight.inline.completion.*
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionGrayTextElement
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSingleSuggestion
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSuggestion
+import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
-import ee.carlrobert.codegpt.CodeGPTKeys.REMAINING_CODE_COMPLETION
+import com.intellij.openapi.editor.EditorKind
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.completions.CancellableRequest
-import ee.carlrobert.codegpt.settings.service.FeatureType
-import ee.carlrobert.codegpt.settings.models.ModelSettings
-import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTServiceSettings
-import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
-import ee.carlrobert.codegpt.settings.service.inception.InceptionSettings
-import ee.carlrobert.codegpt.settings.service.llama.LlamaSettings
-import ee.carlrobert.codegpt.settings.service.mistral.MistralSettings
-import ee.carlrobert.codegpt.settings.service.ollama.OllamaSettings
-import ee.carlrobert.codegpt.settings.service.openai.OpenAISettings
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
+import ee.carlrobert.codegpt.settings.configuration.InlineHelpTrigger
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -42,42 +39,58 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
         get() = CodeCompletionProviderPresentation()
 
     override fun shouldBeForced(request: InlineCompletionRequest): Boolean {
-        return request.event is InlineCompletionEvent.DirectCall || tryFindCache(request) != null
+        return isCommentTyping(request.event) && tryFindCache(request) != null
     }
 
     override suspend fun getSuggestionDebounced(request: InlineCompletionRequest): InlineCompletionSuggestion {
         val editor = request.editor
+        val stamp = editor.document.modificationStamp
+        if (!isCurrentCommentRequest(request, stamp)) {
+            return InlineCompletionSingleSuggestion.build(elements = emptyFlow())
+        }
+        if (runCatching { ModelFileAccess.requireAllowed(editor.document) }.isFailure) {
+            currentCallRef.getAndSet(null)?.cancel()
+            editor.project?.service<CodeCompletionCacheService>()?.clear()
+            return InlineCompletionSingleSuggestion.build(elements = emptyFlow())
+        }
         val project =
             editor.project ?: return InlineCompletionSingleSuggestion.build(elements = emptyFlow())
 
         return InlineCompletionSingleSuggestion.build(elements = channelFlow {
+            if (!isCurrentCommentRequest(request, stamp)) return@channelFlow
+            currentCallRef.getAndSet(null)?.cancel()
+            val cacheValue = tryFindCache(request)
+            if (cacheValue != null) {
+                trySend(InlineCompletionGrayTextElement(cacheValue))
+                return@channelFlow
+            }
+
+            val progress = CompletionProgressNotifier.begin(
+                project,
+                CodeGPTBundle.get("requestProgress.codeCompletion")
+            )
             try {
-                currentCallRef.getAndSet(null)?.cancel()
-                val remainingCodeCompletion = REMAINING_CODE_COMPLETION.get(editor)
-                if (remainingCodeCompletion != null && request.event is InlineCompletionEvent.DirectCall) {
-                    REMAINING_CODE_COMPLETION.set(editor, null)
-                    trySend(InlineCompletionGrayTextElement(remainingCodeCompletion.partialCompletion))
-                    return@channelFlow
-                }
-
-                val cacheValue = tryFindCache(request)
-                if (cacheValue != null) {
-                    REMAINING_CODE_COMPLETION.set(editor, null)
-                    trySend(InlineCompletionGrayTextElement(cacheValue))
-                    return@channelFlow
-                }
-
-                CompletionProgressNotifier.update(project, true)
-
                 val eventListener = CodeCompletionEventListener(request.editor, this)
                 val infillRequest = InfillRequestUtil.buildInfillRequest(request)
+                if (!isCurrentCommentRequest(request, stamp)) return@channelFlow
                 val call = service<CodeCompletionService>().getCodeCompletionAsync(
                     infillRequest,
-                    eventListener
+                    eventListener,
+                    eventListener.requestVersion
                 )
-                currentCallRef.set(call)
+                val cancelSuggestion = CancellableRequest {
+                    channel.close()
+                    call.cancel()
+                }
+                currentCallRef.getAndSet(cancelSuggestion)?.cancel()
+                try {
+                    awaitClose()
+                } finally {
+                    currentCallRef.compareAndSet(cancelSuggestion, null)
+                    call.cancel()
+                }
             } finally {
-                awaitClose { currentCallRef.getAndSet(null)?.cancel() }
+                progress.close()
             }
         })
     }
@@ -89,39 +102,35 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
     }
 
     override suspend fun getDebounceDelay(request: InlineCompletionRequest): Duration {
-        val force = request.event is InlineCompletionEvent.DirectCall
-        return if (!force) {
-            val debounceMs = CompletionTracker.calcDebounceTime(request.editor)
-            CompletionTracker.updateLastCompletionRequestTime(request.editor)
-            debounceMs.toDuration(DurationUnit.MILLISECONDS)
-        } else {
-            0.toDuration(DurationUnit.MILLISECONDS)
-        }
+        val debounceMs = CompletionTracker.calcDebounceTime(request.editor)
+        CompletionTracker.updateLastCompletionRequestTime(request.editor)
+        return debounceMs.toDuration(DurationUnit.MILLISECONDS)
     }
 
     override fun isEnabled(event: InlineCompletionEvent): Boolean {
-        val selectedService =
-            service<ModelSettings>().getServiceForFeature(FeatureType.CODE_COMPLETION)
-        val codeCompletionsEnabled = when (selectedService) {
-            ServiceType.PROXYAI -> service<CodeGPTServiceSettings>().state.codeCompletionSettings.codeCompletionsEnabled
-            ServiceType.OPENAI -> OpenAISettings.getCurrentState().isCodeCompletionsEnabled
-            ServiceType.CUSTOM_OPENAI -> service<CustomServicesSettings>()
-                .customServiceStateForFeatureType(FeatureType.CODE_COMPLETION)
-                .codeCompletionSettings.codeCompletionsEnabled
+        return isCommentTyping(event) && service<CodeCompletionService>().isCodeCompletionsEnabled()
+    }
 
-            ServiceType.LLAMA_CPP -> LlamaSettings.isCodeCompletionsPossible()
-            ServiceType.OLLAMA -> service<OllamaSettings>().state.codeCompletionsEnabled
-            ServiceType.MISTRAL -> MistralSettings.getCurrentState().isCodeCompletionsEnabled
-            ServiceType.INCEPTION -> service<InceptionSettings>().state.codeCompletionsEnabled
-            ServiceType.ANTHROPIC,
-            ServiceType.GOOGLE -> false
+    private fun isCurrentCommentRequest(request: InlineCompletionRequest, stamp: Long): Boolean = runReadAction {
+        val editor = request.editor
+        !editor.isDisposed && !editor.selectionModel.hasSelection() &&
+            editor.document.modificationStamp == stamp && editor.caretModel.offset == request.endOffset &&
+            isEnabled(request.event)
+    }
+
+    private fun isCommentTyping(event: InlineCompletionEvent): Boolean {
+        if (event !is InlineCompletionEvent.DocumentChange ||
+            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpTrigger != InlineHelpTrigger.LINE_COMMENTS
+        ) return false
+
+        val editor = event.editor
+        val typed = event.typing.typed
+        if (editor.isDisposed || editor.isViewer || editor.editorKind != EditorKind.MAIN_EDITOR ||
+            typed.isBlank() || '\n' in typed || '\r' in typed
+        ) return false
+
+        return runReadAction {
+            standaloneLineCommentIndent(editor, event.typing.range.endOffset, requireContent = true) != null
         }
-
-        if (!codeCompletionsEnabled) {
-            return false
-        }
-
-        return event is InlineCompletionEvent.DirectCall
-                || event is InlineCompletionEvent.DocumentChange
     }
 }

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.history
 
 import com.intellij.ui.components.JBScrollPane
@@ -26,6 +28,8 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
     private var onConversationSelected: ((Conversation?) -> Unit)? = null
     private var onConversationDoubleClicked: ((Conversation) -> Unit)? = null
     private var onConversationDeleted: ((Conversation) -> Unit)? = null
+    private var onConversationPinned: ((Conversation) -> Unit)? = null
+    private var onConversationArchived: ((Conversation) -> Unit)? = null
     private val conversationPanels = mutableMapOf<UUID, ChatHistoryItemPanel>()
 
     init {
@@ -39,8 +43,13 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
         conversations = newConversations
         rebuildItems()
 
-        previousSelection?.let { selected ->
-            conversations.find { it.id == selected.id }?.let { setSelectedConversation(it) }
+        if (previousSelection != null) {
+            val retained = conversations.find { it.id == previousSelection.id }
+            if (retained == null) {
+                selectedConversation = null
+            } else {
+                setSelectedConversation(retained)
+            }
         }
     }
 
@@ -70,6 +79,14 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
 
     fun setOnConversationDeleted(callback: (Conversation) -> Unit) {
         onConversationDeleted = callback
+    }
+
+    fun setOnConversationPinned(callback: (Conversation) -> Unit) {
+        onConversationPinned = callback
+    }
+
+    fun setOnConversationArchived(callback: (Conversation) -> Unit) {
+        onConversationArchived = callback
     }
 
     private fun setupItemsPanel() {
@@ -183,6 +200,8 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
                 },
                 onDoubleClicked = { onConversationDoubleClicked?.invoke(conversation) },
                 onDeleteClicked = { onConversationDeleted?.invoke(conversation) },
+                onPinClicked = { onConversationPinned?.invoke(conversation) },
+                onArchiveClicked = { onConversationArchived?.invoke(conversation) },
                 isSelected = isCurrentlySelected
             )
 

@@ -1,6 +1,16 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import com.intellij.diff.DiffContentFactory
+import com.intellij.diff.DiffManager
+import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -11,29 +21,30 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import ee.carlrobert.codegpt.agent.*
 import ee.carlrobert.codegpt.agent.ProxyAIAgent.loadProjectInstructions
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgentService
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgents
+import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointTurnSequencer
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
+import ee.carlrobert.codegpt.agent.rollback.RollbackResult
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
-import ee.carlrobert.codegpt.completions.ToolApprovalMode
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.conversations.message.QueuedMessage
-import ee.carlrobert.codegpt.mcp.McpTagStatusUpdater
 import ee.carlrobert.codegpt.psistructure.PsiStructureProvider
+import ee.carlrobert.codegpt.completions.ToolApprovalMode
 import ee.carlrobert.codegpt.settings.models.ModelSettings
+import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState
 import ee.carlrobert.codegpt.toolwindow.agent.ui.*
-import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.FileChangeSnapshot
 import ee.carlrobert.codegpt.toolwindow.chat.MessageBuilder
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository
@@ -54,11 +65,13 @@ import ee.carlrobert.codegpt.util.StringUtil.stripThinkingBlocks
 import ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import kotlinx.coroutines.*
+import java.awt.FlowLayout
 import java.util.*
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.JTabbedPane
 import ai.koog.prompt.message.Message as PromptMessage
 
 class AgentToolWindowTabPanel(
@@ -69,13 +82,6 @@ class AgentToolWindowTabPanel(
     companion object {
         private const val RECOVERED_CONVERSATION_RENDER_BATCH_SIZE = 6
     }
-
-    private data class RecoveredPendingToolCall(
-        val toolName: String,
-        val args: Any,
-        val rawArgs: String,
-        val card: ToolCallCard
-    )
 
     private val scrollablePanel = ChatToolWindowScrollablePanel()
     private val tagManager = TagManager()
@@ -105,15 +111,17 @@ class AgentToolWindowTabPanel(
         isVisible = false
     }
 
-    private val loadingLabel =
-        JBLabel(
-            CodeGPTBundle.get("toolwindow.chat.loading"),
-            AnimatedIcon.Default(),
-            JBLabel.LEFT
-        ).apply {
-            isVisible = false
-        }
+    private val loadingLabel = RequestProgressLabel(AnimatedIcon.Default())
     private val tokenUsageCounterPanel = TokenUsageCounterPanel(project, sessionId)
+    private var compactJob: Job? = null
+    private val compactStatus = JBLabel()
+    private val pinnedContextLink = ActionLink(CodeGPTBundle.get("ui.agent.pinnedContext")) { editPinnedContext() }
+    private val compactLink = ActionLink(CodeGPTBundle.get("ui.agent.compact")) { compactSession() }.apply {
+        toolTipText = CodeGPTBundle.get("ui.agent.summarizeOlderContextForTheNextAgentTurn")
+    }
+    private val branchLink = ActionLink(CodeGPTBundle.get("ui.agent.branch")) { showSessionStartTimelineDialog() }.apply {
+        toolTipText = CodeGPTBundle.get("ui.agent.openASeparateAgentTabFromATimelinePoint")
+    }
 
     private val userInputPanel = UserInputPanel(
         project,
@@ -133,12 +141,8 @@ class AgentToolWindowTabPanel(
         agentTokenCounterVisibilityProvider = { tokenUsageCounterPanel.hasReportedUsage() },
         sessionIdProvider = { sessionId },
         conversationIdProvider = { conversation.id },
-        onStartSessionTimeline = ::showSessionStartTimelineDialog,
         modelSelectorComponentFactory = ::createAgentModelSelector,
-        secondaryFooterComponentFactory = ::createAgentRuntimeOptionsSelector,
-        secondaryFooterComponentVisibilityProvider = { !agentSession.externalAgentId.isNullOrBlank() },
-        promptEnhancerVisibilityProvider = { agentSession.externalAgentId.isNullOrBlank() },
-        sessionTimelineVisibilityProvider = { agentSession.externalAgentId.isNullOrBlank() }
+        pinnedContextPreviewProvider = ::readPinnedContext
     )
     private var rollbackPanel: RollbackPanel
     private val todoListPanel = TodoListPanel()
@@ -152,10 +156,15 @@ class AgentToolWindowTabPanel(
         val rollbackRunId: String,
         var responsePanel: ResponseMessagePanel,
         var sourceMessage: Message? = null,
-        var completed: Boolean = false
+        val prompt: String,
+        val recoveredIndex: Int? = null,
+        var checkpointRef: CheckpointRef? = null,
+        var completed: Boolean = false,
+        var successful: Boolean = false
     )
 
     // Insertion order matters: timeline run numbering depends on the message order.
+    private var undoInProgress = false
     private val runCardsByMessageId = linkedMapOf<UUID, RunCardState>()
     private var activeRunMessageId: UUID? = null
     private var recoveredConversationJob: Job? = null
@@ -174,25 +183,24 @@ class AgentToolWindowTabPanel(
         project = project,
         sessionId = sessionId,
         agentApprovalManager = AgentApprovalManager(project),
-        toolApprovalMode = ToolApprovalMode.AUTO_APPROVE,
+        toolApprovalMode = ToolApprovalMode.REQUIRE_APPROVAL,
         approvalContainer = approvalContainer,
         scrollablePanel = scrollablePanel,
         todoListPanel = todoListPanel,
         userInputPanel = userInputPanel,
         onShowLoading = { text ->
-            loadingLabel.text = text
-            loadingLabel.isVisible = true
+            loadingLabel.showStage(text)
             revalidate()
             repaint()
         },
         onHideLoading = {
-            loadingLabel.isVisible = false
+            loadingLabel.clearStage()
             revalidate()
             repaint()
             rollbackPanel.refreshOperations()
         },
-        onRunFinishedCallback = {
-            markActiveRunCompleted()
+        onRunFinishedCallback = { successful ->
+            markActiveRunCompleted(successful)
         },
         onRunCheckpointUpdatedCallback = { runMessageId, ref ->
             updateRunCheckpoint(runMessageId, ref)
@@ -205,7 +213,6 @@ class AgentToolWindowTabPanel(
     )
 
     init {
-        project.service<McpTagStatusUpdater>().registerTagManager(conversation.id, tagManager)
         setupMessageBusSubscriptions()
         rollbackPanel = RollbackPanel(project, sessionId) {
             rollbackPanel.refreshOperations()
@@ -258,6 +265,15 @@ class AgentToolWindowTabPanel(
             isOpaque = false
         }
 
+        topContainer.add(JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+            add(compactLink)
+            add(branchLink)
+            add(pinnedContextLink)
+            add(compactStatus)
+        })
+
         rollbackPanel.alignmentX = LEFT_ALIGNMENT
         topContainer.add(rollbackPanel)
 
@@ -289,7 +305,7 @@ class AgentToolWindowTabPanel(
 
     private fun handleSubmit(text: String) {
         if (text.isBlank()) return
-        val message = MessageWithContext(text, userInputPanel.getSelectedTags())
+        val message = MessageWithContext(text, userInputPanel.getSelectedTags(), pinnedContext = agentSession.pinnedContext)
         if (initialMessageSubmitHandler != null) {
             initialMessageSubmitHandler.invoke(message)
             return
@@ -298,10 +314,13 @@ class AgentToolWindowTabPanel(
     }
 
     fun submitMessage(message: MessageWithContext) {
-        if (message.text.isBlank()) return
+        if (message.text.isBlank() || compactJob != null || undoInProgress) return
+        compactStatus.text = ""
         clearLandingView()
 
-        service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT).let {
+        val selectedModel = service<ModelSettings>().getModelSelection(FeatureType.AGENT)
+        if (selectedModel == null) {OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"),NotificationType.ERROR);return}
+        selectedModel.let {
             agentSession.serviceType = it.provider
             agentSession.modelCode = it.selectionId
         }
@@ -343,7 +362,7 @@ class AgentToolWindowTabPanel(
         )
 
         responsePanel.setResponseContent(responseBody)
-        userPanel.addCopyAction { CopyAction.copyToClipboard(message.text) }
+        addPromptActions(userPanel, message.id, message.text)
         messagePanel.add(userPanel)
         messagePanel.add(responsePanel)
         scrollablePanel.update()
@@ -359,8 +378,7 @@ class AgentToolWindowTabPanel(
         eventHandler.setCurrentResponseBody(responseBody)
         eventHandler.setCurrentRollbackRunId(rollbackRunId)
 
-        loadingLabel.text = CodeGPTBundle.get("toolwindow.chat.loading")
-        loadingLabel.isVisible = true
+        loadingLabel.showStage(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
 
         clearQueuedMessages()
         agentService.clearPendingMessages(sessionId)
@@ -372,12 +390,13 @@ class AgentToolWindowTabPanel(
     private fun handleCancel() {
         val agentService = project.service<AgentService>()
         agentService.cancelCurrentRun(sessionId)
-        agentService.clearPendingMessages(sessionId)
+        eventHandler.finishThinking()
+        eventHandler.stopSubagents()
 
         val activeRun = activeRunMessageId?.let { runCardsByMessageId[it] }
         if (activeRun != null) {
             rollbackService.finishRun(activeRun.rollbackRunId)
-            runCardsByMessageId.remove(activeRun.runMessageId)
+            activeRun.completed = true
             activeRunMessageId = null
         } else {
             rollbackService.finishSession(sessionId)
@@ -387,8 +406,9 @@ class AgentToolWindowTabPanel(
 
         approvalContainer.removeAll()
         clearQueuedMessages()
+        todoListPanel.clearTodos()
         approvalContainer.isVisible = false
-        loadingLabel.isVisible = false
+        loadingLabel.clearStage()
         userInputPanel.setStopEnabled(false)
 
         runCatching {
@@ -398,64 +418,13 @@ class AgentToolWindowTabPanel(
     }
 
     private fun createAgentModelSelector(inputPanel: UserInputPanel): JComponent {
-        val modelSettings = ModelSettings.getInstance()
-        return AgentModelComboBoxAction(
-            project,
-            agentSession,
-            {
-                inputPanel.refreshModelDependentState()
-            },
-            { externalAgentId ->
-                project.service<ExternalAcpAgentService>().closeSession(sessionId)
-                agentSession.externalAgentId = externalAgentId
-                agentSession.externalAgentSessionId = null
-                agentSession.externalAgentMcpServerIds = emptySet()
-                agentSession.externalAgentConfigOptions = emptyList()
-                agentSession.externalAgentConfigSelections = emptyMap()
-                agentSession.externalAgentErrorMessage = null
-                agentSession.externalAgentConfigLoading = !externalAgentId.isNullOrBlank()
-                project.messageBus.syncPublisher(AgentUiStateNotifier.AGENT_UI_STATE_TOPIC)
-                    .sessionRuntimeChanged(sessionId)
-                if (!externalAgentId.isNullOrBlank()) {
-                    backgroundScope.launch {
-                        runCatching {
-                            project.service<ExternalAcpAgentService>().warmUpSession(agentSession)
-                        }.onFailure { ex ->
-                            agentSession.externalAgentConfigLoading = false
-                            project.service<ExternalAcpAgentService>().closeSession(sessionId)
-                            agentSession.externalAgentErrorMessage =
-                                buildExternalAgentFailureMessage(externalAgentId, ex)
-                            OverlayUtil.showNotification(
-                                "${displayExternalAgentName(externalAgentId)} unavailable. ${agentSession.externalAgentErrorMessage}",
-                                NotificationType.ERROR
-                            )
-                        }
-                        withContext(Dispatchers.EDT) {
-                            inputPanel.refreshModelDependentState()
-                        }
-                    }
-                }
-            },
-            modelSettings.getServiceForFeature(FeatureType.AGENT),
-            modelSettings.getAvailableProviders(FeatureType.AGENT),
-            true
-        ).createCustomComponent(com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
+        val settings=ModelSettings.getInstance()
+        return AgentModelComboBoxAction(project,agentSession,{inputPanel.refreshModelDependentState()},
+            settings.getStoredProviderForFeature(FeatureType.AGENT) ?: ServiceType.CUSTOM_OPENAI,
+            settings.getAvailableProviders(FeatureType.AGENT),true).createCustomComponent(com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
     }
 
-    private fun displayExternalAgentName(externalAgentId: String): String {
-        return ExternalAcpAgents.displayName(externalAgentId)
-    }
 
-    private fun buildExternalAgentFailureMessage(
-        externalAgentId: String,
-        throwable: Throwable
-    ): String {
-        return ExternalAcpAgents.buildFailureMessage(
-            id = externalAgentId,
-            throwable = throwable,
-            fallbackMessage = "Failed to start ${displayExternalAgentName(externalAgentId)}"
-        )
-    }
 
     private fun buildExternalAgentConfigFailureMessage(throwable: Throwable): String {
         val message = throwable.message.orEmpty()
@@ -468,34 +437,6 @@ class AgentToolWindowTabPanel(
         }
     }
 
-    private fun createAgentRuntimeOptionsSelector(inputPanel: UserInputPanel): JComponent {
-        return AgentRuntimeOptionsComboBoxAction(agentSession) { optionId, value ->
-            backgroundScope.launch {
-                agentSession.externalAgentConfigLoading = true
-                withContext(Dispatchers.EDT) {
-                    inputPanel.refreshModelDependentState()
-                }
-                try {
-                    runCatching {
-                        project.service<ExternalAcpAgentService>()
-                            .setSessionConfigOption(agentSession, optionId, value)
-                    }.onFailure { ex ->
-                        OverlayUtil.showNotification(
-                            "${displayExternalAgentName(agentSession.externalAgentId ?: "agent")} option update failed. ${
-                                buildExternalAgentConfigFailureMessage(ex)
-                            }",
-                            NotificationType.ERROR
-                        )
-                    }
-                } finally {
-                    agentSession.externalAgentConfigLoading = false
-                }
-                withContext(Dispatchers.EDT) {
-                    inputPanel.refreshModelDependentState()
-                }
-            }
-        }.createCustomComponent(com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
-    }
 
     private fun displayLandingView() {
         clearLandingView()
@@ -511,12 +452,20 @@ class AgentToolWindowTabPanel(
         recoveredConversationJob = backgroundScope.launch {
             val recoveredTurns =
                 runCatching { loadRecoveredTurnsFromResumeCheckpoint() }.getOrNull()
-            renderRecoveredConversation(recoveredTurns)
+            val callIds = conversation.messages.flatMap { it.toolCalls.orEmpty() }.mapNotNull { it.id } +
+                recoveredTurns.orEmpty().flatMap { turn ->
+                    turn.events.filterIsInstance<AgentCheckpointTurnSequencer.TurnEvent.ToolResult>().mapNotNull { it.id }
+                }
+            val recoveredChildTools = agentSession.resumeCheckpointRef?.agentId?.let { id ->
+                runCatching { historyService.loadChildTools(id, callIds.distinct()) }.getOrDefault(emptyMap())
+            }.orEmpty()
+            renderRecoveredConversation(recoveredTurns, recoveredChildTools)
         }
     }
 
     private suspend fun renderRecoveredConversation(
-        recoveredTurns: List<AgentCheckpointTurnSequencer.Turn>?
+        recoveredTurns: List<AgentCheckpointTurnSequencer.Turn>?,
+        recoveredChildTools: Map<String, List<String>> = emptyMap()
     ) {
         withContext(Dispatchers.EDT) {
             if (!isActive || project.isDisposed) return@withContext
@@ -529,7 +478,6 @@ class AgentToolWindowTabPanel(
                     }
 
             val messages = conversation.messages.toList()
-            val fileChangeReconstructor = HistoricalFileChangeReconstructor(project, agentJson)
             var nextIndex = 0
             while (nextIndex < messages.size) {
                 if (!isActive || project.isDisposed) return@withContext
@@ -547,7 +495,7 @@ class AgentToolWindowTabPanel(
                     val prompt = message.prompt.orEmpty()
                     val wrapper = scrollablePanel.addMessage(message.id)
                     val userPanel = UserMessagePanel(project, message, this@AgentToolWindowTabPanel)
-                    userPanel.addCopyAction { CopyAction.copyToClipboard(prompt) }
+                    addPromptActions(userPanel, message.id, prompt)
                     wrapper.add(userPanel)
 
                     val responseBody = ChatMessageResponseBody(
@@ -561,17 +509,13 @@ class AgentToolWindowTabPanel(
                     )
 
                     val renderedInOrder = if (canRenderInOrder) {
-                        renderRecoveredTurnInOrder(
-                            responseBody,
-                            recoveredTurns[index].events,
-                            fileChangeReconstructor
-                        )
+                        renderRecoveredTurnInOrder(responseBody, recoveredTurns[index].events, recoveredChildTools)
                     } else {
                         false
                     }
 
                     if (!renderedInOrder) {
-                        addRecoveredToolCards(responseBody, message, fileChangeReconstructor)
+                        addRecoveredToolCards(responseBody, message, recoveredChildTools)
                         responseBody.withResponse(message.response.orEmpty().stripThinkingBlocks())
                     }
 
@@ -579,7 +523,7 @@ class AgentToolWindowTabPanel(
                         setResponseContent(responseBody)
                     }
                     wrapper.add(responsePanel)
-                    registerRecoveredRunCard(message, responsePanel)
+                    registerRecoveredRunCard(message, responsePanel, index)
                     nextIndex += 1
                 }
 
@@ -600,7 +544,7 @@ class AgentToolWindowTabPanel(
             ?: return null
         val projectInstructions = loadProjectInstructions(project.basePath)
         return AgentCheckpointTurnSequencer.toVisibleTurns(
-            history = checkpoint.messageHistory,
+            history = historyService.loadDisplayHistory(resumeRef.agentId, checkpoint),
             projectInstructions = projectInstructions,
             preserveSyntheticContinuation = true
         )
@@ -609,14 +553,14 @@ class AgentToolWindowTabPanel(
     private fun renderRecoveredTurnInOrder(
         responseBody: ChatMessageResponseBody,
         events: List<AgentCheckpointTurnSequencer.TurnEvent>,
-        fileChangeReconstructor: HistoricalFileChangeReconstructor
+        recoveredChildTools: Map<String, List<String>>
     ): Boolean {
         if (events.isEmpty()) {
             return false
         }
 
-        val pendingById = mutableMapOf<String, RecoveredPendingToolCall>()
-        val pendingWithoutId = ArrayDeque<RecoveredPendingToolCall>()
+        val pendingById = mutableMapOf<String, ToolCallCard>()
+        val pendingWithoutId = ArrayDeque<ToolCallCard>()
         var rendered = false
 
         events.forEach { event ->
@@ -641,15 +585,13 @@ class AgentToolWindowTabPanel(
                     val toolName = event.tool.ifBlank { "Tool" }
                     val rawArgs = event.content
                     val args = parseRecoveredToolArgs(toolName, rawArgs)
-                    val snapshot = fileChangeReconstructor.createSnapshot(toolName, args, rawArgs)
-                    val card = createRecoveredToolCard(toolName, args, rawArgs, snapshot)
+                    val card = createRecoveredToolCard(toolName, args, rawArgs)
                     responseBody.addToolStatusPanel(card)
-                    val pendingCall = RecoveredPendingToolCall(toolName, args, rawArgs, card)
                     val callId = event.id?.takeIf { it.isNotBlank() }
                     if (callId != null) {
-                        pendingById[callId] = pendingCall
+                        pendingById[callId] = card
                     } else {
-                        pendingWithoutId.addLast(pendingCall)
+                        pendingWithoutId.addLast(card)
                     }
                     rendered = true
                 }
@@ -658,25 +600,18 @@ class AgentToolWindowTabPanel(
                     val toolName = event.tool.ifBlank { "Tool" }
                     val rawResult = event.content
                     val parsedResult = parseRecoveredToolResult(toolName, rawResult)
-                    val success = inferRecoveredToolSuccess(toolName, parsedResult, rawResult)
-                    val pendingCall = event.id
+                    val success = inferRecoveredToolSuccess(parsedResult, rawResult)
+                    val card = event.id
                         ?.takeIf { it.isNotBlank() }
                         ?.let { pendingById.remove(it) }
                         ?: pendingWithoutId.pollFirst()
                         ?: run {
-                            val orphanCard = createRecoveredToolCard(toolName, "", "", null)
-                            responseBody.addToolStatusPanel(orphanCard)
-                            RecoveredPendingToolCall(toolName, "", "", orphanCard)
+                            val orphan = createRecoveredToolCard(toolName, "", "")
+                            responseBody.addToolStatusPanel(orphan)
+                            orphan
                         }
-                    pendingCall.card.complete(success, parsedResult ?: rawResult)
-                    if (success) {
-                        fileChangeReconstructor.applySuccessfulResult(
-                            pendingCall.toolName,
-                            pendingCall.args,
-                            pendingCall.rawArgs,
-                            rawResult
-                        )
-                    }
+                    card.complete(success, parsedResult ?: rawResult)
+                    recoveredChildTools[event.id]?.let(card::showRecoveredChildTools)
                     rendered = true
                 }
 
@@ -689,7 +624,7 @@ class AgentToolWindowTabPanel(
     private fun addRecoveredToolCards(
         responseBody: ChatMessageResponseBody,
         message: Message,
-        fileChangeReconstructor: HistoricalFileChangeReconstructor
+        recoveredChildTools: Map<String, List<String>>
     ) {
         val toolCalls = message.toolCalls ?: return
         val toolCallResults = message.toolCallResults ?: emptyMap()
@@ -698,28 +633,24 @@ class AgentToolWindowTabPanel(
             val toolName = toolCall.function.name ?: return@forEach
             val rawArgs = toolCall.function.arguments.orEmpty()
             val args = parseRecoveredToolArgs(toolName, rawArgs)
-            val snapshot = fileChangeReconstructor.createSnapshot(toolName, args, rawArgs)
-            val card = createRecoveredToolCard(toolName, args, rawArgs, snapshot)
+            val card = createRecoveredToolCard(toolName, args, rawArgs)
             responseBody.addToolStatusPanel(card)
 
             val rawResult = toolCallResults[toolCall.id] ?: return@forEach
             val parsedResult = parseRecoveredToolResult(toolName, rawResult)
-            val success = inferRecoveredToolSuccess(toolName, parsedResult, rawResult)
+            val success = inferRecoveredToolSuccess(parsedResult, rawResult)
             card.complete(success, parsedResult ?: rawResult)
-            if (success) {
-                fileChangeReconstructor.applySuccessfulResult(toolName, args, rawArgs, rawResult)
-            }
+            recoveredChildTools[toolCall.id]?.let(card::showRecoveredChildTools)
         }
     }
 
     private fun createRecoveredToolCard(
         toolName: String,
         args: Any,
-        rawArgs: String,
-        fileChangeSnapshot: FileChangeSnapshot?
+        rawArgs: String
     ): ToolCallCard {
         return try {
-            ToolCallCard(project, toolName, args, fileChangeSnapshot = fileChangeSnapshot)
+            ToolCallCard(project, toolName, args)
         } catch (_: Exception) {
             val fallbackName = "Recovered $toolName"
             val fallbackArgs = rawArgs.ifBlank { "(no arguments)" }
@@ -747,19 +678,7 @@ class AgentToolWindowTabPanel(
         ) ?: payload
     }
 
-    private fun inferRecoveredToolSuccess(
-        toolName: String,
-        parsedResult: Any?,
-        rawResult: String
-    ): Boolean {
-        val supportedTool = HistoricalRollbackCompatibility.resolveSupportedTool(toolName)
-        if (supportedTool != null) {
-            return HistoricalRollbackCompatibility.isSuccessfulResult(
-                supportedTool,
-                rawResult,
-                agentJson
-            )
-        }
+    private fun inferRecoveredToolSuccess(parsedResult: Any?, rawResult: String): Boolean {
         if (parsedResult != null) {
             return parsedResult::class.simpleName != "Error"
         }
@@ -850,7 +769,7 @@ class AgentToolWindowTabPanel(
             MessageBuilder(project, message.text).withTags(message.tags).build(),
             this
         )
-        userPanel.addCopyAction { CopyAction.copyToClipboard(message.text) }
+        addPromptActions(userPanel, message.id, message.text)
         messagePanel.add(userPanel)
 
         val responseBody = ChatMessageResponseBody(project, false, false, false, false, true, this)
@@ -868,8 +787,7 @@ class AgentToolWindowTabPanel(
         eventHandler.resetForNewSubmission()
         eventHandler.setCurrentResponseBody(responseBody)
         eventHandler.setCurrentRollbackRunId(rollbackRunId)
-        loadingLabel.text = CodeGPTBundle.get("toolwindow.chat.loading")
-        loadingLabel.isVisible = true
+        loadingLabel.showStage(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
         userInputPanel.setStopEnabled(true)
 
         scrollablePanel.update()
@@ -914,13 +832,14 @@ class AgentToolWindowTabPanel(
             runMessageId = runMessageId,
             rollbackRunId = rollbackRunId,
             responsePanel = responsePanel,
-            sourceMessage = Message(prompt)
+            sourceMessage = Message(prompt),
+            prompt = prompt
         )
         runCardsByMessageId[runMessageId] = state
         activeRunMessageId = runMessageId
     }
 
-    private fun registerRecoveredRunCard(message: Message, responsePanel: ResponseMessagePanel) {
+    private fun registerRecoveredRunCard(message: Message, responsePanel: ResponseMessagePanel, index: Int) {
         val copiedMessage = Message(
             message.prompt.orEmpty(),
             message.response.orEmpty().stripThinkingBlocks()
@@ -933,24 +852,273 @@ class AgentToolWindowTabPanel(
             rollbackRunId = "",
             responsePanel = responsePanel,
             sourceMessage = copiedMessage,
-            completed = true
+            prompt = message.prompt.orEmpty(),
+            recoveredIndex = index,
+            completed = true,
+            successful = true
         )
         runCardsByMessageId[message.id] = state
         timelineController.invalidateTimelineCache()
     }
 
-    private fun markActiveRunCompleted() {
+    private fun markActiveRunCompleted(successful: Boolean) {
         val runMessageId = activeRunMessageId ?: return
         val state = runCardsByMessageId[runMessageId] ?: return
         state.completed = true
+        state.successful = successful
         activeRunMessageId = null
     }
 
     private fun updateRunCheckpoint(runMessageId: UUID, ref: CheckpointRef?) {
         val state = runCardsByMessageId[runMessageId] ?: return
         timelineController.invalidateTimelineCache()
-        if (ref != null) {
+        if (ref != null && state.successful) {
+            state.checkpointRef = ref
             state.sourceMessage = null
+        }
+    }
+
+    private fun compactSession() {
+        compactJob?.let {
+            it.cancel()
+            return
+        }
+        val agentService = project.service<AgentService>()
+        if (agentService.isSessionRunning(sessionId)) {
+            compactStatus.text = CodeGPTBundle.get("ui.agent.waitForTheActiveTurnToFinish")
+            return
+        }
+        if (conversation.messages.isEmpty() && agentSession.resumeCheckpointRef == null &&
+            agentSession.seededMessageHistory.isNullOrEmpty()) {
+            compactStatus.text = CodeGPTBundle.get("ui.agent.thereIsNoEarlierContextToCompact")
+            return
+        }
+
+        branchLink.isEnabled = false
+        compactLink.text = CodeGPTBundle.get("ui.agent.cancelCompact")
+        compactStatus.text = CodeGPTBundle.get("ui.agent.compactingContext")
+        userInputPanel.setSubmitEnabled(false)
+        var status = CodeGPTBundle.get("ui.agent.compactionCanceled")
+        val task = backgroundScope.launch {
+            try {
+                status = if (agentService.compactContext(sessionId)) {
+                    CodeGPTBundle.get("ui.agent.compactedForTheNextTurn")
+                } else {
+                    CodeGPTBundle.get("ui.agent.noShorterContextWasAvailable")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status = CodeGPTBundle.get("ui.agent.unableToCompactCheckTheInternalModelConnection")
+            }
+        }
+        compactJob = task
+        task.invokeOnCompletion {
+            ApplicationManager.getApplication().invokeLater {
+                if (compactJob === task && !project.isDisposed) {
+                    compactJob = null
+                    compactLink.text = CodeGPTBundle.get("ui.agent.compact")
+                    branchLink.isEnabled = true
+                    compactStatus.text = status
+                    userInputPanel.setSubmitEnabled(true)
+                }
+            }
+        }
+    }
+
+    private fun editPinnedContext(prompt: String? = null) {
+        if (project.service<AgentService>().isSessionRunning(sessionId) || compactJob != null) {
+            compactStatus.text = CodeGPTBundle.get("ui.agent.waitForTheActiveTurnToFinish")
+            return
+        }
+        val saved = agentSession.pinnedContext
+        if (saved != null) {
+            showPinnedContextEditor(saved, prompt)
+        } else {
+            backgroundScope.launch {
+                val current = readPinnedContext()
+                withContext(Dispatchers.EDT) {
+                    if (!project.isDisposed && !project.service<AgentService>().isSessionRunning(sessionId) &&
+                        compactJob == null) showPinnedContextEditor(agentSession.pinnedContext ?: current, prompt)
+                }
+            }
+        }
+    }
+
+    private suspend fun readPinnedContext(): String =
+        agentSession.pinnedContext ?: ee.carlrobert.codegpt.agent.history.latestPinnedContext(
+            project.service<AgentService>().getCheckpoint(sessionId)?.messageHistory
+                ?: agentSession.seededMessageHistory.orEmpty()
+        ).orEmpty()
+
+    private fun showPinnedContextEditor(current: String, prompt: String?) {
+        val initial = listOfNotNull(current.takeIf(String::isNotBlank), prompt?.takeIf(String::isNotBlank))
+            .distinct().joinToString("\n\n")
+        val editor = com.intellij.ui.components.JBTextArea(initial, 12, 60).apply {
+            lineWrap = true
+            wrapStyleWord = true
+        }
+        val selectedEditor = EditorUtil.getSelectedEditor(project)
+        val codeSelection = selectedEditor?.let { editor ->
+            val file = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(editor.document)
+                ?: return@let null
+            if (ee.carlrobert.codegpt.agent.tools.ModelFileAccess.projectPath(project, file.path) == null ||
+                !project.service<ee.carlrobert.codegpt.settings.ProxyAISettingsService>().isVirtualFileVisible(file)
+            ) return@let null
+            val selection = editor.selectionModel
+            if (selection.selectionEnd - selection.selectionStart > ee.carlrobert.codegpt.agent.history.MAX_PINNED_CONTEXT_CHARS) {
+                null
+            } else selection.selectedText
+        }
+        val dialog = object : DialogWrapper(project) {
+            init {
+                title = CodeGPTBundle.get("ui.agent.pinnedContext")
+                init()
+            }
+
+            override fun createCenterPanel(): JComponent = BorderLayoutPanel()
+                .addToCenter(com.intellij.ui.components.JBScrollPane(editor))
+                .apply {
+                    if (!codeSelection.isNullOrBlank()) addToTop(ActionLink(CodeGPTBundle.get("ui.agent.pinSelectedCode")) {
+                        if (editor.text.isNotBlank()) editor.append("\n\n")
+                        editor.append(codeSelection)
+                    })
+                }
+
+            override fun doValidate(): com.intellij.openapi.ui.ValidationInfo? =
+                if (editor.text.length > ee.carlrobert.codegpt.agent.history.MAX_PINNED_CONTEXT_CHARS) {
+                    com.intellij.openapi.ui.ValidationInfo(CodeGPTBundle.get("ui.agent.pinnedContextLimit"), editor)
+                } else null
+        }
+        if (dialog.showAndGet()) {
+            agentSession.pinnedContext = editor.text
+            compactStatus.text = CodeGPTBundle.get(if (editor.text.isBlank()) "ui.agent.pinnedContextCleared" else "ui.agent.pinnedContextSaved")
+        }
+    }
+
+    private fun addPromptActions(panel: UserMessagePanel, messageId: UUID, prompt: String) {
+        panel.addCopyAction { CopyAction.copyToClipboard(prompt) }
+        fun action(title: String, description: String, icon: javax.swing.Icon, code: String, invoke: () -> Unit) {
+            panel.addHeaderAction(object : AnAction(title, description, icon) {
+                override fun actionPerformed(event: AnActionEvent) = invoke()
+            }, code)
+        }
+        action(CodeGPTBundle.get("ui.agent.editPrompt"), CodeGPTBundle.get("ui.agent.editAndResendFromThisPointInASeparateTab"), AllIcons.Actions.Edit, "EDIT_PROMPT") {
+            openPromptBranch(messageId, edit = true)
+        }
+        action(CodeGPTBundle.get("ui.agent.branchInNewChat"), CodeGPTBundle.get("ui.agent.openANewAgentTabThroughThisPrompt"), AllIcons.General.Add, "BRANCH_PROMPT") {
+            openPromptBranch(messageId, edit = false)
+        }
+        action(CodeGPTBundle.get("ui.agent.replyToPrompt"), CodeGPTBundle.get("ui.agent.quoteThisPromptInTheComposer"), AllIcons.General.Balloon, "REPLY_PROMPT") {
+            userInputPanel.quotePrompt(prompt)
+        }
+        action(CodeGPTBundle.get("ui.agent.pinnedContext"), CodeGPTBundle.get("ui.agent.pinnedContextPrompt"), AllIcons.General.Add, "PIN_AGENT_CONTEXT") {
+            editPinnedContext(prompt)
+        }
+        action(CodeGPTBundle.get("ui.agent.undoPromptChanges"), CodeGPTBundle.get("ui.agent.previewAndUndoThisPromptSFileChanges"), AllIcons.Actions.Undo, "UNDO_PROMPT") {
+            undoPromptChanges(messageId)
+        }
+    }
+
+    private fun openPromptBranch(messageId: UUID, edit: Boolean) {
+        val cards = runCardsByMessageId.values.toList()
+        val selectedIndex = cards.indexOfFirst { it.runMessageId == messageId }
+        if (selectedIndex < 0) return
+        val target = cards[selectedIndex]
+        val includeSelected = !edit && target.successful
+        val previous = cards.take(selectedIndex)
+        val checkpoint = target.checkpointRef.takeIf { includeSelected }
+            ?: previous.asReversed().firstNotNullOfOrNull { it.checkpointRef }
+        val resume = agentSession.resumeCheckpointRef
+        val seeded = agentSession.seededMessageHistory
+        val recoveredTurnsToKeep = if (target.recoveredIndex != null) {
+            target.recoveredIndex + if (includeSelected) 1 else 0
+        } else {
+            previous.count { it.recoveredIndex != null }
+        }
+        backgroundScope.launch {
+            val instructions = loadProjectInstructions(project.basePath)
+            val history = if (checkpoint != null) {
+                readPromptHistory(checkpoint) ?: return@launch
+            } else {
+                val recovered = seeded ?: if (recoveredTurnsToKeep > 0 && resume != null) {
+                    readPromptHistory(resume) ?: return@launch
+                } else emptyList()
+                historyThroughPrompts(recovered, instructions, recoveredTurnsToKeep)
+            }
+            val branchedConversation = AgentCheckpointConversationMapper.toConversation(history, instructions)
+            withContext(Dispatchers.EDT) {
+                if (!isActive || project.isDisposed) return@withContext
+                val session = AgentSession(
+                    sessionId = UUID.randomUUID().toString(),
+                    conversation = branchedConversation.apply { isTemporary = conversation.isTemporary },
+                    seededMessageHistory = history
+                )
+                val panel = project.service<AgentToolWindowContentManager>().createNewAgentTab(session)
+                if (!includeSelected || target.checkpointRef == null && target.recoveredIndex == null) {
+                    panel.userInputPanel.setTextAndFocus(target.prompt)
+                }
+            }
+        }
+    }
+
+    private suspend fun readPromptHistory(ref: CheckpointRef): List<PromptMessage>? {
+        val checkpoint = historyService.loadCheckpoint(ref) ?: return null
+        return historyService.loadDisplayHistory(ref.agentId, checkpoint)
+    }
+
+    private fun undoPromptChanges(messageId: UUID) {
+        if (undoInProgress || compactJob != null || project.service<AgentService>().isSessionRunning(sessionId)) {
+            OverlayUtil.showNotification("Wait for the current Agent action to finish.", NotificationType.WARNING)
+            return
+        }
+        val runId = runCardsByMessageId[messageId]?.takeIf { it.completed }?.rollbackRunId ?: return
+        val changes = rollbackService.getRunDiffs(runId)
+        if (changes.isEmpty()) {
+            OverlayUtil.showNotification("No recorded file changes to undo for this prompt.", NotificationType.INFORMATION)
+            return
+        }
+        val preview = object : DialogWrapper(project) {
+            init {
+                title = CodeGPTBundle.get("ui.agent.undoPromptChanges")
+                setOKButtonText(CodeGPTBundle.get("ui.agent.undoChanges"))
+                init()
+            }
+
+            override fun createCenterPanel(): JComponent = JTabbedPane().apply {
+                val content = DiffContentFactory.getInstance()
+                changes.forEach { change ->
+                    val request = SimpleDiffRequest(
+                        change.path,
+                        content.create(change.afterText),
+                        content.create(change.beforeText),
+                        "Applied by Agent",
+                        "After Undo"
+                    )
+                    val diff = DiffManager.getInstance().createRequestPanel(project, disposable, null)
+                    diff.setRequest(request)
+                    addTab(change.path.substringAfterLast('/'), diff.component)
+                }
+                preferredSize = JBUI.size(800, 480)
+            }
+        }
+        if (!preview.showAndGet()) return
+        undoInProgress = true
+        userInputPanel.setSubmitEnabled(false)
+        backgroundScope.launch {
+            try {
+                when (val result = rollbackService.rollbackRun(runId)) {
+                    is RollbackResult.Success -> withContext(Dispatchers.EDT) { refreshViewAfterRollback() }
+                    is RollbackResult.Failure -> withContext(Dispatchers.EDT) {
+                        Messages.showErrorDialog(project, result.message, CodeGPTBundle.get("ui.agent.undoPromptChanges"))
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.EDT) {
+                    undoInProgress = false
+                    if (!project.isDisposed) userInputPanel.setSubmitEnabled(true)
+                }
+            }
         }
     }
 
@@ -985,8 +1153,11 @@ class AgentToolWindowTabPanel(
         contentManager.setResumeCheckpointRef(sessionId, null)
         contentManager.setSeededMessageHistory(sessionId, seededMessageHistory)
 
-        project.service<AgentService>().clearPendingMessages(sessionId)
-        loadingLabel.isVisible = false
+        project.service<AgentService>().apply {
+            clearCompactedContext(sessionId)
+            clearPendingMessages(sessionId)
+        }
+        loadingLabel.clearStage()
         clearQueuedMessages()
         approvalContainer.removeAll()
         approvalContainer.isVisible = false
@@ -1016,7 +1187,12 @@ class AgentToolWindowTabPanel(
     }
 
     override fun dispose() {
+        loadingLabel.clearStage()
         recoveredConversationJob?.cancel()
+        val pendingCompact = compactJob
+        compactJob = null
+        pendingCompact?.cancel()
+        project.service<AgentService>().removeSession(sessionId)
         clearLandingView()
         ToolRunContext.cleanupSession(sessionId)
         runCardsByMessageId.clear()
@@ -1024,5 +1200,18 @@ class AgentToolWindowTabPanel(
 
         projectMessageBusConnection.disconnect()
         appMessageBusConnection.disconnect()
+    }
+}
+
+internal fun historyThroughPrompts(
+    history: List<PromptMessage>,
+    instructions: String?,
+    count: Int
+): List<PromptMessage> {
+    val turns = AgentCheckpointTurnSequencer.toVisibleTurns(history, instructions, preserveSyntheticContinuation = true)
+    val next = turns.getOrNull(count.coerceAtLeast(0)) ?: return history
+    var nonSystem = 0
+    return history.takeWhile { message ->
+        message is PromptMessage.System || ++nonSystem < next.userNonSystemMessageCount
     }
 }

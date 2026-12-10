@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.Tool
@@ -14,6 +16,8 @@ import ee.carlrobert.codegpt.settings.hooks.HookEventType.BEFORE_TOOL_USE
 import ee.carlrobert.codegpt.settings.hooks.HookExecutionResult
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import kotlin.reflect.KClass
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Abstract base class for all tools that extends Koog's Tool class and
@@ -58,6 +62,7 @@ abstract class BaseTool<Args : Any, Result : Any>(
      * @return The result of executing the tool
      */
     final override suspend fun execute(args: Args): Result {
+        currentCoroutineContext().ensureActive()
         val toolId = sessionId.let { ToolRunContext.getToolId(it) }
         var effectiveArgs = args
         val beforePayload = mapOf(
@@ -97,7 +102,9 @@ abstract class BaseTool<Args : Any, Result : Any>(
             }
         }
 
+        currentCoroutineContext().ensureActive()
         var effectiveResult = doExecute(effectiveArgs)
+        currentCoroutineContext().ensureActive()
 
         val afterPayload = mapOf(
             "tool_name" to name,

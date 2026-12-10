@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.clients
 
 import ai.koog.agents.core.tools.ToolDescriptor
@@ -138,7 +140,7 @@ class RetryingPromptExecutor(
                         delay(jitteredDelay.milliseconds)
                         throw RetryStreamingRequestException(error)
                     } else {
-                        logger.error { "Streaming failed: $error" }
+                        logger.error { "Model stream failed" }
                         throw error
                     }
                 }

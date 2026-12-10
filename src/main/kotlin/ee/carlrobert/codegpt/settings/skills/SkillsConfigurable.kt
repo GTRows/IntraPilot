@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.skills
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.settings.skills.form.SkillsForm
@@ -8,7 +11,7 @@ import javax.swing.JComponent
 class SkillsConfigurable(private val project: Project) : Configurable {
     private lateinit var form: SkillsForm
 
-    override fun getDisplayName(): String = "ProxyAI: Skills"
+    override fun getDisplayName(): String = "IntraPilot: " + CodeGPTBundle.get("settings.navigation.skills")
 
     override fun createComponent(): JComponent {
         form = SkillsForm(project)

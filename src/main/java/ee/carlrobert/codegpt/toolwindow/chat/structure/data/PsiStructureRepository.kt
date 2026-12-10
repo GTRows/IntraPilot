@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.structure.data
 
 import com.intellij.openapi.Disposable
@@ -236,10 +238,9 @@ class PsiStructureRepository(
                     is PersonaTagDetails -> null
                     is EmptyTagDetails -> null
                     is WebTagDetails -> null
-                    is McpTagDetails -> null
                     is ImageTagDetails -> null
                     is CodeAnalyzeTagDetails -> null
-                    is DiagnosticsTagDetails -> null
+                    is DiagnosticsTagDetails, is SelectedProblemTagDetails, is ComposerSymbolTagDetails -> null
                 }
 
                 virtualFile?.takeIf { it.isValid && it.exists() }
@@ -264,10 +265,9 @@ class PsiStructureRepository(
                 is PersonaTagDetails -> false
                 is EmptyTagDetails -> false
                 is WebTagDetails -> false
-                is McpTagDetails -> false
                 is ImageTagDetails -> false
                 is CodeAnalyzeTagDetails -> false
-                is DiagnosticsTagDetails -> false
+                is DiagnosticsTagDetails, is SelectedProblemTagDetails, is ComposerSymbolTagDetails -> false
             }
         }
             .toSet()
@@ -292,10 +292,9 @@ class PsiStructureRepository(
                     is PersonaTagDetails -> null
                     is EmptyTagDetails -> null
                     is WebTagDetails -> null
-                    is McpTagDetails -> null
                     is ImageTagDetails -> null
                     is CodeAnalyzeTagDetails -> null
-                    is DiagnosticsTagDetails -> null
+                    is DiagnosticsTagDetails, is SelectedProblemTagDetails, is ComposerSymbolTagDetails -> null
                 }
 
                 virtualFile?.takeIf { it.isValid && it.exists() }

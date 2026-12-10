@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom.form
 
 import com.intellij.icons.AllIcons
@@ -10,9 +12,11 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.ui.*
 import com.intellij.openapi.ui.DialogWrapper.OK_EXIT_CODE
 import com.intellij.ui.EnumComboBoxModel
+import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.ToolbarDecorator
 import com.intellij.ui.components.*
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -25,6 +29,7 @@ import ee.carlrobert.codegpt.credentials.CredentialsStore.CredentialKey
 import ee.carlrobert.codegpt.settings.service.custom.DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
+import ee.carlrobert.codegpt.settings.service.custom.configuredOutputLimits
 import ee.carlrobert.codegpt.settings.service.custom.form.model.CustomServiceSettingsData
 import ee.carlrobert.codegpt.settings.service.custom.form.model.mapToData
 import ee.carlrobert.codegpt.settings.service.custom.form.model.mapToState
@@ -49,19 +54,22 @@ import java.awt.event.ItemEvent
 import java.net.MalformedURLException
 import java.net.URL
 import javax.swing.*
+import javax.swing.event.DocumentEvent
 
 class CustomServiceForm(
     private val service: CustomServicesSettings,
     private val coroutineScope: CoroutineScope
 ) {
 
-    private val formState = MutableStateFlow(service.state.mapToData())
+    private var savedFormState = service.state.mapToData()
+    private val formState = MutableStateFlow(savedFormState)
 
     private val project = ApplicationUtil.findCurrentProject()
     private val customSettingsFileProvider = CustomSettingsFileProvider()
 
     private var lastSelectedIndex = 0
     private var selectedServiceId: String? = null
+    private var renderedServiceId: String? = null
     private var pendingSelectedId: String? = null
     private var suppressSelectionEvents: Boolean = false
 
@@ -78,6 +86,7 @@ class CustomServiceForm(
                         updateStateFromForm(lastSelectedIndex)
                     }
 
+                    cancelConnectionTests()
                     lastSelectedIndex = localSelectedIndex
                     selectedServiceId = model.getElementAt(localSelectedIndex).id
                     updateFormData(lastSelectedIndex)
@@ -98,6 +107,7 @@ class CustomServiceForm(
                 }
                 if (idsChanged || namesChanged) {
                     SwingUtilities.invokeLater {
+                        if (formState.value !== newState) return@invokeLater
                         suppressSelectionEvents = true
                         try {
                             customProvidersJBList.setListData(newState.services.toTypedArray())
@@ -129,6 +139,8 @@ class CustomServiceForm(
     }
     private val contextWindowSizeSpinner =
         createTokenSpinner(DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE)
+    private val useDetectedContext = JBCheckBox(CodeGPTBundle.get("ui.connection.context.auto"))
+    private val detectedContextStatus = JBLabel()
     private val templateHelpText = JBLabel(General.ContextHelp)
     private val templateComboBox = ComboBox(EnumComboBoxModel(CustomServiceTemplate::class.java))
     private val chatCompletionsForm: CustomServiceChatCompletionForm
@@ -141,9 +153,19 @@ class CustomServiceForm(
         val selectedItem = formState.value.services.first()
         apiKeyField.text = selectedItem.apiKey ?: ""
         chatCompletionsForm =
-            CustomServiceChatCompletionForm(selectedItem.chatCompletionSettings, this::getApiKey)
+            CustomServiceChatCompletionForm(
+                selectedItem.chatCompletionSettings, coroutineScope, this::getSelectedServiceId, this::canLoadModelCatalog
+            )
         codeCompletionsForm =
-            CustomServiceCodeCompletionForm(selectedItem.codeCompletionSettings, this::getApiKey)
+            CustomServiceCodeCompletionForm(selectedItem.codeCompletionSettings, this::getSelectedServiceId)
+        chatCompletionsForm.onDetectedContextChanged = ::updateContextControls
+        useDetectedContext.addActionListener { updateContextControls() }
+        apiKeyField.document.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(event: DocumentEvent) {
+                cancelConnectionTests()
+                chatCompletionsForm.detectedContext = null
+            }
+        })
         tabbedPane = JBTabbedPane().apply {
             add(CodeGPTBundle.get("shared.chatCompletions"), chatCompletionsForm.form)
             add(CodeGPTBundle.get("shared.codeCompletions"), codeCompletionsForm.form)
@@ -193,11 +215,12 @@ class CustomServiceForm(
     private fun updateFormData(index: Int) {
         val selectedItem = formState.value.services[index]
         SwingUtilities.invokeLater {
-            updateFormDataSilently(selectedItem)
+            if (getSelectedServiceId() == selectedItem.id) updateFormDataSilently(selectedItem)
         }
     }
 
     private fun updateFormDataSilently(selectedItem: CustomServiceSettingsData) {
+        cancelConnectionTests()
         val templateListener = templateComboBox.itemListeners.firstOrNull()
         templateListener?.let { templateComboBox.removeItemListener(it) }
 
@@ -222,8 +245,12 @@ class CustomServiceForm(
             apiKeyField.text = selectedItem.apiKey ?: ""
             nameField.text = selectedItem.name
             contextWindowSizeSpinner.value = selectedItem.contextWindowSize
+            useDetectedContext.isSelected = selectedItem.useDetectedContext
+            chatCompletionsForm.detectedContext = selectedItem.detectedContext
+            updateContextControls()
             templateComboBox.selectedItem = selectedItem.template
             updateTemplateHelpTextTooltip(selectedItem.template)
+            renderedServiceId = selectedItem.id
         } finally {
             templateListener?.let { templateComboBox.addItemListener(it) }
         }
@@ -233,6 +260,7 @@ class CustomServiceForm(
         if (editedIndex < 0 || editedIndex >= formState.value.services.size) return
         formState.update { state ->
             val editedItem = state.services[editedIndex]
+            if (editedItem.id != renderedServiceId) return@update state
 
             val updatedItem = editedItem.copy(
                 name = nameField.text,
@@ -242,6 +270,8 @@ class CustomServiceForm(
                     contextWindowSizeSpinner,
                     editedItem.contextWindowSize
                 ),
+                useDetectedContext = useDetectedContext.isSelected,
+                detectedContext = chatCompletionsForm.detectedContext,
                 chatCompletionSettings = editedItem.chatCompletionSettings.copy(
                     url = chatCompletionsForm.url,
                     body = chatCompletionsForm.body,
@@ -304,7 +334,7 @@ class CustomServiceForm(
             <html>
               <body style='margin:0; padding:0;'>
                 <div style='line-height:1.45;'>
-                  $marketingText <a href='https://docs.tryproxy.io/enterprise/custom-extension'>$learnMoreText</a>
+                  Connect only to the approved internal AI server. The model runs on that server.
                 </div>
               </body>
             </html>
@@ -417,7 +447,9 @@ class CustomServiceForm(
             val src = it.services[selectedIndex]
             val copiedService = src.copy(
                 id = java.util.UUID.randomUUID().toString(),
-                name = src.name + "Copied"
+                name = src.name + "Copied",
+                codeCompletionSettings = src.codeCompletionSettings.copy(codeCompletionsEnabled = false),
+                detectedContext = null,
             )
             it.copy(
                 services = it.services + copiedService
@@ -435,15 +467,7 @@ class CustomServiceForm(
 
     private fun createContentPanel(): JPanel = FormBuilder.createFormBuilder()
         .addLabeledComponent(
-            CodeGPTBundle.get("settingsConfigurable.service.custom.openai.presetTemplate.label"),
-            JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
-                add(templateComboBox)
-                add(Box.createHorizontalStrut(8))
-                add(templateHelpText)
-            }
-        )
-        .addLabeledComponent(
-            CodeGPTBundle.get("settingsConfigurable.service.custom.openai.apiKey.provider.name"),
+            "Connection name:",
             nameField
         )
         .addLabeledComponent(
@@ -458,14 +482,26 @@ class CustomServiceForm(
             JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
                 isOpaque = false
                 add(contextWindowSizeSpinner)
+                add(useDetectedContext)
             }
         )
+        .addComponentToRightColumn(detectedContextStatus)
         .addVerticalGap(4)
         .addComponent(tabbedPane)
         .addComponentFillVertically(JPanel(), 0)
         .panel
 
     fun getApiKey() = String(apiKeyField.password).ifEmpty { null }
+
+    private fun updateContextControls() {
+        val tokens = chatCompletionsForm.detectedContext?.tokens
+        contextWindowSizeSpinner.isVisible = !useDetectedContext.isSelected || tokens == null
+        detectedContextStatus.text = when {
+            !useDetectedContext.isSelected -> CodeGPTBundle.get("ui.connection.context.manual")
+            tokens != null -> CodeGPTBundle.get("ui.connection.context.detected", tokens.toString())
+            else -> CodeGPTBundle.get("ui.connection.context.undetected")
+        }
+    }
 
     fun isModified(): Boolean {
         if (lastSelectedIndex >= 0 && lastSelectedIndex < formState.value.services.size) {
@@ -581,11 +617,21 @@ class CustomServiceForm(
     }
 
     fun applyChanges() {
+        cancelConnectionTests()
         if (lastSelectedIndex != -1 && lastSelectedIndex < formState.value.services.size) {
             updateStateFromForm(lastSelectedIndex)
         }
 
         val formStateValue = formState.value
+        for (connection in formStateValue.services) {
+            val context = connection.detectedContext?.tokens ?: continue
+            if (connection.useDetectedContext && connection.chatCompletionSettings.body.configuredOutputLimits()
+                    .any { it !in 1L until context }) {
+                throw ConfigurationException(CodeGPTBundle.get("ui.connection.context.outputExceedsDetected"))
+            }
+        }
+
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
 
         val prevById = service.state.services.associateBy { it.id }
         val savedIds = prevById.keys.filterNotNull().toSet()
@@ -606,8 +652,13 @@ class CustomServiceForm(
         service.state.run {
             services = formStateValue.services.mapTo(mutableListOf()) { it.mapToState() }
         }
-        formState.value = service.state.mapToData()
+        ee.carlrobert.codegpt.agent.clients.HttpClientProvider.invalidate()
+        savedFormState = service.state.mapToData()
+        formState.value = savedFormState
     }
+
+    private fun canLoadModelCatalog(serviceId: String): Boolean = renderedServiceId == serviceId &&
+        savedFormState.services.any { it.id == serviceId && it.apiKey == getApiKey() }
 
     fun getSelectedServiceId(): String? {
         val idx = customProvidersJBList.selectedIndex
@@ -619,28 +670,34 @@ class CustomServiceForm(
     }
 
     fun resetForm() {
-        lastSelectedIndex = -1
-        formState.value = service.state.mapToData()
-        if (customProvidersJBList.selectedIndex == 0) {
-            updateFormData(0)
-        } else {
-            customProvidersJBList.selectedIndex = 0
+        val savedState = service.state.mapToData()
+        savedFormState = savedState
+        val savedServices = savedState.services
+        val selectedIndex = savedServices.indexOfFirst { it.id == selectedServiceId }
+        val index = if (selectedIndex >= 0) selectedIndex else 0
+        suppressSelectionEvents = true
+        try {
+            formState.value = savedState
+            customProvidersJBList.setListData(savedServices.toTypedArray())
+            customProvidersJBList.selectedIndex = index
+            lastSelectedIndex = index
+            selectedServiceId = savedServices[index].id
+            pendingSelectedId = null
+            updateFormDataSilently(savedServices[index])
+        } finally {
+            suppressSelectionEvents = false
         }
     }
 
+    fun dispose() = cancelConnectionTests()
+
+    private fun cancelConnectionTests() {
+        chatCompletionsForm.cancelConnectionOperations()
+        codeCompletionsForm.cancelConnectionTest()
+    }
+
     private fun updateTemplateHelpTextTooltip(template: CustomServiceTemplate) {
-        templateHelpText.toolTipText = null
-        try {
-            HelpTooltip()
-                .setTitle(template.providerName)
-                .setBrowserLink(
-                    CodeGPTBundle.get("settingsConfigurable.service.custom.openai.linkToDocs"),
-                    URL(template.docsUrl)
-                )
-                .installOn(templateHelpText)
-        } catch (e: MalformedURLException) {
-            throw RuntimeException(e)
-        }
+        templateHelpText.toolTipText = CodeGPTBundle.get("ui.connection.approvedInternalOpenaiCompatibleChatCompletionsService")
     }
 
     private fun createTokenSpinner(initialValue: Long): JSpinner =

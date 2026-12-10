@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
@@ -28,7 +31,7 @@ class ModelReplacementDialog(
 
     init {
         title = "Choose Models for ${serviceType.label}"
-        setOKButtonText("Update Models")
+        setOKButtonText(CodeGPTBundle.get("ui.settings.updateModels"))
         setCancelButtonText("Keep Current Models")
 
         init()
@@ -66,28 +69,9 @@ class ModelReplacementDialog(
     private fun generateInitialModelSelections(serviceType: ServiceType): Map<FeatureType, ModelSelection?> {
         val modelSettings = service<ModelSettings>()
         return FeatureType.entries.associateWith { featureType ->
-            when (serviceType) {
-                ServiceType.PROXYAI -> {
-                    modelSettings.getDefaultModelSelection(featureType)
-                }
+            modelSettings.getAvailableModels(featureType)
+                .firstOrNull { it.provider == serviceType }
 
-                ServiceType.CUSTOM_OPENAI -> {
-                    val models = modelSettings.getAvailableModels(featureType)
-                        .filter { it.provider == serviceType }
-
-                    if (!preferredCustomServiceId.isNullOrBlank()) {
-                        models.firstOrNull { it.model == preferredCustomServiceId }
-                            ?: models.firstOrNull()
-                    } else {
-                        models.firstOrNull()
-                    }
-                }
-
-                else -> {
-                    modelSettings.getAvailableModels(featureType)
-                        .firstOrNull { it.provider == serviceType }
-                }
-            }
         }
     }
 

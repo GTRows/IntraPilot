@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.diff
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.diff.tools.fragmented.UnifiedDiffChange
 import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
 import com.intellij.diff.util.DiffUtil
@@ -22,6 +25,7 @@ class DiffEditorManager(
     private val operations = LinkedHashMap<String, String>()
 
     fun updateDiffContent(searchContent: String, replaceContent: String) {
+        ModelFileAccess.requireAllowed(diffViewer.getDocument(Side.LEFT))
         val originalText = diffViewer.getDocument(Side.LEFT).text
         val document = diffViewer.getDocument(Side.RIGHT)
 
@@ -47,6 +51,7 @@ class DiffEditorManager(
 
     fun applyAllChanges(): List<UnifiedDiffChange> {
         val document = diffViewer.getDocument(Side.LEFT)
+        ModelFileAccess.requireAllowed(document)
         val allChanges = mutableListOf<UnifiedDiffChange>()
 
         while (true) {
@@ -60,6 +65,7 @@ class DiffEditorManager(
                 project,
                 DiffBundle.message("message.replace.change.command")
             ) {
+                ModelFileAccess.requireAllowed(document)
                 diffViewer.replaceChange(change, Side.RIGHT)
                 diffViewer.scheduleRediff()
             }

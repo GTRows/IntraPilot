@@ -1,9 +1,10 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.agents
 
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.AgentType
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgents
 import ee.carlrobert.codegpt.settings.ProxyAISubagent
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.models.ModelSelection
@@ -20,18 +21,11 @@ sealed interface ResolvedSubagentRuntime {
         override val displayLabel: String,
     ) : ResolvedSubagentRuntime
 
-    data class External(
-        val externalAgentId: String,
-        val displayName: String,
-        val configSelections: Map<String, String>,
-        override val displayLabel: String,
-    ) : ResolvedSubagentRuntime
+
 }
 
 object SubagentRuntimeResolver {
 
-    private const val MODE_OPTION_ID = "mode"
-    private val EXTERNAL_RUNTIME_SUMMARY_ORDER = listOf("model", "reasoning_effort")
 
     fun resolve(
         configuredSubagent: ProxyAISubagent?,
@@ -40,25 +34,6 @@ object SubagentRuntimeResolver {
         modelSettings: ModelSettings = ModelSettings.getInstance(),
     ): ResolvedSubagentRuntime {
         configuredSubagent?.runtimeConfigurationError()?.let { throw IllegalArgumentException(it) }
-
-        val externalAgentId = configuredSubagent?.externalAgentId?.takeIf { it.isNotBlank() }
-        if (externalAgentId != null) {
-            if (!taskModelOverride.isNullOrBlank()) {
-                throw IllegalArgumentException(
-                    "Task.model overrides are only supported for native subagents."
-                )
-            }
-            val displayName = ExternalAcpAgents.find(externalAgentId)?.displayName ?: externalAgentId
-            return ResolvedSubagentRuntime.External(
-                externalAgentId = externalAgentId,
-                displayName = displayName,
-                configSelections = configuredSubagent.externalAgentOptions,
-                displayLabel = externalRuntimeLabel(
-                    displayName,
-                    configuredSubagent.externalAgentOptions
-                )
-            )
-        }
 
         val provider = configuredSubagent?.provider ?: parentSelection.provider
         val configuredProvider = configuredSubagent?.provider
@@ -74,17 +49,14 @@ object SubagentRuntimeResolver {
             else -> parentSelection
         }
 
-        val resolvedSelection = taskModelOverride
-            ?.takeIf { it.isNotBlank() }
-            ?.let { overrideCode ->
-                resolveNativeSelection(modelSettings, provider, overrideCode)
-            }
-            ?: baseSelection
+        require(taskModelOverride.isNullOrBlank() ||
+            taskModelOverride == baseSelection.modelId || taskModelOverride == baseSelection.selectionId
+        ) { "The task must use its configured internal model" }
 
         return ResolvedSubagentRuntime.Native(
             provider = provider,
-            selection = resolvedSelection,
-            displayLabel = runtimeLabel(provider, resolvedSelection)
+            selection = baseSelection,
+            displayLabel = runtimeLabel(provider, baseSelection)
         )
     }
 
@@ -128,26 +100,6 @@ object SubagentRuntimeResolver {
         return "${provider.label} · ${selection.displayName}"
     }
 
-    private fun externalRuntimeLabel(
-        displayName: String,
-        configSelections: Map<String, String>
-    ): String {
-        if (configSelections.isEmpty()) {
-            return displayName
-        }
-
-        val remainingSelections = LinkedHashMap(configSelections)
-        val orderedSelections = EXTERNAL_RUNTIME_SUMMARY_ORDER.mapNotNull { optionId ->
-            remainingSelections.remove(optionId)?.takeIf { it.isNotBlank() }
-        }
-        val extraSelections = remainingSelections
-            .filterKeys { it != MODE_OPTION_ID }
-            .values
-            .filter { it.isNotBlank() }
-
-        return (listOf(displayName) + orderedSelections + extraSelections)
-            .joinToString(" · ")
-    }
 
     fun resolveParentSelection(
         modelSettings: ModelSettings,
@@ -157,10 +109,9 @@ object SubagentRuntimeResolver {
         val storedCode = modelCode?.takeIf { it.isNotBlank() }
         return when {
             storedCode != null -> modelSettings.findModel(provider, storedCode)
-            else -> modelSettings.getModelSelectionForFeature(FeatureType.AGENT)
-                .takeIf { it.provider == provider }
-                ?: modelSettings.getDefaultModelSelection(FeatureType.AGENT)
-                    .takeIf { it.provider == provider }
+            else -> modelSettings.getModelSelection(FeatureType.AGENT)
+                ?.takeIf { it.provider == provider }
+
         }
     }
 

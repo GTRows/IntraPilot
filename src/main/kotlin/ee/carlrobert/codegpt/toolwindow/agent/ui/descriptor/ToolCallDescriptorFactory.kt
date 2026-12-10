@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
@@ -8,17 +11,13 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.agent.ToolName
-import ee.carlrobert.codegpt.agent.external.events.AcpBashPreviewArgs
-import ee.carlrobert.codegpt.agent.external.events.AcpSearchPreviewArgs
 import ee.carlrobert.codegpt.agent.tools.*
-import ee.carlrobert.codegpt.agent.tools.ide.*
 import ee.carlrobert.codegpt.diagnostics.DiagnosticsFilter
 import ee.carlrobert.codegpt.toolwindow.agent.ui.AgentUiConfig
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.ChangeColors
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.DiffBadgeText
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.diffBadgeText
-import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.lineDiffStats
 import ee.carlrobert.codegpt.ui.UIUtil
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +28,6 @@ import java.awt.Color
 import java.awt.FlowLayout
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
-import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.*
 import kotlin.math.absoluteValue
@@ -44,10 +42,9 @@ object ToolCallDescriptorFactory {
         args: Any,
         result: Any? = null,
         overrideKind: ToolKind? = null,
-        summary: String? = null,
-        fileChangeSnapshot: FileChangeSnapshot? = null
+        summary: String? = null
     ): ToolCallDescriptor {
-        val name = ToolName.fromString(toolName)
+        val name = ToolName.entries.find { it.id == toolName || it.aliases.contains(toolName) }
         val kind = overrideKind ?: detectToolKind(name, args, result)
         if (kind == ToolKind.OTHER) {
             logger.warn("Unrecognized tool descriptor toolName=$toolName}")
@@ -56,149 +53,44 @@ object ToolCallDescriptorFactory {
         val projectId = project.locationHash
         return when (kind) {
             ToolKind.SEARCH -> createSearchDescriptor(args, result, projectId)
-            ToolKind.READ -> createReadDescriptor(args, result, projectId)
-            ToolKind.WRITE -> createWriteDescriptor(
-                project,
-                args,
-                result,
-                projectId,
-                fileChangeSnapshot
-            )
-
-            ToolKind.EDIT -> createEditDescriptor(
-                project,
-                args,
-                result,
-                projectId,
-                fileChangeSnapshot
-            )
+            ToolKind.READ -> createReadDescriptor(project, args, result, projectId)
+            ToolKind.WRITE -> createWriteDescriptor(project, args, result, projectId)
+            ToolKind.EDIT -> createEditDescriptor(project, args, result, projectId)
 
             ToolKind.BASH,
             ToolKind.BASH_OUTPUT,
             ToolKind.KILL_SHELL -> createBashDescriptor(args, result, projectId)
 
-            ToolKind.WEB -> createWebDescriptor(args, result, projectId)
             ToolKind.TASK -> createTaskDescriptor(args, result, projectId, summary)
             ToolKind.TODO_WRITE -> createTodoWriteDescriptor(args, result, projectId)
-            ToolKind.MCP -> createMcpDescriptor(toolName, args, result, projectId)
 
-            ToolKind.LIBRARY_RESOLVE -> createLibraryResolveDescriptor(args, result, projectId)
-            ToolKind.LIBRARY_DOCS -> createLibraryDocsDescriptor(args, result, projectId)
             ToolKind.SKILL -> createSkillDescriptor(args, result, projectId)
             ToolKind.ASK_QUESTION -> createAskDescriptor(args, result, projectId)
             ToolKind.EXIT -> createExitDescriptor(args, result, projectId)
             ToolKind.DIAGNOSTICS -> createDiagnosticsDescriptor(args, result, projectId)
-            ToolKind.IDE_RUN_CONFIGURATIONS ->
-                IdeToolDescriptors.createRunConfigurationDescriptor(args, result, projectId)
-
-            ToolKind.IDE_EXECUTE_RUN_CONFIGURATION ->
-                IdeToolDescriptors.createExecuteRunConfigurationDescriptor(args, result, projectId)
-
-            ToolKind.IDE_BREAKPOINT ->
-                IdeToolDescriptors.createBreakpointDescriptor(args, result, projectId)
-
-            ToolKind.IDE_BREAKPOINTS ->
-                IdeToolDescriptors.createGetBreakpointsDescriptor(args, result, projectId)
-
-            ToolKind.IDE_DEBUG_SESSIONS ->
-                IdeToolDescriptors.createDebugSessionsDescriptor(args, result, projectId)
-
-            ToolKind.IDE_RUN_OUTPUT ->
-                IdeToolDescriptors.createRunOutputDescriptor(args, result, projectId)
-
-            ToolKind.IDE_DEBUG_SESSION_CONTROL ->
-                IdeToolDescriptors.createDebugSessionControlDescriptor(args, result, projectId)
-
-            ToolKind.OTHER -> run {
-                return@run when (args) {
-                    else -> createOtherDescriptor(toolName, args, result, projectId)
-                }
-            }
+            ToolKind.OTHER -> createOtherDescriptor(toolName, args, result, projectId)
         }
     }
 
     private fun detectToolKind(toolName: ToolName?, args: Any, result: Any?): ToolKind {
         return when {
-            toolName == ToolName.INTELLIJ_SEARCH || args is IntelliJSearchTool.Args || args is AcpSearchPreviewArgs -> ToolKind.SEARCH
+            toolName == ToolName.INTELLIJ_SEARCH || args is IntelliJSearchTool.Args -> ToolKind.SEARCH
             toolName == ToolName.READ || args is ReadTool.Args -> ToolKind.READ
             toolName == ToolName.WRITE || args is WriteTool.Args -> ToolKind.WRITE
             toolName == ToolName.EDIT || args is EditTool.Args -> ToolKind.EDIT
-            toolName == ToolName.BASH || args is BashTool.Args || args is AcpBashPreviewArgs -> ToolKind.BASH
+            toolName == ToolName.BASH || args is BashTool.Args -> ToolKind.BASH
             toolName == ToolName.BASH_OUTPUT || args is BashOutputTool.Args -> ToolKind.BASH_OUTPUT
             toolName == ToolName.KILL_SHELL || args is KillShellTool.Args -> ToolKind.KILL_SHELL
-            toolName == ToolName.WEB_SEARCH || args is WebSearchTool.Args || result is WebSearchTool.Result -> ToolKind.WEB
-            toolName == ToolName.WEB_FETCH || args is WebFetchTool.Args || result is WebFetchTool.Result -> ToolKind.WEB
-            looksLikeWebPayload(args) -> ToolKind.WEB
             toolName == ToolName.TASK || args is TaskTool.Args -> ToolKind.TASK
             toolName == ToolName.TODO_WRITE || args is TodoWriteTool.Args -> ToolKind.TODO_WRITE
-            toolName == ToolName.MCP || args is McpTool.Args || result is McpTool.Result -> ToolKind.MCP
-            toolName == ToolName.RESOLVE_LIBRARY_ID || args is ResolveLibraryIdTool.Args -> ToolKind.LIBRARY_RESOLVE
-            toolName == ToolName.GET_LIBRARY_DOCS || args is GetLibraryDocsTool.Args -> ToolKind.LIBRARY_DOCS
             toolName == ToolName.LOAD_SKILL || args is LoadSkillTool.Args -> ToolKind.SKILL
             toolName == ToolName.ASK_USER_QUESTION || args is AskUserQuestionTool.Args -> ToolKind.ASK_QUESTION
             toolName == ToolName.EXIT -> ToolKind.EXIT
             toolName == ToolName.DIAGNOSTICS || args is DiagnosticsTool.Args -> ToolKind.DIAGNOSTICS
-            toolName == ToolName.GET_RUN_CONFIGURATIONS ||
-                    args is GetRunConfigurationsTool.Args -> ToolKind.IDE_RUN_CONFIGURATIONS
-
-            toolName == ToolName.EXECUTE_RUN_CONFIGURATION ||
-                    args is ExecuteRunConfigurationTool.Args -> ToolKind.IDE_EXECUTE_RUN_CONFIGURATION
-
-            toolName == ToolName.BREAKPOINT || args is BreakpointTool.Args -> ToolKind.IDE_BREAKPOINT
-            toolName == ToolName.GET_BREAKPOINTS || args is GetBreakpointsTool.Args -> ToolKind.IDE_BREAKPOINTS
-            toolName == ToolName.GET_DEBUG_SESSIONS || args is GetDebugSessionsTool.Args -> ToolKind.IDE_DEBUG_SESSIONS
-            toolName == ToolName.GET_RUN_OUTPUT || args is GetRunOutputTool.Args -> ToolKind.IDE_RUN_OUTPUT
-            toolName == ToolName.DEBUG_SESSION_CONTROL ||
-                    args is DebugSessionControlTool.Args -> ToolKind.IDE_DEBUG_SESSION_CONTROL
-
             else -> ToolKind.OTHER
         }
     }
 
-    private fun createMcpDescriptor(
-        toolName: String,
-        args: Any,
-        result: Any?,
-        projectId: String?
-    ): ToolCallDescriptor {
-        val mcpArgs = args as? McpTool.Args
-        val mcpResult = result as? McpTool.Result
-        val resolvedToolName = mcpResult?.toolName ?: mcpArgs?.toolName ?: toolName
-        val server =
-            mcpResult?.serverName ?: mcpResult?.serverId ?: mcpArgs?.serverName ?: mcpArgs?.serverId
-        val summary = mcpArgs?.arguments
-            ?.entries
-            ?.take(2)
-            ?.joinToString(" · ") { (key, value) ->
-                val valueText = value.toString().trim('"')
-                "$key=${truncateQuery(valueText)}"
-            }
-
-        val actions = if (mcpResult != null) {
-            listOf(
-                ToolAction("Output", AllIcons.Actions.Show) {
-                    showTextDialog(mcpResult.output, "MCP Tool Output: ${mcpResult.toolName}")
-                }
-            )
-        } else {
-            emptyList()
-        }
-        val serverBadge = server?.takeIf { it.isNotBlank() }?.let { Badge(it) }
-
-        return ToolCallDescriptor(
-            kind = ToolKind.MCP,
-            icon = Icons.MCP,
-            titlePrefix = "MCP:",
-            titleMain = resolvedToolName,
-            tooltip = "MCP tool call: $resolvedToolName",
-            args = args,
-            result = result,
-            projectId = projectId,
-            secondaryBadges = listOfNotNull(serverBadge),
-            actions = actions,
-            summary = summary
-        )
-    }
 
     private fun createSkillDescriptor(
         args: Any,
@@ -208,7 +100,7 @@ object ToolCallDescriptorFactory {
         val skillName = (args as? LoadSkillTool.Args)?.skillName.orEmpty()
         val actions = when (result) {
             is LoadSkillTool.Result.Success -> listOf(
-                ToolAction("Content", AllIcons.Actions.Show) {
+                ToolAction("View Content", AllIcons.Actions.Show) {
                     showTextDialog(result.loadedContent, "Skill Content: ${result.name}")
                 }
             )
@@ -224,12 +116,7 @@ object ToolCallDescriptorFactory {
             args = args,
             result = result,
             projectId = projectId,
-            actions = actions,
-            detailText = if (result is LoadSkillTool.Result.Success) {
-                "Loaded into context"
-            } else {
-                null
-            }
+            actions = actions
         )
     }
 
@@ -287,13 +174,13 @@ object ToolCallDescriptorFactory {
 
     private fun createDialogFooterPanel(dialog: JDialog): JPanel {
         return createFooterButtonPanel(
-            JButton("Close").apply { addActionListener { dialog.dispose() } }
+            JButton(CodeGPTBundle.get("tagPopupMenuItem.close")).apply { addActionListener { dialog.dispose() } }
         )
     }
 
     private fun createDialogFooterPanelWithCopy(dialog: JDialog, content: String): JPanel {
         return createFooterButtonPanel(
-            JButton("Copy").apply {
+            JButton(CodeGPTBundle.get("shared.copy")).apply {
                 addActionListener {
                     val selection = StringSelection(content)
                     Toolkit.getDefaultToolkit().systemClipboard.setContents(
@@ -302,7 +189,7 @@ object ToolCallDescriptorFactory {
                     )
                 }
             },
-            JButton("Close").apply { addActionListener { dialog.dispose() } }
+            JButton(CodeGPTBundle.get("tagPopupMenuItem.close")).apply { addActionListener { dialog.dispose() } }
         )
     }
 
@@ -316,7 +203,7 @@ object ToolCallDescriptorFactory {
         dialog.isVisible = true
     }
 
-    fun showTextDialog(content: String, title: String) {
+    private fun showTextDialog(content: String, title: String) {
         val dialog = JDialog().apply {
             this.title = title
             isModal = true
@@ -328,18 +215,24 @@ object ToolCallDescriptorFactory {
     }
 
     private fun createReadDescriptor(
+        project: Project,
         args: Any,
         result: Any?,
         projectId: String?
     ): ToolCallDescriptor {
-        val readArgs = args as? ReadTool.Args
-        val fileName = extractBaseName(readArgs?.filePath ?: "")
+        val filePath = (args as? ReadTool.Args)?.filePath.orEmpty()
+        val fileName = extractBaseName(filePath)
+        val linkPath = if (result is ReadTool.Result.Success) {
+            project.basePath?.let { Path.of(it).resolve(result.filePath).normalize().toString().replace('\\', '/') }
+                ?: filePath
+        } else filePath
+
         val lineBadge = when (result) {
-            is ReadTool.Result.Success -> Badge(
-                "${result.lineCount} lines",
-                JBColor.BLUE,
-                action = { showTextDialog(result.content, "File Content: $fileName") }
-            )
+            is ReadTool.Result.Success -> {
+                Badge(
+                    "[${result.lineCount} lines]",
+                    action = { showTextDialog(result.content, "File Content: $fileName") })
+            }
 
             else -> null
         }
@@ -348,18 +241,17 @@ object ToolCallDescriptorFactory {
             kind = ToolKind.READ,
             icon = AllIcons.FileTypes.Text,
             titlePrefix = "Read:",
-            titleMain = "",
-            tooltip = "Read file: ${readArgs?.filePath ?: ""}",
+            titleMain = fileName,
+            tooltip = "Read file: $filePath",
             fileLink = FileLink(
-                path = readArgs?.filePath ?: "",
+                path = linkPath,
                 displayName = fileName,
                 enabled = true
             ),
             secondaryBadges = listOfNotNull(lineBadge),
             args = args,
             result = result,
-            projectId = projectId,
-            detailText = null
+            projectId = projectId
         )
     }
 
@@ -367,43 +259,22 @@ object ToolCallDescriptorFactory {
         project: Project,
         args: Any,
         result: Any?,
-        projectId: String?,
-        fileChangeSnapshot: FileChangeSnapshot?
+        projectId: String?
     ): ToolCallDescriptor {
         val writeArgs = args as? WriteTool.Args
         val fileName = extractBaseName(writeArgs?.filePath ?: "")
 
         val badges = mutableListOf<Badge>()
         val actions = mutableListOf<ToolAction>()
-        var diffPreview: ToolCallDiffPreview? = null
 
         if (result is WriteTool.Result && writeArgs != null) {
             when (result) {
                 is WriteTool.Result.Success -> {
-                    badges.add(Badge("written", JBColor.GREEN))
-                    if (fileChangeSnapshot != null) {
-                        val (inserted, deleted, changed) = lineDiffStats(
-                            fileChangeSnapshot.beforeText,
-                            fileChangeSnapshot.afterText
-                        )
-                        badges.addAll(getDiffBadges(diffBadgeText(inserted, deleted, changed)))
-                        diffPreview = ToolCallDiffPreview(writeArgs.filePath, fileChangeSnapshot)
-                        actions.add(
-                            ToolAction("View Diff", AllIcons.Actions.Diff) {
-                                DiffViewAction.showDiff(
-                                    fileChangeSnapshot.beforeText,
-                                    fileChangeSnapshot.afterText,
-                                    "Changes in $fileName",
-                                    project
-                                )
-                            }
-                        )
-                    } else {
-                        actions.add(
-                            ToolAction("Changes", AllIcons.Actions.Diff) {
-                                DiffViewAction.showDiff(writeArgs.filePath, project)
-                            }
-                        )
+                    badges.add(Badge("[${writeArgs.content.lines().size} lines]", JBColor.GREEN))
+                    if (result.isNewFile) {
+                        actions.add(ToolAction("View Written Text", AllIcons.Actions.Diff) {
+                            DiffViewAction.showDiff("", writeArgs.content, "New file: $fileName", project)
+                        })
                     }
                 }
 
@@ -418,7 +289,7 @@ object ToolCallDescriptorFactory {
             kind = ToolKind.WRITE,
             icon = AllIcons.FileTypes.Text,
             titlePrefix = "Write:",
-            titleMain = "",
+            titleMain = fileName,
             tooltip = "Write file: ${writeArgs?.filePath ?: ""}",
             secondaryBadges = badges,
             fileLink = FileLink(
@@ -429,13 +300,7 @@ object ToolCallDescriptorFactory {
             actions = actions,
             args = args,
             result = result,
-            projectId = projectId,
-            detailText = when (result) {
-                is WriteTool.Result.Success -> "${writeArgs?.content?.lines()?.size ?: 0} lines written"
-                is WriteTool.Result.Error -> "Write failed"
-                else -> null
-            },
-            diffPreview = diffPreview
+            projectId = projectId
         )
     }
 
@@ -443,74 +308,35 @@ object ToolCallDescriptorFactory {
         project: Project,
         args: Any,
         result: Any?,
-        projectId: String?,
-        fileChangeSnapshot: FileChangeSnapshot?
+        projectId: String?
     ): ToolCallDescriptor {
         val editArgs = args as? EditTool.Args ?: throw IllegalArgumentException("Invalid args")
         val displayName = extractBaseName(editArgs.filePath)
         val badges = mutableListOf<Badge>()
         val actions = mutableListOf<ToolAction>()
-        var diffPreview: ToolCallDiffPreview? = null
         when (result) {
             is EditTool.Result.Success -> {
-                val (inserted, deleted, changed) = if (fileChangeSnapshot != null) {
-                    lineDiffStats(fileChangeSnapshot.beforeText, fileChangeSnapshot.afterText)
-                } else {
-                    val oldLines = editArgs.oldString.split('\n').size
-                    val newLines = editArgs.newString.split('\n').size
-                    val changedPer = minOf(oldLines, newLines)
-                    val addedPer = (newLines - oldLines).coerceAtLeast(0)
-                    val deletedPer = (oldLines - newLines).coerceAtLeast(0)
-                    Triple(
-                        addedPer * result.replacementsMade,
-                        deletedPer * result.replacementsMade,
-                        changedPer * result.replacementsMade
-                    )
-                }
+                val oldLines = editArgs.oldString.split('\n').size
+                val newLines = editArgs.newString.split('\n').size
+                val changedPer = minOf(oldLines, newLines)
+                val addedPer = (newLines - oldLines).coerceAtLeast(0)
+                val deletedPer = (oldLines - newLines).coerceAtLeast(0)
+                val changed = changedPer * result.replacementsMade
+                val inserted = addedPer * result.replacementsMade
+                val deleted = deletedPer * result.replacementsMade
+
                 val texts = diffBadgeText(inserted, deleted, changed)
                 badges.addAll(getDiffBadges(texts))
                 actions.add(
-                    ToolAction("View Diff", AllIcons.Actions.Diff) { _ ->
-                        if (fileChangeSnapshot != null) {
-                            DiffViewAction.showDiff(
-                                fileChangeSnapshot.beforeText,
-                                fileChangeSnapshot.afterText,
-                                "Changes in ${extractBaseName(editArgs.filePath)}",
-                                project
-                            )
-                        } else {
-                            try {
-                                val path = Path.of(editArgs.filePath)
-                                val after = Files.readString(path)
-                                val before = buildString {
-                                    append(after)
-                                }.let { cur ->
-                                    if (editArgs.replaceAll) {
-                                        cur.replace(editArgs.newString, editArgs.oldString)
-                                    } else {
-                                        replaceFirstNOccurrences(
-                                            cur,
-                                            editArgs.newString,
-                                            editArgs.oldString,
-                                            result.replacementsMade
-                                        )
-                                    }
-                                }
-                                DiffViewAction.showDiff(
-                                    before,
-                                    after,
-                                    "Changes in ${extractBaseName(editArgs.filePath)}",
-                                    project
-                                )
-                            } catch (_: Exception) {
-                                DiffViewAction.showDiff(editArgs.filePath, project)
-                            }
-                        }
+                    ToolAction("View Replacement", AllIcons.Actions.Diff) {
+                        DiffViewAction.showDiff(
+                            editArgs.oldString,
+                            editArgs.newString,
+                            "Replacement in $displayName",
+                            project
+                        )
                     }
                 )
-                if (fileChangeSnapshot != null) {
-                    diffPreview = ToolCallDiffPreview(editArgs.filePath, fileChangeSnapshot)
-                }
             }
 
             is EditTool.Result.Error -> {
@@ -528,8 +354,7 @@ object ToolCallDescriptorFactory {
             kind = ToolKind.EDIT,
             icon = AllIcons.Actions.Edit,
             titlePrefix = "Edit:",
-            titleMain = "",
-            subtitleText = editArgs.shortDescription.trim().takeIf { it.isNotEmpty() },
+            titleMain = displayName,
             tooltip = "Edit file: ${editArgs.filePath}",
             secondaryBadges = badges,
             fileLink = FileLink(
@@ -543,53 +368,15 @@ object ToolCallDescriptorFactory {
             args = args,
             result = result,
             projectId = projectId,
-            detailText = when (result) {
-                is EditTool.Result.Success -> "${result.replacementsMade} replacement${if (result.replacementsMade == 1) "" else "s"} applied"
-                is EditTool.Result.Error -> "Edit failed"
-                else -> null
-            },
-            diffPreview = diffPreview
         )
     }
 
     private fun getDiffBadges(texts: DiffBadgeText): List<Badge> {
-        return listOfNotNull(
-            texts.inserted.takeIf(::hasNonZeroDiffCount)?.let { Badge(it, ChangeColors.inserted) },
-            texts.deleted.takeIf(::hasNonZeroDiffCount)?.let { Badge(it, ChangeColors.deleted) },
-            texts.changed.takeIf(::hasNonZeroDiffCount)?.let { Badge(it, ChangeColors.modified) }
+        return listOf(
+            Badge(texts.inserted, ChangeColors.inserted),
+            Badge(texts.deleted, ChangeColors.deleted),
+            Badge(texts.changed, ChangeColors.modified)
         )
-    }
-
-    private fun hasNonZeroDiffCount(text: String): Boolean {
-        val count = text
-            .drop(1)
-            .trim()
-            .takeWhile { it.isDigit() }
-            .toIntOrNull()
-        return count != null && count > 0
-    }
-
-    private fun replaceFirstNOccurrences(
-        input: String,
-        target: String,
-        replacement: String,
-        n: Int
-    ): String {
-        if (n <= 0 || target.isEmpty()) return input
-        var remaining = n
-        var idx: Int
-        val sb = StringBuilder()
-        var cursor = 0
-        while (remaining > 0) {
-            idx = input.indexOf(target, cursor)
-            if (idx < 0) break
-            sb.append(input, cursor, idx)
-            sb.append(replacement)
-            cursor = idx + target.length
-            remaining--
-        }
-        sb.append(input.substring(cursor))
-        return sb.toString()
     }
 
     private fun createBashDescriptor(
@@ -599,14 +386,12 @@ object ToolCallDescriptorFactory {
     ): ToolCallDescriptor {
         val command = when (args) {
             is BashTool.Args -> args.command
-            is AcpBashPreviewArgs -> args.command ?: args.title
+
             is BashOutputTool.Args -> args.bashId
             is KillShellTool.Args -> "kill_shell"
             else -> null
         }
-        val isGenericBashPreview = args is AcpBashPreviewArgs &&
-                args.command == null &&
-                args.title.equals("Run shell command", ignoreCase = true)
+        val isGenericBashPreview = false
         val titleMain = if (command == null || isGenericBashPreview)
             "Pending command" else truncateCommand(command)
         val tooltip = if (isGenericBashPreview) "Command pending approval" else "Command: $command"
@@ -620,9 +405,21 @@ object ToolCallDescriptorFactory {
             supportsStreaming = true,
             args = args,
             result = result,
-            projectId = projectId,
-            secondaryLayout = ToolCallSecondaryLayout.STACKED
+            projectId = projectId
         )
+    }
+
+    private fun buildSearchBadges(result: Any?): List<Badge> {
+        return if (result is IntelliJSearchTool.Result) {
+            listOf(
+                Badge(
+                    "[${result.totalMatches} matches]",
+                    JBColor.BLUE,
+                    action = { showTextDialog(result.output, "Search Results") }
+                ))
+        } else {
+            emptyList()
+        }
     }
 
     private fun createSearchDescriptor(
@@ -631,20 +428,10 @@ object ToolCallDescriptorFactory {
         projectId: String?
     ): ToolCallDescriptor {
         val searchArgs = args as? IntelliJSearchTool.Args
-        val searchPreviewArgs = args as? AcpSearchPreviewArgs
-        val pattern = searchArgs?.pattern ?: searchPreviewArgs?.pattern.orEmpty()
-        val scopeOrPath = searchArgs?.path?.substringAfterLast('/')
-            ?: searchPreviewArgs?.path?.substringAfterLast('/')
-            ?: (searchArgs?.scope ?: "")
-        val titleMain = if (pattern.isBlank()) {
-            scopeOrPath.ifBlank {
-                searchPreviewArgs?.title?.takeIf {
-                    it.isNotBlank() && !it.equals("search", ignoreCase = true)
-                } ?: "Pending query"
-            }
-        } else {
-            buildSearchDisplay(truncatePattern(pattern), scopeOrPath)
-        }
+
+        val pattern=searchArgs?.pattern.orEmpty()
+        val scopeOrPath=searchArgs?.path?.substringAfterLast('/') ?: searchArgs?.scope.orEmpty()
+        val titleMain=if(pattern.isBlank())scopeOrPath.ifBlank {"Pending query"} else buildSearchDisplay(truncatePattern(pattern),scopeOrPath)
 
         return ToolCallDescriptor(
             kind = ToolKind.SEARCH,
@@ -652,119 +439,21 @@ object ToolCallDescriptorFactory {
             titlePrefix = "Search:",
             titleMain = titleMain,
             tooltip = if (pattern.isBlank()) {
-                searchPreviewArgs?.path?.let { "Search in $it" }
-                    ?: searchPreviewArgs?.title?.takeIf {
-                        it.isNotBlank() && !it.equals(
-                            "search",
-                            ignoreCase = true
-                        )
-                    }
+                searchArgs?.path?.let { "Search in $it" }
                     ?: "Search query pending"
             } else if (scopeOrPath.isBlank()) {
                 "Search: \"$pattern\""
             } else {
                 "Search: \"$pattern\" in $scopeOrPath"
             },
+            secondaryBadges = buildSearchBadges(result),
+            actions = emptyList(),
             args = args,
             result = result,
-            projectId = projectId,
-            detailText = (result as? IntelliJSearchTool.Result)?.let {
-                if (it.totalMatches == 0) "No matches found" else "${it.totalMatches} result${if (it.totalMatches == 1) "" else "s"}"
-            }
+            projectId = projectId
         )
     }
 
-    private fun createWebDescriptor(
-        args: Any,
-        result: Any?,
-        projectId: String?
-    ): ToolCallDescriptor {
-        val isFetch = isWebFetchArgs(args) || result is WebFetchTool.Result
-        val query = extractWebQuery(args, result)
-
-        val titlePrefix = if (isFetch) "Fetch:" else "Web:"
-
-        val tooltip = if (isFetch) "Fetch: $query" else "Web search: $query"
-
-        val truncatedQuery = truncateQuery(query)
-
-        return ToolCallDescriptor(
-            kind = ToolKind.WEB,
-            icon = AllIcons.General.Web,
-            titlePrefix = titlePrefix,
-            titleMain = truncatedQuery,
-            tooltip = tooltip,
-            secondaryBadges = buildWebBadges(args, result),
-            actions = buildWebActions(result),
-            args = args,
-            result = result,
-            projectId = projectId,
-            detailText = when (result) {
-                is WebSearchTool.Result -> "${result.results.size} result${if (result.results.size == 1) "" else "s"}"
-                is WebFetchTool.Result -> result.statusCode?.let { "HTTP $it" } ?: result.finalUrl
-                ?: result.url
-
-                else -> null
-            }
-        )
-    }
-
-    private fun extractWebQuery(args: Any, result: Any?): String {
-        return when (args) {
-            is WebSearchTool.Args -> args.query
-            is WebFetchTool.Args -> args.url
-            is JsonObject -> jsonObjectString(
-                args,
-                "url",
-                "uri",
-                "href",
-                "link",
-                "query",
-                "q"
-            ) ?: extractFirstUrl(args.toString()) ?: "Unknown"
-
-            is Map<*, *> -> mapString(
-                args,
-                "url",
-                "uri",
-                "href",
-                "link",
-                "query",
-                "q"
-            ) ?: extractFirstUrl(args.toString()) ?: "Unknown"
-
-            is String -> extractFirstUrl(args) ?: args.takeIf { it.isNotBlank() } ?: "Unknown"
-            else -> (result as? WebFetchTool.Result)?.url ?: "Unknown"
-        }
-    }
-
-    private fun isWebFetchArgs(args: Any): Boolean {
-        return when (args) {
-            is WebFetchTool.Args -> true
-            is JsonObject -> jsonObjectString(args, "url", "uri", "href", "link") != null
-            is Map<*, *> -> mapString(args, "url", "uri", "href", "link") != null
-            is String -> extractFirstUrl(args) != null
-            else -> false
-        }
-    }
-
-    private fun looksLikeWebPayload(args: Any): Boolean {
-        return when (args) {
-            is JsonObject -> jsonObjectString(
-                args,
-                "url",
-                "uri",
-                "href",
-                "link",
-                "query",
-                "q"
-            ) != null
-
-            is Map<*, *> -> mapString(args, "url", "uri", "href", "link", "query", "q") != null
-            is String -> extractFirstUrl(args) != null
-            else -> false
-        }
-    }
 
     private fun jsonObjectString(obj: JsonObject, vararg keys: String): String? {
         return keys.firstNotNullOfOrNull { key ->
@@ -802,7 +491,7 @@ object ToolCallDescriptorFactory {
 
         if (args is TaskTool.Args) {
             val subagentType = args.subagentType
-            titlePrefix = "$subagentType:"
+            titlePrefix = "[$subagentType]"
             prefixColor = getSubagentColor(subagentType)
         } else {
             titlePrefix = "Task:"
@@ -817,7 +506,7 @@ object ToolCallDescriptorFactory {
 
         val actions = when (result) {
             is TaskTool.Result -> listOf(
-                ToolAction("Output", AllIcons.Actions.Show) {
+                ToolAction("View Content", AllIcons.Actions.Show) {
                     showTextDialog(result.output, "Subagent Output: ${result.description}")
                 }
             )
@@ -836,8 +525,7 @@ object ToolCallDescriptorFactory {
             projectId = projectId,
             prefixColor = prefixColor,
             summary = taskSummary,
-            actions = actions,
-            secondaryLayout = ToolCallSecondaryLayout.STACKED
+            actions = actions
         )
     }
 
@@ -994,88 +682,6 @@ object ToolCallDescriptorFactory {
         return null
     }
 
-    private fun createLibraryResolveDescriptor(
-        args: Any,
-        result: Any?,
-        projectId: String?
-    ): ToolCallDescriptor {
-        val libraryName = when {
-            args is ResolveLibraryIdTool.Args -> args.libraryName
-            else -> "Unknown"
-        }
-
-        val badges = mutableListOf<Badge>()
-
-        if (result is ResolveLibraryIdTool.Result.Success) {
-            badges.add(
-                Badge(
-                    "${result.libraries.size} found",
-                    JBColor.BLUE,
-                    action = { showLibrariesDialog(result) }
-                )
-            )
-        }
-
-        return ToolCallDescriptor(
-            kind = ToolKind.LIBRARY_RESOLVE,
-            icon = AllIcons.General.Web,
-            titlePrefix = "Library:",
-            titleMain = libraryName,
-            tooltip = "Resolve library: $libraryName",
-            secondaryBadges = badges,
-            args = args,
-            result = result,
-            projectId = projectId,
-            detailText = (result as? ResolveLibraryIdTool.Result.Success)?.let {
-                "${it.libraries.size} candidate librar${if (it.libraries.size == 1) "y" else "ies"}"
-            },
-            actions = if (result is ResolveLibraryIdTool.Result.Success) {
-                listOf(
-                    ToolAction("${result.libraries.size} libraries", AllIcons.Actions.Show) {
-                        showLibrariesDialog(result)
-                    }
-                )
-            } else {
-                emptyList()
-            }
-        )
-    }
-
-    private fun createLibraryDocsDescriptor(
-        args: Any,
-        result: Any?,
-        projectId: String?
-    ): ToolCallDescriptor {
-        val libraryId = when {
-            args is GetLibraryDocsTool.Args -> args.context7CompatibleLibraryID
-            else -> "Unknown"
-        }
-
-        return ToolCallDescriptor(
-            kind = ToolKind.LIBRARY_DOCS,
-            icon = AllIcons.General.Web,
-            titlePrefix = "Docs:",
-            titleMain = libraryId,
-            tooltip = "Get library docs: $libraryId",
-            secondaryBadges = buildDocsBadges(result),
-            actions = if (result is GetLibraryDocsTool.Result.Success) {
-                listOf(
-                    ToolAction("Docs", AllIcons.Actions.Show) {
-                        showTextDialog(
-                            result.documentation,
-                            "Documentation: ${result.libraryId}"
-                        )
-                    }
-                )
-            } else {
-                emptyList()
-            },
-            args = args,
-            result = result,
-            projectId = projectId,
-            detailText = (result as? GetLibraryDocsTool.Result.Success)?.libraryId
-        )
-    }
 
     private fun createDiagnosticsDescriptor(
         args: Any,
@@ -1097,12 +703,10 @@ object ToolCallDescriptorFactory {
             when {
                 result.error != null -> badges.add(Badge("Error", JBColor.RED))
                 else -> {
+                    badges.add(Badge("[${result.diagnosticCount} $filterLabel]", JBColor.BLUE))
                     if (result.output.isNotBlank()) {
                         actions.add(
-                            ToolAction(
-                                "${result.diagnosticCount} $filterLabel",
-                                AllIcons.Actions.Show
-                            ) {
+                            ToolAction("View Diagnostics", AllIcons.Actions.Show) {
                                 showTextDialog(result.output, "Diagnostics: $fileName")
                             }
                         )
@@ -1114,8 +718,8 @@ object ToolCallDescriptorFactory {
         return ToolCallDescriptor(
             kind = ToolKind.DIAGNOSTICS,
             icon = AllIcons.General.InspectionsOK,
-            titlePrefix = "Diagnostics",
-            titleMain = "",
+            titlePrefix = "Diagnostics:",
+            titleMain = fileName,
             tooltip = "Diagnostics: $filePath ($filterLabel)",
             fileLink = FileLink(
                 path = filePath,
@@ -1126,13 +730,7 @@ object ToolCallDescriptorFactory {
             actions = actions,
             args = args,
             result = result,
-            projectId = projectId,
-            detailText = when (result) {
-                is DiagnosticsTool.Result -> result.error
-                    ?: if (result.output.isNotBlank()) "Diagnostics loaded" else "${result.diagnosticCount} $filterLabel"
-
-                else -> null
-            }
+            projectId = projectId
         )
     }
 
@@ -1190,168 +788,6 @@ object ToolCallDescriptorFactory {
         }
     }
 
-    private fun buildDocsBadges(result: Any?): List<Badge> =
-        if (result is GetLibraryDocsTool.Result.Success) {
-            listOf(Badge("docs", JBColor.BLUE))
-        } else {
-            emptyList()
-        }
-
-    private fun buildWebBadges(args: Any, result: Any?): List<Badge> {
-        return when (result) {
-            is WebSearchTool.Result -> {
-                val argsObj = args as? WebSearchTool.Args
-                val badges = mutableListOf(
-                    Badge(
-                        "${result.results.size} results",
-                        JBColor.BLUE
-                    )
-                )
-                if (argsObj != null && !argsObj.allowedDomains.isNullOrEmpty()) {
-                    badges.add(Badge("${argsObj.allowedDomains.size} domains", JBColor.GRAY))
-                }
-                badges
-            }
-
-            is WebFetchTool.Result -> {
-                val badges = mutableListOf<Badge>()
-                if (result.error != null) {
-                    badges.add(Badge("Error", JBColor.RED))
-                } else {
-                    result.statusCode?.let { badges.add(Badge("$it", JBColor.GRAY)) }
-                }
-                badges
-            }
-
-            else -> emptyList()
-        }
-    }
-
-    private fun buildWebActions(result: Any?): List<ToolAction> {
-        return when (result) {
-            is WebSearchTool.Result -> listOf(
-                ToolAction("${result.results.size} results", AllIcons.Actions.Show) {
-                    showWebResultsDialog(result)
-                }
-            )
-
-            is WebFetchTool.Result -> if (result.error == null) {
-                listOf(
-                    ToolAction("Content", AllIcons.Actions.Show) {
-                        showWebFetchResultDialog(result)
-                    }
-                )
-            } else {
-                emptyList()
-            }
-
-            else -> emptyList()
-        }
-    }
-
-    private fun showWebResultsDialog(result: WebSearchTool.Result) {
-        val dialog = JDialog().apply {
-            title = "Web Search Results"
-            isModal = true
-        }
-
-        val content = buildString {
-            if (result.results.isEmpty()) {
-                appendLine("No search results found.")
-            } else {
-                result.results.forEachIndexed { index, searchResult ->
-                    appendLine("${index + 1}. ${searchResult.title}")
-                    appendLine("   URL: ${searchResult.url}")
-                    appendLine("   ${searchResult.content}")
-                    appendLine()
-                }
-            }
-        }
-
-        val textArea = UIUtil.createReadOnlyTextArea(content)
-        val scrollPane = createScrollPaneWithBorder(textArea)
-        val footerPanel = createDialogFooterPanel(dialog)
-        showDialog(dialog, scrollPane, footerPanel)
-    }
-
-    private fun showWebFetchResultDialog(result: WebFetchTool.Result) {
-        val dialog = JDialog().apply {
-            title = "Web Fetch Result"
-            isModal = true
-        }
-
-        val content = buildString {
-            appendLine("Source URL: ${result.url}")
-            result.finalUrl?.let { appendLine("Final URL: $it") }
-            result.title?.let { appendLine("Title: $it") }
-            result.statusCode?.let { appendLine("Status: $it") }
-            result.contentType?.let { appendLine("Content-Type: $it") }
-            result.usedSelector?.let { appendLine("Selector: $it") }
-            appendLine()
-            if (result.error != null) {
-                appendLine("Error: ${result.error}")
-            } else {
-                append(result.markdown)
-            }
-        }
-
-        val textArea = UIUtil.createReadOnlyTextArea(content)
-        val scrollPane = createScrollPaneWithBorder(textArea)
-        val footerPanel = createDialogFooterPanelWithCopy(dialog, content)
-        showDialog(dialog, scrollPane, footerPanel)
-    }
-
-    private fun showLibrariesDialog(result: ResolveLibraryIdTool.Result.Success) {
-        val content = buildString {
-            if (result.libraries.isEmpty()) {
-                appendLine("No libraries found for '${result.libraryName}'.")
-                appendLine()
-                appendLine("Please try with different search terms or check the library name spelling.")
-            } else {
-                appendLine("Available Libraries:")
-                appendLine()
-                result.libraries.forEachIndexed { index, library ->
-                    appendLine("${index + 1}. ${library.name}")
-                    appendLine("   Library ID: ${library.id}")
-                    if (library.description.isNotBlank()) {
-                        appendLine("   Description: ${library.description}")
-                    }
-                    appendLine("   Code Snippets: ${library.codeSnippets}")
-                    appendLine("   Source Reputation: ${library.sourceReputation}")
-                    appendLine("   Benchmark Score: ${library.benchmarkScore}")
-                    if (!library.versions.isNullOrEmpty()) {
-                        appendLine("   Available Versions: ${library.versions.joinToString(", ")}")
-                    }
-                    appendLine()
-                }
-
-                val topLibrary = result.libraries.maxByOrNull {
-                    (it.benchmarkScore * 0.4 + it.codeSnippets * 0.3 + when (it.sourceReputation.lowercase()) {
-                        "high" -> 30
-                        "medium" -> 20
-                        "low" -> 10
-                        else -> 0
-                    } * 0.3).toInt()
-                }
-                if (topLibrary != null) {
-                    appendLine("Recommended Selection:")
-                    appendLine()
-                    appendLine("Library ID: ${topLibrary.id}")
-                    appendLine("Name: ${topLibrary.name}")
-                    appendLine("Reasoning: Highest combined score of benchmark (${topLibrary.benchmarkScore}), code snippets (${topLibrary.codeSnippets}), and source reputation (${topLibrary.sourceReputation})")
-                }
-            }
-        }
-
-        val textArea = UIUtil.createReadOnlyTextArea(content)
-        val scrollPane = createScrollPaneWithBorder(textArea)
-        val dialog = JDialog().apply {
-            title = "Library Search Results"
-            isModal = true
-        }
-        val footerPanel = createDialogFooterPanel(dialog)
-        showDialog(dialog, scrollPane, footerPanel)
-    }
 
     private fun extractFirstUrl(text: String): String? {
         return URL_REGEX.find(text)?.value

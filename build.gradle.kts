@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.changelog.Changelog
 import org.jetbrains.changelog.markdownToHTML
@@ -20,6 +22,7 @@ val localProperties: Properties? = if (localPropertiesFile.exists()) {
 }
 
 val customIdePath: String? = localProperties?.getProperty("customIdePath")
+val validationIdePath = providers.gradleProperty("validationIdePath").orNull
 
 fun properties(key: String): Provider<String> {
     if ("win-arm64" == env) {
@@ -36,7 +39,6 @@ plugins {
     id("proxyai.java-conventions")
     id("org.jetbrains.intellij.platform")
     alias(libs.plugins.changelog)
-    alias(libs.plugins.protobuf)
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -59,7 +61,13 @@ changelog {
 
 dependencies {
     intellijPlatform {
-        intellijIdea(properties("platformVersion"))
+        if (validationIdePath != null) {
+            local(validationIdePath)
+            jetbrainsRuntimeLocal("$validationIdePath/jbr")
+            javaCompiler("261.22158.277")
+        } else {
+            intellijIdea(properties("platformVersion"))
+        }
 
         bundledPlugin("com.intellij.java")
         bundledPlugin("org.jetbrains.kotlin")
@@ -69,57 +77,43 @@ dependencies {
         testFramework(TestFrameworkType.JUnit5)
     }
 
-    implementation(project(":proxyai-telemetry"))
     implementation(project(":proxyai-treesitter"))
 
     implementation(platform(libs.slf4j.bom))
     implementation(platform(libs.jackson.bom))
-    implementation(platform(libs.mcp.sdk.bom))
 
     implementation(libs.jackson.datatype.jdk8)
     implementation(libs.jackson.datatype.jsr310)
     implementation(libs.jackson.module.kotlin)
-    implementation(libs.kotlin.stdlib)
-    implementation(libs.acp.sdk) {
-        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
-        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core-jvm")
-    }
+    implementation("io.ktor:ktor-client-apache5-jvm:3.2.2")
+
 
     implementation(libs.flexmark.all) {
         // vulnerable transitive dependency
         exclude(group = "org.jsoup", module = "jsoup")
+        exclude(group = "com.vladsch.flexmark", module = "flexmark-pdf-converter")
     }
-    implementation(libs.koog.agents) {
-        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
-        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-common")
-        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk7")
-        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk8")
-        exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
-        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
-        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-jdk8")
+    listOf("agents-core","agents-ext","agents-features-event-handler","agents-features-snapshot","agents-features-tokenizer","agents-features-memory","prompt-executor-openai-client","prompt-executor-openai-client-base").forEach { module ->
+        implementation("ai.koog:$module:${libs.versions.koog.get()}")
     }
+
     implementation(libs.koog.serialization.jackson)
     implementation(libs.jsoup)
     implementation(libs.commons.text)
     implementation(libs.jtokkit)
 
-    implementation(libs.grpc.protobuf)
-    implementation(libs.grpc.stub)
-    implementation(libs.grpc.netty.shaded)
-    implementation(libs.protobuf.runtime)
 
-    implementation(libs.mcp.sdk)
 
     testImplementation(libs.junit4)
     testImplementation(kotlin("test"))
 }
 
-tasks.register<Exec>("updateSubmodules") {
-    workingDir(rootDir)
-    commandLine("git", "submodule", "update", "--init", "--recursive")
-}
+
 
 intellijPlatform {
+    instrumentCode = true
+    buildSearchableOptions = false
+
     pluginConfiguration {
         name = properties("pluginName")
         version = properties("pluginVersion").get() + "-" + properties("pluginSinceBuild").get()
@@ -198,16 +192,34 @@ if (customIdePath != null) {
 }
 
 tasks {
+    processResources {
+        from(files("LICENSE", "NOTICE")) {
+            into("META-INF")
+        }
+        doLast {
+            val sourceOnlyNotice = "Modified by the IntraPilot contributors."
+            val markedPrompts = listOf(
+                "prompts/agent/openai.txt",
+                "prompts/core/prompt-enhancer.txt",
+                "prompts/hooks/hook-generator.txt",
+            )
+            for (path in markedPrompts) {
+                val output = destinationDir.resolve(path)
+                val text = output.readBytes()
+                val lineEnd = text.indexOf('\n'.code.toByte())
+                check(lineEnd >= 0 && text.decodeToString(0, lineEnd).removeSuffix("\r") == sourceOnlyNotice) {
+                    "Missing source change notice in $path"
+                }
+                output.writeBytes(text.copyOfRange(lineEnd + 1, text.size))
+            }
+        }
+    }
+
     wrapper {
         gradleVersion = properties("gradleVersion").get()
     }
 
-    prepareSandbox {
-        dependsOn("updateSubmodules")
-        from(layout.projectDirectory.dir("src/main/cpp/llama.cpp")) {
-            into("ProxyAI/llama.cpp")
-        }
-    }
+
 
     runIde {
         environment("ENVIRONMENT", "LOCAL")
@@ -231,21 +243,29 @@ tasks {
     }
 }
 
-protobuf {
-    protoc {
-        artifact = libs.protobuf.protoc.get().toString()
-    }
-    plugins {
-        create("grpc") {
-            artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}"
+
+
+configurations.configureEach {
+    if (name in setOf("runtimeClasspath", "testRuntimeClasspath")) {
+        listOf("kotlin-stdlib", "kotlin-stdlib-common", "kotlin-stdlib-jdk7", "kotlin-stdlib-jdk8").forEach { module ->
+            exclude(group = "org.jetbrains.kotlin", module = module)
         }
+        listOf("kotlinx-coroutines-core", "kotlinx-coroutines-core-jvm", "kotlinx-coroutines-slf4j", "kotlinx-coroutines-slf4j-jvm").forEach { module ->
+            exclude(group = "org.jetbrains.kotlinx", module = module)
+        }
+        exclude(group = "org.slf4j", module = "slf4j-api")
     }
-    generateProtoTasks {
-        all()
-            .forEach {
-                it.plugins {
-                    create("grpc")
-                }
-            }
+    listOf("anthropic","bedrock","dashscope","deepseek","google","mistralai","ollama","openrouter").forEach { provider ->
+        exclude(group="ai.koog",module="prompt-executor-$provider-client")
+        exclude(group="ai.koog",module="prompt-executor-$provider-client-jvm")
     }
+    listOf("agents-mcp","agents-mcp-metadata","agents-features-opentelemetry","agents-features-trace","prompt-cache-redis","rag-vector","embeddings-llm").forEach { module ->
+        exclude(group="ai.koog",module=module)
+        exclude(group="ai.koog",module="$module-jvm")
+    }
+    exclude(group="com.agentclientprotocol")
+    exclude(group="io.modelcontextprotocol.sdk")
+    exclude(group="com.rudderstack.sdk.java.analytics")
 }
+
+tasks.buildSearchableOptions { enabled = false }

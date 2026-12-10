@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
@@ -29,7 +31,12 @@ dependencies {
     intellijPlatform {
       val type = providers.gradleProperty("platformType").get()
       val version = providers.gradleProperty("platformVersion")
-      if (type == "IC") {
+      val validationIdePath = providers.gradleProperty("validationIdePath").orNull
+      if (validationIdePath != null) {
+        local(validationIdePath)
+        jetbrainsRuntimeLocal("$validationIdePath/jbr")
+        javaCompiler("261.22158.277")
+      } else if (type == "IC") {
         intellijIdea(version)
       } else {
         create(type, version)
@@ -61,6 +68,7 @@ tasks {
       jvmToolchain(it.toInt())
     }
     withType<JavaCompile> {
+      options.isFork = false
       sourceCompatibility = it
       targetCompatibility = it
     }

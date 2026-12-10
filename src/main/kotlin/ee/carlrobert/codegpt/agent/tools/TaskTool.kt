@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.agent.AIAgent
@@ -10,10 +12,12 @@ import ai.koog.http.client.KoogHttpClientException
 import ai.koog.prompt.executor.clients.LLMClientException
 import ai.koog.serialization.JSONSerializer
 import com.intellij.openapi.components.service
+import com.intellij.openapi.diagnostic.thisLogger
+import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
+import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.agent.*
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgentService
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ProxyAISubagent
@@ -27,13 +31,28 @@ import ee.carlrobert.codegpt.tokens.truncateToolResult
 import ee.carlrobert.codegpt.toolwindow.agent.AgentSession
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.collections.ArrayDeque
+import kotlin.collections.filter
+import kotlin.collections.filterIsInstance
+import kotlin.collections.filterNot
+import kotlin.collections.firstOrNull
+import kotlin.collections.forEach
+import kotlin.collections.isNotEmpty
+import kotlin.collections.lastOrNull
+import kotlin.collections.mapOf
+import kotlin.collections.set
+import kotlin.collections.setOf
+import kotlin.collections.toSet
 
 class TaskTool(
     private val project: Project,
@@ -50,9 +69,11 @@ class TaskTool(
     hookManager = hookManager,
     sessionId = sessionId,
 ) {
+    private val childExecution = ChildTaskExecution()
 
     companion object {
         const val NAME = "Task"
+        private val logger = thisLogger()
     }
 
     @Serializable
@@ -70,17 +91,16 @@ class TaskTool(
         @property:LLMDescription(
             "The type of specialized agent to use. Must match one of: " +
                     "\"general-purpose\" - For complex research, code search, and multi-step tasks, " +
-                    "\"explore\" - Fast exploration of codebases, finding files and patterns, " +
-                    "\"plan\" - Software architecture and implementation planning"
+                    "\"explore\" - Fast exploration of codebases, or a configured custom subagent name"
         )
         @SerialName("subagent_type")
         val subagentType: String,
         @property:LLMDescription(
-            "Optional model override for this specific task"
+            "Optional confirmation of the subagent's configured internal model"
         )
         val model: String? = null,
         @property:LLMDescription(
-            "Optional project path for file operations and context"
+            "Legacy argument. Tool access is scoped to the active project."
         )
         @SerialName("project_path")
         val projectPath: String? = null
@@ -106,14 +126,28 @@ class TaskTool(
             return args.toDeniedResult(deniedReason)
         }
 
-        val trackingEvents = createTrackingEvents(totalTokenCounter)
-        return runCatching {
+        val completedTools = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val trackingEvents = createTrackingEvents(totalTokenCounter, completedTools)
+        val result = try {
             executeSubagent(args, startTime, parentId, trackingEvents, totalTokenCounter)
-        }.getOrElse { error ->
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             val output = "Error: ${formatSubagentFailure(args.subagentType, error)}"
-            emitStopHook(args, output, elapsedSince(startTime))
             args.createResult(output, startTime, totalTokenCounter.get())
         }
+        val agentId = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.agentId
+        if (agentId != null && completedTools.isNotEmpty()) {
+            try {
+                project.service<AgentCheckpointHistoryService>().recordChildTools(agentId, parentId, completedTools)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.warn("Could not save subagent tool names: ${error.javaClass.simpleName}")
+            }
+        }
+        emitStopHook(args, result.output, result.executionTime)
+        return result
     }
 
     private suspend fun checkStartHookDenial(args: Args): String? {
@@ -130,8 +164,18 @@ class TaskTool(
         )
     }
 
-    private fun createTrackingEvents(totalTokenCounter: AtomicLong): AgentEvents {
+    private fun createTrackingEvents(
+        totalTokenCounter: AtomicLong,
+        completedTools: MutableList<String>
+    ): AgentEvents {
         return object : AgentEvents by events {
+            override fun onSubAgentToolCompleted(parentId: String, childId: String?, toolName: String, result: Any?) {
+                if (completedTools.size < 100 && toolName.matches(Regex("[A-Za-z0-9_-]{1,64}"))) {
+                    completedTools.add(toolName)
+                }
+                events.onSubAgentToolCompleted(parentId, childId, toolName, result)
+            }
+
             override fun onTokenUsageAvailable(tokenUsage: Long) {
                 totalTokenCounter.addAndGet(tokenUsage)
                 events.onTokenUsageAvailable(tokenUsage)
@@ -155,26 +199,22 @@ class TaskTool(
         )
 
         val output = when (resolvedRuntime) {
-            is ResolvedSubagentRuntime.Native -> executeNativeSubagent(
-                args = args,
-                configuredSubagent = configuredSubagent,
-                resolvedRuntime = resolvedRuntime,
-                trackingEvents = trackingEvents,
-                parentId = parentId,
-                totalTokenCounter = totalTokenCounter
-            )
+            is ResolvedSubagentRuntime.Native -> childExecution.run(
+                resolvedRuntime.selection.serviceId ?: resolvedRuntime.selection.modelId
+            ) {
+                executeNativeSubagent(
+                    args = args,
+                    configuredSubagent = configuredSubagent,
+                    resolvedRuntime = resolvedRuntime,
+                    trackingEvents = trackingEvents,
+                    parentId = parentId,
+                    totalTokenCounter = totalTokenCounter
+                )
+            }
 
-            is ResolvedSubagentRuntime.External -> executeExternalSubagent(
-                args = args,
-                configuredSubagent = configuredSubagent,
-                resolvedRuntime = resolvedRuntime,
-                trackingEvents = trackingEvents,
-                parentId = parentId
-            )
+
         }
-        val result = args.createResult(output, startTime, totalTokenCounter.get())
-        emitStopHook(args, result.output, result.executionTime)
-        return result
+        return args.createResult(output, startTime, totalTokenCounter.get())
     }
 
     private suspend fun executeNativeSubagent(
@@ -185,6 +225,7 @@ class TaskTool(
         parentId: String,
         totalTokenCounter: AtomicLong
     ): String {
+        trackingEvents.onSubAgentStarted(parentId)
         val toolCallBridge = SubagentToolCallBridge(trackingEvents, parentId, sessionId)
         val agent = createNativeSubagent(
             args = args,
@@ -195,45 +236,13 @@ class TaskTool(
             totalTokenCounter = totalTokenCounter
         )
         toolCallBridge.setToolRegistry((agent as? GraphAIAgent<*, *>)?.toolRegistry)
-        return normalizeSubagentOutput(agent.run(args.prompt), args.subagentType)
-    }
-
-    private suspend fun executeExternalSubagent(
-        args: Args,
-        configuredSubagent: ProxyAISubagent?,
-        resolvedRuntime: ResolvedSubagentRuntime.External,
-        trackingEvents: AgentEvents,
-        parentId: String
-    ): String {
-        val output = StringBuilder()
-        val bridgeEvents = ExternalSubagentEventsAdapter(
-            delegate = trackingEvents,
-            parentId = parentId,
-            sessionId = sessionId,
-            output = output
-        )
-        val subagentSessionId = "$sessionId:subagent:${UUID.randomUUID()}"
-        val subagentSession = AgentSession(
-            sessionId = subagentSessionId,
-            conversation = Conversation(),
-            externalAgentId = resolvedRuntime.externalAgentId,
-            externalAgentConfigSelections = resolvedRuntime.configSelections
-        )
-        val prompt = buildExternalSubagentPrompt(args, configuredSubagent)
-
-        try {
-            project.service<ExternalAcpAgentService>().runPromptLoop(
-                session = subagentSession,
-                firstMessage = MessageWithContext(prompt, uiVisible = false),
-                events = bridgeEvents,
-                pollNextQueued = { null }
-            )
+        return try {
+            normalizeSubagentOutput(agent.run(args.prompt), args.subagentType)
         } finally {
-            project.service<ExternalAcpAgentService>().closeSession(subagentSessionId)
+            withContext(NonCancellable) { agent.close() }
         }
-
-        return normalizeSubagentOutput(output.toString(), args.subagentType)
     }
+
 
     private fun createNativeSubagent(
         args: Args,
@@ -258,7 +267,6 @@ class TaskTool(
                 approveToolCall = approveToolCall,
                 onAgentToolCallStarting = toolCallBridge::onToolCallStarting,
                 onAgentToolCallCompleted = toolCallBridge::onToolCallCompleted,
-                onCreditsAvailable = trackingEvents::onCreditsAvailable,
                 tokenCounter = totalTokenCounter,
                 hookManager = hookManager
             )
@@ -274,36 +282,14 @@ class TaskTool(
                 approveToolCall = approveToolCall,
                 onAgentToolCallStarting = toolCallBridge::onToolCallStarting,
                 onAgentToolCallCompleted = toolCallBridge::onToolCallCompleted,
-                onCreditsAvailable = trackingEvents::onCreditsAvailable,
                 tokenCounter = totalTokenCounter,
                 extraBehavior = builtInConfig?.objective?.takeIf { it.isNotBlank() },
-                toolOverrides = builtInConfig?.let { ToolName.parse(it.tools) },
+                toolOverrides = builtInConfig?.let { SubagentTool.parse(it.tools) },
                 hookManager = hookManager
             )
         }
     }
 
-    private fun buildExternalSubagentPrompt(
-        args: Args,
-        configuredSubagent: ProxyAISubagent?
-    ): String {
-        val title = configuredSubagent?.title?.takeIf { it.isNotBlank() } ?: args.subagentType
-        val objective = configuredSubagent?.objective
-            ?.takeIf { it.isNotBlank() }
-            ?: "Execute the delegated task precisely and report the result concisely."
-        return """
-            You are a delegated subagent inside ProxyAI.
-
-            Subagent name: $title
-            Subagent objective:
-            $objective
-
-            Execute the task below and return a concise result.
-
-            Task:
-            ${args.prompt}
-        """.trimIndent()
-    }
 
     private suspend fun emitStopHook(args: Args, output: String, duration: Long) {
         val status = if (output.startsWith("Error:")) "error" else "completed"
@@ -446,6 +432,13 @@ class TaskTool(
     }
 }
 
+internal class ChildTaskExecution {
+    private val connectionLocks = ConcurrentHashMap<String, Mutex>()
+
+    suspend fun <T> run(connection: String, execute: suspend () -> T): T =
+        connectionLocks.computeIfAbsent(connection) { Mutex() }.withLock { execute() }
+}
+
 private fun buildTaskDescription(project: Project): String {
     return buildString {
         appendLine(
@@ -457,11 +450,12 @@ private fun buildTaskDescription(project: Project): String {
                 - explore: Fast agent specialized for exploring codebases.
 
                 Custom subagents:
-                - You may also pass the exact name of a configured subagent (as shown in ProxyAI Settings > Subagents) in the subagent_type field.
+                - You may also pass the exact name of a configured subagent (as shown in IntraPilot Settings > Agent > Subagents) in the subagent_type field.
 
                 Usage notes:
-                - Use a single message with multiple tool calls to launch agents in parallel when helpful.
-                - Provide a detailed prompt and expected output.
+                - On a shared model connection, run one focused child task at a time.
+                - Give each child a distinct question, the relevant paths or symbols, and the evidence to return.
+                - For edits, gather the child findings first and use the parent Agent to prepare the approved change.
                 """.trimIndent()
         )
 
@@ -503,53 +497,15 @@ private fun approvalHandler(events: AgentEvents): suspend (String, String) -> Bo
         } else {
             "Allow $name?"
         }
-        events.approveToolCall(ToolApprovalRequest(approvalType, title, details))
+        events.approveToolCall(ToolApprovalRequest.fromDetails(approvalType, title, details))
     }
-
-private class ExternalSubagentEventsAdapter(
-    private val delegate: AgentEvents,
-    private val parentId: String,
-    private val sessionId: String,
-    private val output: StringBuilder,
-) : AgentEvents {
-    private val childIdsByToolId = ConcurrentHashMap<String, String?>()
-
-    override fun onTextReceived(text: String) {
-        output.append(text)
-    }
-
-    override fun onToolStarting(id: String, toolName: String, args: Any?) {
-        val childId = delegate.onSubAgentToolStarting(parentId, toolName, args)
-        childIdsByToolId[id] = childId
-        if (childId != null) {
-            ToolRunContext.set(sessionId, childId)
-        }
-    }
-
-    override fun onToolCompleted(id: String?, toolName: String, result: Any?) {
-        val childId = id?.let(childIdsByToolId::remove)
-        delegate.onSubAgentToolCompleted(parentId, childId, toolName, result)
-    }
-
-    override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
-
-    override suspend fun approveToolCall(request: ToolApprovalRequest): Boolean {
-        return when (request.type) {
-            ToolApprovalType.WRITE,
-            ToolApprovalType.EDIT,
-            ToolApprovalType.BASH -> delegate.approveToolCall(request)
-
-            ToolApprovalType.GENERIC -> true
-        }
-    }
-}
 
 private class SubagentToolCallBridge(
     private val events: AgentEvents,
     private val parentId: String,
     private val sessionId: String
 ) {
-    private val pendingChildIds = ArrayDeque<String>()
+    private val pendingChildIds = ConcurrentHashMap<String, String>()
     private var toolRegistry: ToolRegistry? = null
 
     fun setToolRegistry(registry: ToolRegistry?) {
@@ -557,6 +513,7 @@ private class SubagentToolCallBridge(
     }
 
     fun onToolCallStarting(ctx: ToolCallStartingContext) {
+        val callId = ctx.toolCallId ?: return
         val tool = toolRegistry?.getToolOrNull(ctx.toolName) ?: return
         val decodedArgs = runCatching {
             tool.decodeArgs(
@@ -564,22 +521,19 @@ private class SubagentToolCallBridge(
                 koogJsonSerializer
             )
         }.getOrElse { ctx.toolArgs }
-        val uiArgs = if (tool is McpAgentToolMarker && decodedArgs is JsonObject) {
-            tool.toDisplayArgs(decodedArgs)
-        } else {
-            decodedArgs
-        }
+        val uiArgs = decodedArgs
         val childId = events.onSubAgentToolStarting(parentId, ctx.toolName, uiArgs)
         if (childId != null) {
-            pendingChildIds.addLast(childId)
+            pendingChildIds[callId] = childId
             ToolRunContext.set(sessionId, childId)
         }
     }
 
     fun onToolCallCompleted(ctx: ToolCallCompletedContext) {
+        val callId = ctx.toolCallId ?: return
         val tool = toolRegistry?.getToolOrNull(ctx.toolName) ?: return
+        val childId = pendingChildIds.remove(callId)
         val toolResult = ctx.toolResult ?: return
-        val childId = if (pendingChildIds.isEmpty()) null else pendingChildIds.removeFirst()
         val decodedResult = runCatching {
             tool.decodeResult(toolResult, koogJsonSerializer)
         }.getOrElse { toolResult }

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.conversations;
 
 import com.intellij.openapi.application.ApplicationManager;
@@ -29,10 +31,19 @@ public final class ConversationService {
     return ApplicationManager.getApplication().getService(ConversationService.class);
   }
 
-  public List<Conversation> getSortedConversations() {
-    return conversationState.conversations
-        .stream()
-        .sorted(Comparator.comparing(Conversation::getUpdatedOn).reversed())
+  public synchronized List<Conversation> getSortedConversations() {
+    return listConversations(false);
+  }
+
+  public synchronized List<Conversation> getArchivedConversations() {
+    return listConversations(true);
+  }
+
+  private List<Conversation> listConversations(boolean archived) {
+    return conversationState.conversations.reversed().stream()
+        .filter(item -> item.isArchived() == archived)
+        .sorted(Comparator.comparing(Conversation::isPinned).reversed()
+            .thenComparing(Conversation::getUpdatedOn, Comparator.reverseOrder()))
         .toList();
   }
 
@@ -44,8 +55,10 @@ public final class ConversationService {
     return conversation;
   }
 
-  public void addConversation(Conversation conversation) {
-    conversationState.conversations.add(conversation);
+  public synchronized void addConversation(Conversation conversation) {
+    if (!conversation.isTemporary() && !conversationState.wasDeleted(conversation.getId())) {
+      conversationState.conversations.add(conversation);
+    }
   }
 
   public void saveMessage(String response, ChatCompletionParameters callParameters) {
@@ -93,7 +106,10 @@ public final class ConversationService {
     saveConversation(conversation);
   }
 
-  public void saveConversation(Conversation conversation) {
+  public synchronized void saveConversation(Conversation conversation) {
+    if (conversation.isTemporary() || conversationState.wasDeleted(conversation.getId())) {
+      return;
+    }
     conversation.setUpdatedOn(LocalDateTime.now());
     var conversations = conversationState.conversations;
     conversations.removeIf(c -> c.getId().equals(conversation.getId()));
@@ -102,27 +118,74 @@ public final class ConversationService {
   }
 
   public Conversation startConversation(Project project) {
-    return startConversation(project != null ? project.getBasePath() : null);
+    return startConversation(project, false);
   }
 
-  private Conversation startConversation(String projectPath) {
+  public synchronized Conversation startConversation(Project project, boolean temporary) {
     var conversation = createConversation();
-    conversation.setProjectPath(projectPath);
+    conversation.setProjectPath(project != null ? project.getBasePath() : null);
+    conversation.setTemporary(temporary);
     conversationState.setCurrentConversation(conversation);
     addConversation(conversation);
     return conversation;
   }
 
-  public void clearAll() {
+  public synchronized Optional<Conversation> branchAt(Conversation source, UUID messageId) {
+    var messages = source.getMessages();
+    for (int index = 0; index < messages.size(); index++) {
+      if (!messageId.equals(messages.get(index).getId())) {
+        continue;
+      }
+      var branch = createConversation();
+      branch.setProjectPath(source.getProjectPath());
+      branch.setTemporary(source.isTemporary());
+      branch.setMessages(messages.subList(0, index + 1).stream()
+          .map(Message::copyForBranch)
+          .toList());
+      saveConversation(branch);
+      return Optional.of(branch);
+    }
+    return Optional.empty();
+  }
+
+  public synchronized void setPinned(Conversation conversation, boolean pinned) {
+    conversationState.conversations.stream()
+        .filter(item -> item.getId().equals(conversation.getId()))
+        .findFirst()
+        .ifPresent(item -> item.setPinned(pinned));
+  }
+
+  public synchronized void setArchived(Conversation conversation, boolean archived) {
+    conversationState.conversations.stream()
+        .filter(item -> item.getId().equals(conversation.getId()))
+        .findFirst()
+        .ifPresent(item -> item.setArchived(archived));
+    if (archived) {
+      clearCurrentIfMatches(conversation.getId());
+    }
+  }
+
+  public synchronized void clearAll() {
+    conversationState.conversations.forEach(conversation -> conversationState.rememberDeletion(conversation.getId()));
     conversationState.conversations.clear();
     conversationState.setCurrentConversation(null);
   }
 
-  public void deleteConversation(Conversation conversation) {
-    conversationState.conversations.removeIf(it -> it.getId().equals(conversation.getId()));
+  public synchronized void deleteConversation(Conversation conversation) {
+    var id = conversation.getId();
+    conversationState.rememberDeletion(id);
+    conversationState.conversations.removeIf(item -> item.getId().equals(id));
+    clearCurrentIfMatches(id);
   }
 
-  public void deleteSelectedConversation() {
+  private void clearCurrentIfMatches(UUID id) {
+    var current = ConversationsState.getCurrentConversation();
+    if (current != null && id.equals(current.getId())) {
+      conversationState.setCurrentConversation(null);
+    }
+  }
+
+  public synchronized void deleteSelectedConversation() {
     var nextConversation = getPreviousConversation();
     if (nextConversation.isEmpty()) {
       nextConversation = getNextConversation();

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.nextedit
 
 import com.intellij.codeInsight.inline.completion.session.InlineCompletionContext
@@ -28,8 +30,6 @@ import com.intellij.util.application
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTKeys
-import ee.carlrobert.codegpt.codecompletions.edit.GrpcClientService
-import ee.carlrobert.service.NextEditResponse
 import kotlinx.coroutines.*
 import java.awt.Dimension
 import java.awt.Point
@@ -41,7 +41,7 @@ import kotlin.math.max
 
 class NextEditDiffViewer(
     request: DiffRequest,
-    private val nextEditResponse: NextEditResponse,
+    private val nextRevision: String,
     private val mainEditor: Editor,
 ) : UnifiedDiffViewer(MyDiffContext(mainEditor.project), request), Disposable {
 
@@ -49,7 +49,6 @@ class NextEditDiffViewer(
     private val documentListener: DocumentListener
     private val visibleAreaListener: VisibleAreaListener
     private val caretListener: CaretListener
-    private val grpcService = project?.service<GrpcClientService>()
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var applyInProgress = false
@@ -113,6 +112,7 @@ class NextEditDiffViewer(
         val leftText = safeGetText(getDocument(Side.LEFT), leftStart, leftEnd)
 
         DiffUtil.executeWriteCommand(document, project, null) {
+            ee.carlrobert.codegpt.agent.tools.ModelFileAccess.requireAllowed(mainEditor.document)
             replaceChange(change, masterSide)
             val caretTarget = if (rightText.contains('\n')) {
                 rightStart + rightText.lastIndexOf('\n')
@@ -125,7 +125,6 @@ class NextEditDiffViewer(
 
         application.executeOnPooledThread {
             val cursor = runReadAction { mainEditor.caretModel.offset }
-            grpcService?.acceptEdit(nextEditResponse.id, leftText, rightText, cursor)
         }
     }
 
@@ -159,6 +158,7 @@ class NextEditDiffViewer(
     }
 
     private fun safeGetText(document: Document, start: Int, end: Int): String {
+        ee.carlrobert.codegpt.agent.tools.ModelFileAccess.requireAllowed(document)
         val length = document.textLength
         val safeStart = maxOf(0, minOf(start, length))
         val safeEnd = maxOf(safeStart, minOf(end, length))
@@ -299,8 +299,7 @@ class NextEditDiffViewer(
 
     companion object {
         @RequiresEdt
-        fun displayNextEdit(editor: Editor, nextEditResponse: NextEditResponse) {
-            val nextRevision = nextEditResponse.nextRevision
+        fun displayNextEdit(editor: Editor, nextRevision: String) {
             if (editor.virtualFile == null || editor.isViewer || nextRevision.isEmpty()) return
 
             editor.getUserData(CodeGPTKeys.EDITOR_PREDICTION_DIFF_VIEWER)?.dispose()
@@ -308,7 +307,7 @@ class NextEditDiffViewer(
             InlineCompletionContext.getOrNull(editor)?.clear()
 
             val diffRequest = createSimpleDiffRequest(editor, nextRevision)
-            val diffViewer = NextEditDiffViewer(diffRequest, nextEditResponse, editor)
+            val diffViewer = NextEditDiffViewer(diffRequest, nextRevision, editor)
             editor.putUserData(CodeGPTKeys.EDITOR_PREDICTION_DIFF_VIEWER, diffViewer)
             diffViewer.rediff(true)
         }

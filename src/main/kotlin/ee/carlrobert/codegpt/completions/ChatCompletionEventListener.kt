@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
 import com.fasterxml.jackson.core.JsonProcessingException
@@ -6,7 +8,6 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier
 import ee.carlrobert.codegpt.events.CodeGPTEvent
-import ee.carlrobert.codegpt.telemetry.TelemetryAction
 
 class ChatCompletionEventListener(
     private val project: Project,
@@ -25,7 +26,7 @@ class ChatCompletionEventListener(
             val event = objectMapper.readValue(data, CodeGPTEvent::class.java)
             wrappedListener.handleCodeGPTEvent(event)
         } catch (exception: JsonProcessingException) {
-            LOG.debug("Failed to parse CodeGPTEvent from data: $data", exception)
+            LOG.debug("Failed to parse a completion event")
         }
     }
 
@@ -42,7 +43,7 @@ class ChatCompletionEventListener(
             callParameters.conversation.addMessage(callParameters.message)
             wrappedListener.handleError(error, ex)
         } finally {
-            sendError(error, ex)
+            CompletionProgressNotifier.update(project,false)
         }
     }
 
@@ -51,17 +52,4 @@ class ChatCompletionEventListener(
         wrappedListener.handleCompleted(messageBuilder.toString(), callParameters)
     }
 
-    private fun sendError(error: ChatError, ex: Throwable) {
-        val telemetryMessage = TelemetryAction.COMPLETION_ERROR.createActionMessage()
-        if (error.code == "insufficient_quota") {
-            telemetryMessage
-                .property("type", "USER")
-                .property("code", "INSUFFICIENT_QUOTA")
-        } else {
-            telemetryMessage
-                .property("conversationId", callParameters.conversation.id.toString())
-                .error(RuntimeException(error.toString(), ex))
-        }
-        telemetryMessage.send()
-    }
 }

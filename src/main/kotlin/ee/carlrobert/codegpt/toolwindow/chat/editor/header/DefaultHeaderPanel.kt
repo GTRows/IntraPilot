@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.header
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.*
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
@@ -12,12 +15,9 @@ import com.intellij.openapi.ui.JBMenuItem
 import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
-import ee.carlrobert.codegpt.completions.AutoApplyParameters
 import ee.carlrobert.codegpt.completions.CancellableRequest
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
-import ee.carlrobert.codegpt.settings.service.ServiceType.INCEPTION
-import ee.carlrobert.codegpt.settings.service.ServiceType.PROXYAI
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.*
 import ee.carlrobert.codegpt.util.EditorUtil
@@ -50,7 +50,7 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
 
     fun setLoading(
         request: CancellableRequest? = null,
-        label: String = CodeGPTBundle.get("toolwindow.chat.editor.diff.applying")
+        label: String = CodeGPTBundle.get("requestProgress.apply")
     ) {
         loadingPanel.setText(label)
         loadingPanel.setRequest(request)
@@ -62,8 +62,14 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
 
     fun handleDone() {
         runInEdt {
+            loadingPanel.clearText()
+            loadingPanel.setRequest(null)
             setRightPanelComponent(createHeaderActions().component)
         }
+    }
+
+    fun setLoadingRequest(request: CancellableRequest) {
+        loadingPanel.setRequest(request)
     }
 
     private fun createHeaderActions(): ActionToolbar {
@@ -85,9 +91,8 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
 
     private fun handleApply(project: Project, editor: EditorEx) {
         try {
-            val file = virtualFile
-                ?: EditorUtil.getSelectedEditor(project)?.virtualFile
-                ?: throw IllegalStateException("Could not find file")
+            val filePath = config.filePath ?: EditorUtil.getSelectedEditor(project)?.virtualFile?.path
+            val file = ModelFileAccess.findProjectFile(project, filePath) ?: return
             val responseEditorPanel = editor.component.parent as? ResponseEditorPanel
                 ?: throw IllegalStateException("Could not find editor panel")
 
@@ -104,13 +109,9 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
             }
 
             val modelSelection = service<ModelSettings>()
-                .getModelSelectionForFeature(FeatureType.AUTO_APPLY)
-            val params = AutoApplyParameters(editor.document.text, file)
-            if (listOf(PROXYAI, INCEPTION).any { it == modelSelection.provider }) {
-                responseEditorPanel.applyCode(params, this)
-            } else {
-                responseEditorPanel.applyCodeAsync(editor.document.text, file, editor, this)
-            }
+                .getModelSelection(FeatureType.AUTO_APPLY)
+            if (modelSelection == null) return
+            responseEditorPanel.applyCodeAsync(editor.document.text,file,editor,this)
         } catch (e: Exception) {
             logger.error(e.message, e)
         }
@@ -139,10 +140,10 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
     private fun createGearAction(): AnAction {
         return object : AnAction("Editor Actions", "Editor actions", AllIcons.General.GearPlain) {
             override fun actionPerformed(e: AnActionEvent) {
-                val inputEvent = e.inputEvent
-                if (inputEvent != null) {
-                    createGearActionsMenu().show(inputEvent.component, 0, 0)
-                }
+                val anchor = e.inputEvent?.component?.takeIf { it.isShowing }
+                    ?: this@DefaultHeaderPanel.takeIf { it.isShowing }
+                    ?: return
+                createGearActionsMenu().show(anchor, 0, anchor.height)
             }
         }
     }

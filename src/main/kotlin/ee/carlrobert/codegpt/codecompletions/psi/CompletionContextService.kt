@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions.psi
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.components.Service
@@ -25,6 +28,7 @@ class CompletionContextService {
      */
     fun findContext(editor: Editor, offset: Int): InfillContext? {
         return ReadAction.compute<InfillContext, Throwable> {
+            ModelFileAccess.requireAllowed(editor.document)
             val psiFile = PsiManager.getInstance(editor.project!!).findFile(editor.virtualFile!!)!!
             val psiElement = psiFile.findElementAt(offset) ?: return@compute null
             val contextFinderClass = CONTEXT_FINDERS[psiElement.language.id]
@@ -33,7 +37,13 @@ class CompletionContextService {
             val contextFinder = ApplicationManager.getApplication().getService(contextFinderClass)
                 ?: // A context finder for the language exists but not available in the used IDE
                 return@compute null
-            val context = contextFinder.findContext(psiElement)
+            val found = contextFinder.findContext(psiElement)
+            val enclosingFile = found.enclosingElement.psiElement.containingFile?.virtualFile ?: return@compute null
+            if (!ModelFileAccess.isAllowed(enclosingFile)) return@compute null
+            val context = InfillContext(found.enclosingElement, found.contextElements.filter {
+                val file = it.psiElement.containingFile?.virtualFile
+                file != null && ModelFileAccess.isAllowed(file)
+            }.toSet())
             val encodingManager = EncodingManager.getInstance()
             context.enclosingElement.tokens =
                 encodingManager.countTokens(context.enclosingElement.psiElement.text)

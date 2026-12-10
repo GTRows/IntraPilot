@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -22,6 +24,9 @@ class AskUserQuestionTool(
         4. Offer choices to the user about what direction to take.
 
         Usage notes:
+        - Inspect project files and search for named symbols before asking questions that the code can answer.
+        - Ask only when the user must supply information or choose between materially different outcomes.
+        - Do not repeat an answered, rejected or malformed question. Continue with project inspection if possible.
         - Users will always be able to select "Other" to provide custom text input
         - Use multiSelect: true to allow multiple answers to be selected for a question
         - If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label

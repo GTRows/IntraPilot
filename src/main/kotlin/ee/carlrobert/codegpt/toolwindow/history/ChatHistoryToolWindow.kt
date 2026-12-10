@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.history
 
 import com.intellij.icons.AllIcons
@@ -16,7 +18,6 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
-import ee.carlrobert.codegpt.actions.toolwindow.DeleteAllConversationsAction
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.ConversationService
 import ee.carlrobert.codegpt.conversations.ConversationsState
@@ -86,10 +87,10 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
         fun getDisplayText(): String {
             return when (this) {
-                is AllProjects -> "All Projects"
-                is CurrentProjectOnly -> "Current Project Only"
+                is AllProjects -> CodeGPTBundle.get("ui.history.allProjects")
+                is CurrentProjectOnly -> CodeGPTBundle.get("ui.history.currentProjectOnly")
                 is SelectedProjects -> when (projectPaths.size) {
-                    0 -> "No Projects"
+                    0 -> CodeGPTBundle.get("ui.history.noProjects")
                     1 -> "1 Project Selected"
                     else -> "${projectPaths.size} Projects Selected"
                 }
@@ -116,6 +117,15 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
             setOnConversationDeleted { conversation ->
                 deleteConversation(conversation)
+            }
+            setOnConversationPinned { conversation ->
+                conversationService.setPinned(conversation, !conversation.isPinned)
+                refresh()
+            }
+            setOnConversationArchived { conversation ->
+                conversationService.setArchived(conversation, true)
+                ChatToolWindowContentManager.closeConversationInOpenProjects(conversation.id)
+                refresh()
             }
         }
 
@@ -293,12 +303,12 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     private fun createProjectFilterAction(): AnAction {
         return object : AnAction(
             projectFilter.getDisplayText(),
-            "Filter conversations by project",
+            CodeGPTBundle.get("ui.history.filterConversationsByProject"),
             AllIcons.General.Filter
         ) {
             override fun actionPerformed(e: AnActionEvent) {
                 val actionGroup = DefaultActionGroup().apply {
-                    add(object : BaseFilterAction("All Projects", null, AllIcons.General.Filter) {
+                    add(object : BaseFilterAction(CodeGPTBundle.get("ui.history.allProjects"), null, AllIcons.General.Filter) {
                         override fun actionPerformed(e: AnActionEvent) {
                             projectFilter = ProjectFilterState.AllProjects
                             sortAndFilterConversations()
@@ -309,7 +319,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                         }
                     })
 
-                    add(object : BaseFilterAction("Current Project Only", null, null) {
+                    add(object : BaseFilterAction(CodeGPTBundle.get("ui.history.currentProjectOnly"), null, null) {
                         override fun actionPerformed(e: AnActionEvent) {
                             projectFilter = ProjectFilterState.CurrentProjectOnly
                             sortAndFilterConversations()
@@ -320,7 +330,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                         }
                     })
 
-                    addSeparator("Available Projects")
+                    addSeparator(CodeGPTBundle.get("ui.history.availableProjects"))
 
                     val projects = getProjectsWithConversations()
                     if (projects.isNotEmpty()) {
@@ -349,7 +359,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                             })
                         }
                     } else {
-                        add(object : AnAction("No projects with conversations", null, null) {
+                        add(object : AnAction(CodeGPTBundle.get("ui.history.noProjectsWithConversations"), null, null) {
                             override fun actionPerformed(e: AnActionEvent) {}
                             override fun update(e: AnActionEvent) {
                                 e.presentation.isEnabled = false
@@ -364,7 +374,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
                 val popup = JBPopupFactory.getInstance()
                     .createActionGroupPopup(
-                        "Filter by Project",
+                        CodeGPTBundle.get("ui.history.filterByProject"),
                         actionGroup,
                         e.dataContext,
                         JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
@@ -426,7 +436,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             add(createSortAction())
             add(createProjectFilterAction())
             addSeparator()
-            add(DeleteAllConversationsAction { refresh() })
         }
 
         val toolbar = ActionManager.getInstance()
@@ -461,7 +470,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     private fun sortAndFilterConversations() {
         val searchText = searchField.text
         val filteredConversations = filterConversations(searchText)
-        val sortedConversations = applySorting(filteredConversations)
+        val sortedConversations = applySorting(filteredConversations).sortedByDescending { it.isPinned }
         updateList(sortedConversations)
     }
 
@@ -547,7 +556,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             when (projectFilter) {
                 is ProjectFilterState.CurrentProjectOnly -> {
                     append(" • ")
-                    append("Current project only")
+                    append(CodeGPTBundle.get("ui.history.currentProjectStatus"))
                 }
 
                 is ProjectFilterState.SelectedProjects -> {
@@ -598,6 +607,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
         if (result == JOptionPane.YES_OPTION) {
             conversationService.deleteConversation(conversation)
+            ChatToolWindowContentManager.closeConversationInOpenProjects(conversation.id)
             refresh()
         }
     }

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings
 
 import ai.koog.agents.core.tools.Tool
@@ -6,7 +8,6 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgents
 import ee.carlrobert.codegpt.settings.agents.SubagentDefaults
 import ee.carlrobert.codegpt.settings.hooks.HookConfiguration
 import ee.carlrobert.codegpt.settings.service.ServiceType
@@ -68,9 +69,17 @@ class ProxyAISettingsService(private val project: Project) {
         updateSettings { it.copy(hooks = configuration) }
     }
 
-    fun evaluateToolPermission(tool: Tool<*, *>, target: String): ToolPermissionPolicy.Decision {
+    fun evaluateToolPermission(tool: Tool<*, *>, target: String): ToolPermissionPolicy.Decision =
+        evaluateToolPermission(tool, target, target)
+
+    internal fun evaluateToolPermission(
+        tool: Tool<*, *>,
+        target: String,
+        resolvedTarget: String,
+    ): ToolPermissionPolicy.Decision {
         val settings = snapshot().settings
-        val targets = permissionTargets(target)
+        val targets = if (target == resolvedTarget) permissionTargets(target)
+            else (permissionTargets(target) + permissionTargets(resolvedTarget)).distinct()
         return ToolPermissionPolicy.evaluate(
             permissions = ToolPermissionPolicy.PermissionLists(
                 allow = settings.permissions.allow,
@@ -170,7 +179,7 @@ private class ProxyAISettingsStore(
                 json.decodeFromStream<ProxyAISettings>(inputStream)
             }
         } catch (e: Exception) {
-            logger.warn("Failed to load ProxyAI settings from $settingsFile", e)
+            logger.warn("Failed to load IntraPilot settings from $settingsFile", e)
             null
         }
     }
@@ -189,7 +198,7 @@ private class ProxyAISettingsStore(
             }
             true
         } catch (e: Exception) {
-            logger.warn("Failed to write ProxyAI settings to $settingsFile", e)
+            logger.warn("Failed to write IntraPilot settings to $settingsFile", e)
             false
         }
     }
@@ -372,139 +381,20 @@ data class ProxyAISettings(
 }
 
 @Serializable
-data class ProxyAISubagentTarget(
-    val native: Native? = null,
-    val external: External? = null,
-) {
+ data class ProxyAISubagentTarget(val native: Native? = null) {
     @Serializable
-    data class Native(
-        @Serializable(with = ServiceTypeCodeSerializer::class)
-        val provider: ServiceType? = null,
-        val model: String? = null,
-    ) {
-        fun normalized(): Native? {
-            val normalizedModel = model?.trim()
-            if (provider == null && normalizedModel.isNullOrBlank()) {
-                return null
-            }
-            return copy(model = normalizedModel)
-        }
+    data class Native(@Serializable(with = ServiceTypeCodeSerializer::class) val provider:ServiceType?=null,val model:String?=null) {
+        fun normalized():Native? = if(provider==null && model.isNullOrBlank())null else copy(model=model?.trim())
     }
-
-    @Serializable
-    data class External(
-        @SerialName("agent_id")
-        val agentId: String? = null,
-        val options: Map<String, String> = emptyMap(),
-    ) {
-        fun normalized(): External? {
-            val normalizedAgentId = agentId?.trim()
-            val normalizedOptions = options
-                .mapNotNull { (key, value) ->
-                    val optionId = key.trim()
-                    val optionValue = value.trim()
-                    if (optionId.isBlank() || optionValue.isBlank()) {
-                        null
-                    } else {
-                        optionId to optionValue
-                    }
-                }
-                .toMap(linkedMapOf())
-            if (normalizedAgentId.isNullOrBlank() && normalizedOptions.isEmpty()) {
-                return null
-            }
-            return copy(
-                agentId = normalizedAgentId,
-                options = normalizedOptions
-            )
-        }
-    }
-
-    fun normalized(): ProxyAISubagentTarget? {
-        val normalizedNative = native?.normalized()
-        val normalizedExternal = external?.normalized()
-        if (normalizedNative == null && normalizedExternal == null) {
-            return null
-        }
-        return copy(
-            native = normalizedNative,
-            external = normalizedExternal
-        )
-    }
+    fun normalized():ProxyAISubagentTarget? = native?.normalized()?.let {copy(native=it)}
 }
 
 @Serializable
-data class ProxyAISubagent(
-    val id: Int,
-    val title: String,
-    val objective: String,
-    val tools: List<String>,
-    val target: ProxyAISubagentTarget? = null,
-    @Serializable(with = ServiceTypeCodeSerializer::class)
-    private val legacyProvider: ServiceType? = null,
-    private val legacyModel: String? = null,
-    @SerialName("external_agent_id")
-    private val legacyExternalAgentId: String? = null,
-) {
-    val provider: ServiceType?
-        get() = resolvedTarget()?.native?.provider
-
-    val model: String?
-        get() = resolvedTarget()?.native?.model
-
-    val externalAgentId: String?
-        get() = resolvedTarget()?.external?.agentId
-
-    val externalAgentOptions: Map<String, String>
-        get() = resolvedTarget()?.external?.options.orEmpty()
-
-    fun runtimeConfigurationError(): String? {
-        val resolvedTarget = resolvedTarget()
-        val nativeTarget = resolvedTarget?.native
-        val externalTarget = resolvedTarget?.external
-        return when {
-            nativeTarget != null && externalTarget != null ->
-                "Choose either a native model or an external agent, not both."
-
-            nativeTarget != null && (nativeTarget.provider == null || nativeTarget.model.isNullOrBlank()) ->
-                "A native model requires both provider and model."
-
-            externalTarget != null && externalTarget.agentId.isNullOrBlank() ->
-                "An external agent requires an agent selection."
-
-            else -> null
-        }
-    }
-
-    fun normalized(): ProxyAISubagent {
-        val normalizedTarget = resolvedTarget()
-        return copy(
-            target = normalizedTarget,
-            legacyProvider = null,
-            legacyModel = null,
-            legacyExternalAgentId = null
-        )
-    }
-
-    private fun resolvedTarget(): ProxyAISubagentTarget? {
-        target?.normalized()?.let { return it }
-
-        val externalTarget = legacyExternalAgentId
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?.let { agentId ->
-                ProxyAISubagentTarget.External(agentId = agentId)
-            }
-        if (externalTarget != null) {
-            return ProxyAISubagentTarget(external = externalTarget)
-        }
-
-        val nativeTarget = ProxyAISubagentTarget.Native(
-            provider = legacyProvider,
-            model = legacyModel
-        ).normalized()
-        return nativeTarget?.let { ProxyAISubagentTarget(native = it) }
-    }
+ data class ProxyAISubagent(val id:Int,val title:String,val objective:String,val tools:List<String>,val target:ProxyAISubagentTarget?=null) {
+    val provider:ServiceType? get()=target?.native?.provider
+    val model:String? get()=target?.native?.model
+    fun normalized():ProxyAISubagent=copy(target=target?.normalized())
+    fun runtimeConfigurationError():String? = if(target?.native!=null && (provider==null || model.isNullOrBlank())) "An internal model requires both connection and model." else null
 }
 
 private object ServiceTypeCodeSerializer : KSerializer<ServiceType> {

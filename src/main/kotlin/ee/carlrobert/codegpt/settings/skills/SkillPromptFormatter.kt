@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.skills
 
 object SkillPromptFormatter {
@@ -9,7 +11,10 @@ object SkillPromptFormatter {
             "- ${skill.name}: $normalizedDescription"
         }
         return """
-            The following skills are available for use with the Skill tool:
+            The following skills are available for use with LoadSkill.
+            Built-in commands are shortcuts for explicit user selection. Use the normal project tools for ordinary questions.
+
+            Available skills:
             
             $items
         """.trimIndent()

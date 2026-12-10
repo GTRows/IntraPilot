@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
@@ -52,6 +55,7 @@ class InfillRequest private constructor(
 
         constructor(editor: Editor) {
             val document = editor.document
+            ModelFileAccess.requireAllowed(document)
             val caretOffset = runReadAction { editor.caretModel.offset }
             prefix =
                 document.getText(TextRange(0, caretOffset))
@@ -94,6 +98,7 @@ class InfillRequest private constructor(
         }
 
         fun build(): InfillRequest {
+            editor?.let { ModelFileAccess.requireAllowed(it.document) }
             val modifiedPrefix = if (!gitDiff.isNullOrEmpty()) {
                 "/*\n${gitDiff}\n*/\n\n$prefix"
             } else {
@@ -107,8 +112,14 @@ class InfillRequest private constructor(
                 fileDetails,
                 gitDiff,
                 repositoryName,
-                dependenciesStructure,
-                context,
+                dependenciesStructure?.filter { ModelFileAccess.isAllowed(it.virtualFile) }?.toSet(),
+                context?.let { captured ->
+                    if (!ModelFileAccess.isAllowed(captured.enclosingElement.psiElement.containingFile?.virtualFile)) null
+                    else InfillContext(captured.enclosingElement, captured.contextElements.filter {
+                        val file = it.psiElement.containingFile?.virtualFile
+                        file != null && ModelFileAccess.isAllowed(file)
+                    }.toSet())
+                },
                 stopTokens,
             )
         }

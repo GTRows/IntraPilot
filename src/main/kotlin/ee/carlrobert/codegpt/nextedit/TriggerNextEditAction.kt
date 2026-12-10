@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.nextedit
 
 import com.intellij.codeInsight.hint.HintManagerImpl
@@ -24,18 +26,10 @@ class TriggerNextEditAction : EditorAction(Handler()), HintManagerImpl.ActionToI
     private class Handler : EditorWriteActionHandler() {
 
         override fun doExecute(editor: Editor, caret: Caret?, dataContext: DataContext?) {
-            val nextEditModelProvider = ModelSettings.getInstance()
-                .getServiceForFeature(FeatureType.NEXT_EDIT)
-            if (!listOf(
-                    ServiceType.PROXYAI,
-                    ServiceType.INCEPTION
-                ).contains(nextEditModelProvider)
-            ) {
-                return
-            }
 
             try {
                 application.executeOnPooledThread {
+                    ee.carlrobert.codegpt.agent.tools.ModelFileAccess.requireAllowed(editor.document)
                     NextEditCoordinator.requestNextEdit(
                         editor,
                         editor.document.text,

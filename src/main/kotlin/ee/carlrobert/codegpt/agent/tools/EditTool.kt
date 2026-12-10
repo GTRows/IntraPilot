@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -11,10 +13,14 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFileManager
+import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.truncateToolResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -133,193 +139,74 @@ class EditTool(
         ) : Result()
     }
 
+    private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
+
+    internal suspend fun prepareApproval(args: Args): ProjectFileAccess.Mutation = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val access = ProjectFileAccess(project.basePath)
+        require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
+        val oldString = ProjectFileAccess.normalizeText(args.oldString)
+        val newString = ProjectFileAccess.normalizeText(args.newString)
+        require(oldString.isNotEmpty() && oldString != newString) { "A nonempty, different replacement is required" }
+        access.capture(project, args.filePath, args, false) { before ->
+            require(before.contains(oldString)) { "String not found in file" }
+            access.encode(newString)
+            var replacements = 1L
+            if (args.replaceAll) {
+                replacements = 0
+                var offset = 0
+                while (true) {
+                    val index = before.indexOf(oldString, offset)
+                    if (index < 0) break
+                    replacements++
+                    offset = index + oldString.length
+                }
+            }
+            require(before.length.toLong() + replacements * (newString.length.toLong() - oldString.length) <= ProjectFileAccess.MAX_BYTES) { "Replacement is too large" }
+            if (args.replaceAll) before.replace(oldString, newString)
+            else before.replaceFirst(oldString, newString)
+        }
+    }
+
+    internal suspend fun executeApproved(args: Args, mutation: ProjectFileAccess.Mutation): Result {
+        currentCoroutineContext().ensureActive()
+        approved[args] = mutation
+        return try { execute(args) } finally { approved.remove(args) }
+    }
+
     override suspend fun doExecute(args: Args): Result {
         return try {
-            val svc = project.service<ProxyAISettingsService>()
-            if (svc.isPathIgnored(args.filePath)) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "File not found: ${args.filePath}"
-                )
-            }
-
-            if (args.oldString == args.newString) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "old_string and new_string are identical. No replacement would be made."
-                )
-            }
-
-            val normalizedPath = args.filePath.replace("\\", "/")
-            val file = File(normalizedPath)
-
-            if (!file.exists()) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "File not found: ${args.filePath} (File does not exist on filesystem)"
-                )
-            }
-
-            if (!file.isFile) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "Path is not a file: ${args.filePath}"
-                )
-            }
-
-            if (!file.canWrite()) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "File is not writable: ${args.filePath}"
-                )
-            }
-
-            val virtualFile =
-                VirtualFileManager.getInstance().findFileByUrl("file://$normalizedPath")
-                    ?: VirtualFileManager.getInstance()
-                        .refreshAndFindFileByUrl("file://$normalizedPath")
-                    ?: LocalFileSystem.getInstance().findFileByIoFile(file)
-                    ?: return Result.Error(
-                        filePath = args.filePath,
-                        error = "File not found in IntelliJ VFS: ${args.filePath}"
-                    )
-
-            if (args.oldString.isEmpty()) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "old_string cannot be empty"
-                )
-            }
-
-            if (args.oldString == args.newString) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "old_string and new_string are identical. No replacement would be made."
-                )
-            }
-
-            val document =
-                withContext(Dispatchers.Default) {
-                    runReadAction {
-                        FileDocumentManager.getInstance().getDocument(virtualFile)
-                    }
-                }
-                    ?: return Result.Error(
-                        filePath = args.filePath,
-                        error = "Cannot get document for file: ${args.filePath}"
-                    )
-
-            val content = document.text
-            if (!content.contains(args.oldString)) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "String not found in file: '${args.oldString.take(50)}${if (args.oldString.length > 50) "..." else ""}'"
-                )
-            }
-
-            val editLocations = mutableListOf<EditLocation>()
-
-            if (args.replaceAll) {
-                var lastIndex = 0
-                while (true) {
-                    val index = content.indexOf(args.oldString, lastIndex)
-                    if (index == -1) break
-
-                    val (line, column) = getLineAndColumn(document, index)
-                    val context = getLineContext(document, line - 1)
-                    editLocations.add(EditLocation(line, column, context))
-                    lastIndex = index + args.oldString.length
-                }
-            } else {
-                val index = content.indexOf(args.oldString)
-                if (index != -1) {
-                    val (line, column) = getLineAndColumn(document, index)
-                    val context = getLineContext(document, line - 1)
-                    editLocations.add(EditLocation(line, column, context))
+            val job = currentCoroutineContext()
+            job.ensureActive()
+            val mutation = requireNotNull(approved.remove(args)) { "Fresh approval is required" }
+            require(mutation.claim(args)) { "Approval already consumed" }
+            val access = ProjectFileAccess(project.basePath)
+            require(!project.service<ProxyAISettingsService>().isPathIgnored(mutation.path.toString())) { "File is ignored" }
+            val oldString = ProjectFileAccess.normalizeText(args.oldString)
+            var count = 0
+            var offset = 0
+            do {
+                val index = mutation.before.indexOf(oldString, offset)
+                if (index < 0) break
+                count++
+                offset = index + oldString.length
+            } while (args.replaceAll)
+            ProjectFileAccess.onEdt {
+                WriteCommandAction.runWriteCommandAction(project) {
+                    require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
+                    val document = requireNotNull(mutation.document)
+                    job.ensureActive()
+                    document.setText(mutation.after)
+                    FileDocumentManager.getInstance().saveDocument(document)
+                    project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                 }
             }
-
-            val replacementsMade = WriteCommandAction.runWriteCommandAction<Int>(project) {
-                var count = 0
-
-                if (args.replaceAll) {
-                    var lastIndex = 0
-                    while (true) {
-                        val index = content.indexOf(args.oldString, lastIndex)
-                        if (index == -1) break
-
-                        val range = TextRange(index, index + args.oldString.length)
-                        document.replaceString(
-                            range.startOffset,
-                            range.endOffset,
-                            args.newString
-                        )
-                        count++
-                        lastIndex = index + args.newString.length
-                    }
-                } else {
-                    val index = content.indexOf(args.oldString)
-                    if (index != -1) {
-                        val range = TextRange(index, index + args.oldString.length)
-                        document.replaceString(
-                            range.startOffset,
-                            range.endOffset,
-                            args.newString
-                        )
-                        count = 1
-                    }
-                }
-
-                FileDocumentManager.getInstance().saveDocument(document)
-
-                count
-            }
-
-            if (replacementsMade == 0) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = "No replacements made. The old_string and new_string may be identical, or the replacement operation failed."
-                )
-            }
-
-            val result = Result.Success(
-                filePath = args.filePath,
-                replacementsMade = replacementsMade,
-                message = "Successfully made $replacementsMade replacement${if (replacementsMade != 1) "s" else ""}",
-                oldStringPreview = args.oldString.trim().take(200),
-                newStringPreview = args.newString.trim().take(200),
-                editLocations = editLocations
-            )
-
-            val payload = mapOf(
-                "file_path" to args.filePath,
-                "replacements_made" to replacementsMade,
-                "edit_locations" to editLocations.map { loc ->
-                    mapOf(
-                        "line" to loc.line,
-                        "column" to loc.column
-                    )
-                }
-            )
-            val deniedReason = hookManager.checkHooksForDenial(
-                HookEventType.AFTER_FILE_EDIT,
-                payload,
-                "Edit",
-                sessionId
-            )
-            if (deniedReason != null) {
-                return Result.Error(
-                    filePath = args.filePath,
-                    error = deniedReason
-                )
-            }
-
-            result
-        } catch (e: Exception) {
-            Result.Error(
-                filePath = args.filePath,
-                error = "Failed to edit file: ${e.message}"
-            )
+            Result.Success(mutation.path.toString(), count, "Successfully made $count replacement(s)",
+                args.oldString.take(200), args.newString.take(200))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.Error(args.filePath, error.message ?: "File operation failed")
         }
     }
 

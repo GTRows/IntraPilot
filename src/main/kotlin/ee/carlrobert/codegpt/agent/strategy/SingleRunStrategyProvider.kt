@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.strategy
 
 import ai.koog.agents.core.agent.config.AIAgentConfig
@@ -10,6 +12,7 @@ import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.extension.*
 import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.environment.result
+import ai.koog.agents.ext.tool.ExitTool
 import ai.koog.agents.features.tokenizer.feature.tokenizer
 import ai.koog.prompt.dsl.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor
@@ -18,19 +21,22 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.streaming.StreamFrame
 import ai.koog.prompt.streaming.toMessageResponses
 import ai.koog.prompt.tokenizer.PromptTokenizer
+import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.agent.AgentEvents
+import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
 import ee.carlrobert.codegpt.agent.MessageWithContext
-import ee.carlrobert.codegpt.agent.credits.extractCreditsSnapshot
 import ee.carlrobert.codegpt.agent.normalizeToolArgumentsJson
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.toolwindow.agent.AgentCreditsEvent
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
 import java.util.*
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import ee.carlrobert.codegpt.conversations.message.Message as ChatMessage
@@ -55,6 +61,10 @@ data class HistoryCompressionConfig(
 
 internal const val SINGLE_RUN_NODE_CALL_LLM = "call_llm"
 
+private val exitArgumentsMapper = ObjectMapper()
+    .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+
 internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
     @OptIn(ExperimentalAtomicApi::class)
     override fun build(
@@ -69,10 +79,18 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
     ): AIAgentGraphStrategy<MessageWithContext, String> =
         strategy<MessageWithContext, String>("single_run") {
             val planCreated = AtomicBoolean(false)
+            val clarificationAttempts = AtomicInteger()
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
             ) { message ->
+                clarificationAttempts.set(0)
+                planCreated.store(false)
                 llm.writeSession {
+                    message.pinnedContext?.let { text ->
+                        rewritePrompt { current ->
+                            current.copy(messages = ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(current.messages, text))
+                        }
+                    }
                     if (message.tags.isNotEmpty()) {
                         val context = buildTagContext(project, message.tags)
                         if (context.isNotBlank()) {
@@ -89,7 +107,8 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                         events,
                         sessionId,
                         provider,
-                        stream
+                        stream,
+                        clarificationAttempts
                     )
                 }
             }
@@ -98,6 +117,7 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
                 llm.writeSession {
+                    val toolTurnStart = prompt.messages.indexOfLast { it !is Message.Response } + 1
                     appendPrompt {
                         results.forEach { tool { result(it) } }
                     }
@@ -108,6 +128,22 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                         msg is Message.Tool.Call && msg.tool == "TodoWrite"
                     }
 
+                    if (historyCompressionConfig.isLimitExceeded(prompt, tokenizer())) {
+                        val uncompressedPrompt = prompt
+                        val toolTurn = messages.drop(toolTurnStart)
+                        events.onHistoryCompressionStateChanged(true)
+                        try {
+                            rewritePrompt { it.copy(messages = messages.take(toolTurnStart)) }
+                            replaceHistoryWithTLDR(historyCompressionConfig.compressionStrategy, preserveMemory = true)
+                            appendPrompt { toolTurn.forEach { message(it) } }
+                        } catch (error: Throwable) {
+                            rewritePrompt { uncompressedPrompt }
+                            throw error
+                        } finally {
+                            events.onHistoryCompressionStateChanged(false)
+                        }
+                    }
+
                     if (!planCreated.load() && toolCallMessages >= 3 && !todoWriteToolUsed) {
                         appendPrompt {
                             user("It seems that you haven't created a todo list yet. If the task on hand requires multiple steps then create a todo list to track your changes.")
@@ -115,12 +151,18 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                         planCreated.store(true)
                     }
 
-                    if (pendingMessageQueue.isNotEmpty()) {
-                        pendingMessageQueue.forEach {
-                            appendPrompt { user(it.text) }
+                    val queuedMessages = synchronized(pendingMessageQueue) {
+                        pendingMessageQueue.toList().also { pendingMessageQueue.clear() }
+                    }
+                    if (queuedMessages.isNotEmpty()) {
+                        queuedMessages.forEach {
+                            val context = buildTagContext(project, it.tags)
+                            appendPrompt {
+                                if (context.isNotBlank()) user(context)
+                                user(it.text)
+                            }
                         }
                         events.onQueuedMessagesResolved()
-                        pendingMessageQueue.clear()
                     }
 
                     requestAndPublish(
@@ -130,75 +172,32 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                         events,
                         sessionId,
                         provider,
-                        stream
+                        stream,
+                        clarificationAttempts
                     )
                 }
             }
-            val nodeShowCompressionLoading by node<List<ReceivedToolResult>, List<ReceivedToolResult>>(
-                "show_compression_loading"
-            ) {
-                events.onHistoryCompressionStateChanged(true)
-                it
-            }
-            val nodeCompressHistory by nodeLLMCompressHistory<List<ReceivedToolResult>>(strategy = historyCompressionConfig.compressionStrategy)
-            val nodeResetCompressionLoading by node<List<ReceivedToolResult>, List<ReceivedToolResult>>(
-                "reset_compression_loading"
-            ) {
-                events.onHistoryCompressionStateChanged(false)
-                it
-            }
-            val nodeSendCompressedHistory by node<List<ReceivedToolResult>, List<Message.Response>>(
-                "send_compressed_history"
-            ) {
-                llm.writeSession {
-                    requestAndPublish(
-                        executor,
-                        config,
-                        tokenizer(),
-                        events,
-                        sessionId,
-                        provider,
-                        stream
-                    )
-                }
-            }
-
             edge(nodeStart forwardTo nodeCallLLM)
             edge(nodeCallLLM forwardTo nodeExecuteTool onMultipleToolCalls { true })
             edge(nodeCallLLM forwardTo nodeFinish onSingleAssistantResponse { true })
-            edge(nodeExecuteTool forwardTo nodeSendToolResult onCondition {
-                llm.readSession {
-                    !historyCompressionConfig.isLimitExceeded(prompt, tokenizer())
-                }
-            })
-            edge(nodeExecuteTool forwardTo nodeShowCompressionLoading onCondition {
-                llm.readSession {
-                    historyCompressionConfig.isLimitExceeded(prompt, tokenizer())
-                }
-            })
-            edge(nodeShowCompressionLoading forwardTo nodeCompressHistory)
-            edge(nodeCompressHistory forwardTo nodeResetCompressionLoading)
-            edge(nodeResetCompressionLoading forwardTo nodeSendCompressedHistory)
+            edge(nodeExecuteTool forwardTo nodeSendToolResult)
             edge(nodeSendToolResult forwardTo nodeFinish onSingleAssistantResponse { true })
             edge(nodeSendToolResult forwardTo nodeExecuteTool onMultipleToolCalls { true })
-            edge(nodeSendCompressedHistory forwardTo nodeFinish onSingleAssistantResponse { true })
-            edge(nodeSendCompressedHistory forwardTo nodeExecuteTool onMultipleToolCalls { true })
         }
 }
 
 private suspend fun AIAgentLLMWriteSession.requestResponses(
     stream: Boolean,
     executor: PromptExecutor,
-    config: AIAgentConfig,
-    appendResponse: (Message.Response) -> Unit
+    config: AIAgentConfig
 ): List<Message.Response> {
-    val responses = if (stream) {
+    return if (stream) {
         val streamFrames = mutableListOf<StreamFrame>()
         requestLLMStreaming().collect { streamFrames.add(it) }
         streamFrames
             .toMessageResponses()
             .map {
-                if (it is Message.Tool.Call) {
+                if (it is Message.Tool.Call && it.tool != ExitTool.name) {
                     val normalizedArgs = normalizeToolArgumentsJson(it.content) ?: "{}"
                     if (normalizedArgs == it.content) {
                         it
@@ -213,8 +212,6 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
         val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
         executor.execute(preparedPrompt, model, tools)
     }
-    appendableResponses(responses, model.provider).forEach(appendResponse)
-    return responses
 }
 
 private suspend fun AIAgentLLMWriteSession.requestAndPublish(
@@ -224,11 +221,58 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     events: AgentEvents,
     sessionId: String,
     provider: ServiceType,
-    stream: Boolean
+    stream: Boolean,
+    clarificationAttempts: AtomicInteger
 ): List<Message.Response> {
-    val response = requestResponses(stream, executor, config) { appendPrompt { message(it) } }
+    val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config))
+    val limited = limitAgentClarifications(modelResponses, clarificationAttempts)
+    val exitResponse = resolveAgentExit(limited)
+    val response = exitResponse?.let(::listOf) ?: limited
+    appendableResponses(response, model.provider).forEach { appendPrompt { message(it) } }
+    if (stream && (exitResponse != null || limited !== modelResponses)) {
+        val streamedText = assistantText(modelResponses)
+        val finalText = assistantText(response)
+        if (finalText.isNotBlank() && streamedText != finalText) {
+            val separator = if (streamedText.isEmpty()) "" else "\n\n"
+            events.onTextReceived(separator + finalText)
+        }
+    }
     publishUsageAndCredits(prompt, tokenizer, events, sessionId, provider, response)
     return response
+}
+
+internal fun limitAgentClarifications(
+    responses: List<Message.Response>,
+    attempts: AtomicInteger
+): List<Message.Response> {
+    val questions = responses.filterIsInstance<Message.Tool.Call>().filter { it.tool == AskUserQuestionTool.NAME }
+    if (questions.isEmpty()) return responses
+
+    val allowed = questions.first().takeIf { attempts.getAndIncrement() < 2 }
+    val remaining = responses.filter { it !in questions || it === allowed }
+    if (remaining.any { it is Message.Tool.Call } || assistantText(remaining).isNotBlank()) return remaining
+
+    val message = "The model kept requesting clarification without inspecting the project. " +
+        "Try specifying the file or use a different approved model."
+    return listOf(Message.Assistant(message, questions.last().metaInfo))
+}
+
+internal fun discardPrematureAgentExit(responses: List<Message.Response>): List<Message.Response> {
+    val hasWork = responses.any { it is Message.Tool.Call && it.tool != ExitTool.name }
+    if (!hasWork) return responses
+
+    return responses.filterNot { it is Message.Tool.Call && it.tool == ExitTool.name }
+}
+
+internal fun resolveAgentExit(responses: List<Message.Response>): Message.Assistant? {
+    val toolCalls = responses.filterIsInstance<Message.Tool.Call>()
+    val exitCall = toolCalls.firstOrNull { it.tool == ExitTool.name } ?: return null
+    check(toolCalls.size == 1) { "The model returned an exit request with other tools." }
+    val args = runCatching { exitArgumentsMapper.readTree(exitCall.content) }.getOrNull()
+    val exitText = args?.takeIf { it.isObject && it.size() == 1 }
+        ?.get("message")?.takeIf { it.isTextual }?.textValue()?.trim()
+    check(!exitText.isNullOrBlank()) { "The model ended the run without a valid final message." }
+    return Message.Assistant(exitText, exitCall.metaInfo)
 }
 
 internal fun appendableResponses(
@@ -243,13 +287,7 @@ internal fun appendableResponses(
                     response.content.isBlank()
         }
 
-    if (provider == LLMProvider.Google) {
-        return if (sortedResponses.any { it is Message.Tool.Call }) {
-            sortedResponses.filterNot { it is Message.Assistant }
-        } else {
-            sortedResponses
-        }
-    }
+
 
     val nonReasoningResponses = sortedResponses.filterNot { it is Message.Reasoning }
     if (nonReasoningResponses.isNotEmpty()) {
@@ -263,13 +301,15 @@ internal fun appendableResponses(
         .ifEmpty { nonReasoningResponses }
 }
 
-internal fun extractAssistantOutput(responses: List<Message.Response>): String {
-    val assistantText = responses
+private fun assistantText(responses: List<Message.Response>): String =
+    responses
         .filterIsInstance<Message.Assistant>()
         .map { it.content.trim() }
         .filter { it.isNotEmpty() }
         .joinToString("\n")
-        .trim()
+
+internal fun extractAssistantOutput(responses: List<Message.Response>): String {
+    val assistantText = assistantText(responses)
     if (assistantText.isNotEmpty()) {
         return assistantText
     }
@@ -292,7 +332,6 @@ private fun publishUsageAndCredits(
     responses: List<Message.Response>,
 ) {
     events.onTokenUsageAvailable(promptTokenCount(prompt, tokenizer, responses).toLong())
-    publishCreditsIfAvailable(sessionId, provider, responses, events)
 }
 
 private fun promptTokenCount(
@@ -314,10 +353,10 @@ private fun promptTokenCount(
     }
 }
 
-private fun buildTagContext(project: Project, tags: List<TagDetails>): String {
+internal fun buildTagContext(project: Project, tags: List<TagDetails>): String {
     val contextBuilder = StringBuilder()
     val tempMessage = ChatMessage("")
-    tags.forEach { tagDetails ->
+    tags.filter(TagDetails::selected).forEach { tagDetails ->
         val processor = TagProcessorFactory.getProcessor(project, tagDetails)
         processor.process(tempMessage, contextBuilder)
     }
@@ -352,22 +391,6 @@ private fun buildReferencedFilesContext(referencedFilePaths: List<String>): Stri
     return CompletionRequestUtil.buildContextBlock(referencedFiles, null)
 }
 
-private fun publishCreditsIfAvailable(
-    sessionId: String,
-    provider: ServiceType,
-    responses: List<Message.Response>,
-    events: AgentEvents,
-) {
-    if (provider != ServiceType.PROXYAI) return
-    val credits = extractCreditsSnapshot(responses) ?: return
-    val event = AgentCreditsEvent(
-        sessionId = sessionId,
-        remaining = credits.remaining,
-        monthlyRemaining = credits.monthlyRemaining,
-        consumed = credits.total
-    )
-    events.onCreditsAvailable(event)
-}
 
 @EdgeTransformationDslMarker
 private infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onSingleAssistantResponse(

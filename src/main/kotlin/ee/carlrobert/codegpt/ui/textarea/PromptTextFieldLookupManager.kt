@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
 import com.intellij.codeInsight.lookup.*
@@ -12,7 +14,6 @@ import ee.carlrobert.codegpt.ui.textarea.lookup.LookupItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupUtil
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.CodeAnalyzeActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
-import ee.carlrobert.codegpt.ui.textarea.lookup.action.WebActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem
 
 class PromptTextFieldLookupManager(
@@ -41,7 +42,6 @@ class PromptTextFieldLookupManager(
         editor: Editor,
         lookupElements: Array<LookupElement>,
         onGroupSelected: (group: LookupGroupItem) -> Unit,
-        onWebActionSelected: (WebActionItem) -> Unit,
         onCodeAnalyzeSelected: (CodeAnalyzeActionItem) -> Unit,
     ): LookupImpl {
         val lookup = createLookup(editor, lookupElements, "")
@@ -58,11 +58,7 @@ class PromptTextFieldLookupManager(
                 val cleanup = pendingCleanup ?: createLookupSelectionCleanup(editor, event)
 
                 when (suggestion) {
-                    is WebActionItem -> {
-                        removeLookupText(editor, cleanup, LookupCleanupMode.REMOVE_TOKEN)
-                        onWebActionSelected(suggestion)
-                        removeLookupTextLater(editor, cleanup, LookupCleanupMode.REMOVE_TOKEN)
-                    }
+
 
                     is CodeAnalyzeActionItem -> {
                         removeLookupText(editor, cleanup, LookupCleanupMode.REMOVE_TOKEN)
@@ -359,6 +355,7 @@ class PromptTextFieldLookupManager(
         return when (result) {
             is FileActionItem -> "file:${result.file.path}"
             is FolderActionItem -> "folder:${result.folder.path}"
+            is ComposerSymbolActionItem -> "symbol:${result.symbolKey}"
             else -> "${result::class.qualifiedName}:${result.displayName}"
         }
     }

@@ -1,7 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.header.tag
 
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.editor.SelectionModel
 import com.intellij.openapi.vfs.VirtualFile
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -60,21 +61,21 @@ class TagManager {
         }
     }
 
-    fun updateSelectionTag(virtualFile: VirtualFile, selectionModel: SelectionModel) {
-        val selectionTag = tags.firstOrNull {
-            when (it) {
-                is SelectionTagDetails -> it.virtualFile == virtualFile
-                is EditorSelectionTagDetails -> it.virtualFile == virtualFile
-                else -> false
+    fun updateSelectionTag(tag: EditorSelectionTagDetails) {
+        val updated = synchronized(this) {
+            val previous = tags.filterIsInstance<EditorSelectionTagDetails>().firstOrNull()
+            if (previous?.virtualFile == tag.virtualFile && previous.selectionModel === tag.selectionModel) {
+                tags.remove(previous)
+                tags.add(tag)
+                true
+            } else {
+                false
             }
-        } ?: return
-        notifySelectionChanged(selectionTag, selectionModel)
-    }
-
-    fun notifySelectionChanged(tagDetails: TagDetails, selectionModel: SelectionModel) {
-        val containsTag = synchronized(this) { tags.contains(tagDetails) }
-        if (containsTag) {
-            listeners.forEach { it.onTagSelectionChanged(tagDetails, selectionModel) }
+        }
+        if (updated) {
+            listeners.forEach { it.onTagSelectionChanged(tag, tag.selectionModel) }
+        } else {
+            addTag(tag)
         }
     }
 
@@ -103,28 +104,9 @@ class TagManager {
             if (tags.remove(oldTag)) {
                 tags.add(newTag)
 
-                if (newTag is McpTagDetails) {
-                    var updatedInPlace = false
-                    listeners.forEach { listener ->
-                        if (listener is McpTagUpdateListener) {
-                            if (listener.updateMcpTagInPlace(newTag)) {
-                                updatedInPlace = true
-                            }
-                        }
-                    }
-
-                    if (updatedInPlace) {
-                        return true
-                    } else {
-                        listeners.forEach { it.onTagRemoved(oldTag) }
-                        listeners.forEach { it.onTagAdded(newTag) }
-                        return true
-                    }
-                } else {
-                    listeners.forEach { it.onTagRemoved(oldTag) }
-                    listeners.forEach { it.onTagAdded(newTag) }
-                    return true
-                }
+                listeners.forEach { it.onTagRemoved(oldTag) }
+                listeners.forEach { it.onTagAdded(newTag) }
+                return true
             } else {
                 return false
             }
@@ -151,8 +133,4 @@ private fun Collection<TagDetails>.filterEffectiveFileTags(): List<TagDetails> {
     return filter { tag ->
         tag !is EditorTagDetails || tag.virtualFile !in fileVirtualFiles
     }
-}
-
-interface McpTagUpdateListener {
-    fun updateMcpTagInPlace(tagDetails: McpTagDetails): Boolean
 }

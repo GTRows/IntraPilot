@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.header
 
 import com.intellij.diff.tools.fragmented.UnifiedDiffChange
@@ -42,7 +44,7 @@ class DiffHeaderPanel(
     private val actionLinksPanel = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.X_AXIS)
         isVisible = false
-        add(ActionLink("View Diff") { actions.onOpenDiff() })
+        add(ActionLink(CodeGPTBundle.get("ui.chat.viewDiff")) { actions.onOpenDiff() })
         add(Box.createHorizontalStrut(6))
         add(ActionLink(CodeGPTBundle.get("shared.acceptAll")) { actions.onAcceptAll() })
         add(separator())

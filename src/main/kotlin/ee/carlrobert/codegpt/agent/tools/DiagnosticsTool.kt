@@ -1,9 +1,12 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.diagnostics.DIAGNOSTICS_ACCESS_DENIED
 import ee.carlrobert.codegpt.diagnostics.DiagnosticsFilter
 import ee.carlrobert.codegpt.diagnostics.ProjectDiagnosticsService
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
@@ -91,8 +94,11 @@ class DiagnosticsTool(
         }
 
         val diagnosticsService = project.service<ProjectDiagnosticsService>()
-        val virtualFile = diagnosticsService.findVirtualFile(args.filePath)
-            ?: return Result(
+        val virtualFile = try {
+            diagnosticsService.findVirtualFile(args.filePath)
+        } catch (_: IllegalArgumentException) {
+            return createDeniedResult(args, DIAGNOSTICS_ACCESS_DENIED)
+        } ?: return Result(
                 filePath = args.filePath,
                 filter = args.filter,
                 error = "File not found: ${args.filePath}"

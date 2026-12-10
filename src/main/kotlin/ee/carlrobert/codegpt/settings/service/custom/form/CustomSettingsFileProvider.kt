@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom.form
 
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -23,7 +25,7 @@ class CustomSettingsFileProvider {
     suspend fun writeSettings(path: String, data: List<CustomServiceSettingsData>) {
         withContext(Dispatchers.IO) {
             // Cleanup api keys from file
-            val dataWithoutApiKeys = data.map { it.copy(apiKey = "") }
+            val dataWithoutApiKeys = data.map { it.copy(apiKey = "", detectedContext = null) }
             val serializedFiles = objectMapper.writeValueAsString(dataWithoutApiKeys)
             FileWriter(path).use {
                 it.write(serializedFiles)
@@ -31,6 +33,9 @@ class CustomSettingsFileProvider {
         }
     }
 
-    fun readFromFile(path: String): List<CustomServiceSettingsData> =
-        objectMapper.readValue<List<CustomServiceSettingsData>>(File(path))
+    fun readFromFile(path: String): List<CustomServiceSettingsData> {
+        val settings = objectMapper.readValue<List<CustomServiceSettingsData>>(File(path))
+        require(settings.isNotEmpty()) { "The file contains no model connections" }
+        return settings.map { it.copy(apiKey = null, detectedContext = null) }
+    }
 }

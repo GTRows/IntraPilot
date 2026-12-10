@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions.psi
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.roots.JdkUtils
 import com.intellij.psi.*
 import com.intellij.psi.impl.source.PsiClassReferenceType
@@ -46,6 +49,8 @@ class JavaContextFinder : LanguageContextFinder {
      * If [psiElement] is a [PsiMethod] inside of a [PsiClass] it also adds all class and instance fields.
      */
     fun findRelevantElements(psiElement: PsiElement, rootElement: PsiElement): Set<PsiElement> {
+        val file = psiElement.containingFile?.virtualFile ?: return emptySet()
+        if (!ModelFileAccess.isAllowed(file)) return emptySet()
         val resultSet = mutableSetOf<PsiElement>()
         psiElement.accept(object : PsiRecursiveElementWalkingVisitor() {
             override fun visitElement(element: PsiElement) {
@@ -110,10 +115,12 @@ class JavaContextFinder : LanguageContextFinder {
     }
 
     private fun findSourceElement(psiTarget: PsiTarget): PsiElement? {
-        return if (psiTarget.canNavigateToSource()
-            && JdkUtils.getJdkForElement(psiTarget.navigationElement) == null
+        val target = psiTarget.navigationElement
+        val file = target.containingFile?.virtualFile ?: return null
+        return if (ModelFileAccess.isAllowed(file) && psiTarget.canNavigateToSource()
+            && JdkUtils.getJdkForElement(target) == null
         ) {
-            psiTarget.navigationElement
+            target
         } else {
             null
         }

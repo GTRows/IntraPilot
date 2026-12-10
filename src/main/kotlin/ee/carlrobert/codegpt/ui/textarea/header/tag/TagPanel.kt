@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.header.tag
 
 import com.intellij.icons.AllIcons
@@ -229,6 +231,7 @@ class SelectionTagPanel(
     tagDetails: EditorSelectionTagDetails,
     private val promptTextField: PromptTextField,
     project: Project,
+    private val onRemove: (TagDetails) -> Unit,
 ) : TagPanel(tagDetails, true, project) {
 
     init {
@@ -244,6 +247,6 @@ class SelectionTagPanel(
     }
 
     override fun onClose() {
-        (tagDetails as? EditorSelectionTagDetails)?.selectionModel?.removeSelection()
+        onRemove(tagDetails)
     }
 }

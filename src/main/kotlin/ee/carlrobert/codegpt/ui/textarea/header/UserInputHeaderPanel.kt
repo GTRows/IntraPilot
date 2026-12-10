@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.header
 
 import com.intellij.icons.AllIcons
@@ -55,8 +57,10 @@ class UserInputHeaderPanel(
     private val onApply: (() -> Unit)? = null,
     private val getMarkdownContent: (() -> String)? = null,
     private val featureType: FeatureType? = null,
+    private val contextPreviewButton: javax.swing.JComponent? = null,
+    private val onSelectJavaSymbol: (() -> Unit)? = null,
     private val onLayoutChanged: () -> Unit = {}
-) : JPanel(WrapLayout(FlowLayout.LEFT, 4, 4)), TagManagerListener, McpTagUpdateListener {
+) : JPanel(WrapLayout(FlowLayout.LEFT, 4, 4)), TagManagerListener {
 
     companion object {
         private const val INITIAL_VISIBLE_FILES = 2
@@ -84,6 +88,12 @@ class UserInputHeaderPanel(
                 }
             }
         })
+        contextPreviewButton?.let { add(it) }
+        onSelectJavaSymbol?.let { select ->
+            add(com.intellij.ui.components.ActionLink(CodeGPTBundle.get("ui.context.javaSymbols")) { select() }.apply {
+                name = "FIND_JAVA_SYMBOL"
+            })
+        }
         add(emptyText)
     }
 
@@ -140,40 +150,6 @@ class UserInputHeaderPanel(
         tagManager.addTag(tagDetails)
     }
 
-    override fun updateMcpTagInPlace(tagDetails: McpTagDetails): Boolean {
-        val mcpPanels = components.filterIsInstance<McpTagPanel>()
-        if (mcpPanels.isEmpty()) {
-            val indirectPanels = defaultHeaderTagsPanel.components.filterIsInstance<McpTagPanel>()
-            mcpPanels.plus(indirectPanels)
-        }
-
-        val existingPanel = mcpPanels.find { panel ->
-            val panelTag = panel.tagDetails as? McpTagDetails
-            panelTag?.serverId == tagDetails.serverId
-        }
-
-        return if (existingPanel != null) {
-            runInEdt {
-                existingPanel.updateMcpTag(tagDetails)
-            }
-
-            SwingUtilities.invokeLater {
-                invalidate()
-                revalidate()
-                repaint()
-                onLayoutChanged()
-
-                parent?.let {
-                    it.invalidate()
-                    it.revalidate()
-                    it.repaint()
-                }
-            }
-            true
-        } else {
-            false
-        }
-    }
 
     override fun onTagAdded(tag: TagDetails) {
         onTagsChanged()
@@ -201,6 +177,7 @@ class UserInputHeaderPanel(
                 components.filterIsInstance<SelectionTagPanel>().forEach { panel ->
                     val td = panel.tagDetails
                     if (td is EditorSelectionTagDetails && td.virtualFile == tag.virtualFile) {
+                        panel.tagDetails = tag
                         panel.update(
                             "${tag.virtualFile.name}:${selectionModel.selectionStart}-${selectionModel.selectionEnd}",
                             tag.virtualFile.fileType.icon
@@ -240,8 +217,7 @@ class UserInputHeaderPanel(
 
     private fun createTagPanel(tagDetails: TagDetails) =
         (when (tagDetails) {
-            is EditorSelectionTagDetails -> SelectionTagPanel(tagDetails, promptTextField, project)
-            is McpTagDetails -> McpTagPanel(tagDetails, tagManager, promptTextField, project)
+            is EditorSelectionTagDetails -> SelectionTagPanel(tagDetails, promptTextField, project, tagManager::remove)
             else -> object : TagPanel(tagDetails, false, project) {
 
                 init {
@@ -361,25 +337,26 @@ class UserInputHeaderPanel(
             virtualFile: VirtualFile
         ) {
             if (selectionModel.hasSelection()) {
-                val hasSelectionTag = tagManager.getTags()
-                    .any { it is EditorSelectionTagDetails && it.virtualFile == virtualFile }
-                if (hasSelectionTag) {
-                    tagManager.updateSelectionTag(virtualFile, selectionModel)
-                } else {
-                    addTag(EditorSelectionTagDetails(virtualFile, selectionModel))
-                }
+                val tag = EditorSelectionTagDetails(virtualFile, selectionModel)
+                if (isTagVisible(tag)) tagManager.updateSelectionTag(tag)
             } else {
-                tagManager.remove(EditorSelectionTagDetails(virtualFile, selectionModel))
+                removeEditorSelectionTag(selectionModel, virtualFile)
             }
-
         }
+    }
+
+    private fun removeEditorSelectionTag(selectionModel: SelectionModel, virtualFile: VirtualFile) {
+        tagManager.getTags().filterIsInstance<EditorSelectionTagDetails>()
+            .firstOrNull { it.virtualFile == virtualFile && it.selectionModel === selectionModel }
+            ?.let(tagManager::remove)
     }
 
     private inner class EditorReleasedListener : EditorNotifier.Released {
         override fun editorReleased(editor: Editor) {
-            if (editor.editorKind == EditorKind.MAIN_EDITOR && !editor.isDisposed && editor.virtualFile != null) {
-                editor.virtualFile?.let { tagManager.remove(EditorTagDetails(it)) }
-            }
+            if (editor.editorKind != EditorKind.MAIN_EDITOR) return
+            val file = editor.virtualFile ?: return
+            removeEditorSelectionTag(editor.selectionModel, file)
+            if (!editor.isDisposed) tagManager.remove(EditorTagDetails(file))
         }
     }
 

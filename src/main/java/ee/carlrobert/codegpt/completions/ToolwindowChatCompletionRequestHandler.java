@@ -1,10 +1,11 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions;
 
 import com.intellij.openapi.project.Project;
 import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
 import ee.carlrobert.codegpt.settings.models.ModelSettings;
-import ee.carlrobert.codegpt.telemetry.TelemetryAction;
 import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabPanel;
 import ee.carlrobert.codegpt.toolwindow.agent.ui.SimpleAgentApprovalPanel;
 import java.util.ArrayList;
@@ -117,9 +118,6 @@ public class ToolwindowChatCompletionRequestHandler {
   private void sendInfo(ChatCompletionParameters callParameters) {
     var service = ModelSettings.getInstance()
         .getServiceForFeature(FeatureType.CHAT);
-    TelemetryAction.COMPLETION.createActionMessage()
-        .property("conversationId", callParameters.getConversation().getId().toString())
-        .property("service", service.getCode().toLowerCase())
-        .send();
+
   }
 }

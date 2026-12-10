@@ -1,11 +1,11 @@
-// Modified for IntraPilot; see NOTICE.
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt;
 
-import static java.io.File.separator;
 import static java.util.Objects.requireNonNull;
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor;
-import com.intellij.ide.plugins.PluginManager;
+import com.intellij.ide.plugins.PluginManagerCore;
+import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.extensions.PluginId;
 import java.nio.file.Path;
 import org.jetbrains.annotations.NotNull;
@@ -17,19 +17,13 @@ public final class CodeGPTPlugin {
   private CodeGPTPlugin() {
   }
 
-  private static @NotNull IdeaPluginDescriptor getDescriptor() {
-    return requireNonNull(PluginManager.getPlugin(CODEGPT_ID));
-  }
-
   public static @NotNull String getVersion() {
-    return getDescriptor().getVersion();
+    return requireNonNull(PluginManagerCore.getPlugin(CODEGPT_ID)).getVersion();
   }
 
   public static @NotNull Path getPluginBasePath() {
-    return getDescriptor().getPluginPath();
+    return requireNonNull(PluginManagerCore.getPlugin(CODEGPT_ID)).getPluginPath();
   }
 
-  public static @NotNull String getLlamaSourcePath() {
-    return getPluginBasePath() + separator + "llama.cpp";
-  }
+
 }

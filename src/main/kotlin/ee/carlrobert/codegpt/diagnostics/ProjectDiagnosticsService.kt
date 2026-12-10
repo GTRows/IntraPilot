@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.diagnostics
 
 import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerEx
@@ -5,6 +7,7 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.DumbService
@@ -14,8 +17,13 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
+import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.nio.file.Path
+
+internal const val DIAGNOSTICS_ACCESS_DENIED = "Access denied: diagnostics require a project file"
 
 @Serializable
 enum class DiagnosticsFilter(val displayName: String) {
@@ -65,9 +73,22 @@ data class DiagnosticsReport(
 class ProjectDiagnosticsService(
     private val project: Project
 ) {
+    internal fun selectedProblemPath(file: VirtualFile): String? {
+        val root = project.basePath ?: return null
+        val path = scopedPath(file) ?: return null
+        if (file.isDirectory || !project.service<ProxyAISettingsService>().isVirtualFileVisible(file)) return null
+        return Path.of(root).toAbsolutePath().normalize().relativize(path).joinToString("/")
+    }
+
+    private fun scopedPath(file: VirtualFile): Path? {
+        if (!file.isValid || !file.isInLocalFileSystem) return null
+        return runCatching { ProjectFileAccess(project.basePath).resolve(file.path) }.getOrNull()
+    }
+
 
     fun findVirtualFile(filePath: String): VirtualFile? {
-        val normalizedPath = filePath.replace('\\', '/')
+        val normalizedPath = ProjectFileAccess(project.basePath)
+            .resolve(filePath, creating = true).toString().replace('\\', '/')
         val fileSystem = LocalFileSystem.getInstance()
         return fileSystem.findFileByPath(normalizedPath)
             ?: fileSystem.refreshAndFindFileByPath(normalizedPath)
@@ -86,6 +107,13 @@ class ProjectDiagnosticsService(
             ApplicationManager.getApplication().invokeAndWait {
                 result = ApplicationManager.getApplication().runWriteAction<DiagnosticsReport> {
                     DumbService.getInstance(project).runReadActionInSmartMode<DiagnosticsReport> {
+                        if (scopedPath(virtualFile) == null) {
+                            return@runReadActionInSmartMode DiagnosticsReport(
+                                filePath = virtualFile.path,
+                                filter = filter,
+                                error = DIAGNOSTICS_ACCESS_DENIED
+                            )
+                        }
                         val document = FileDocumentManager.getInstance().getDocument(virtualFile)
                             ?: return@runReadActionInSmartMode DiagnosticsReport(
                                 filePath = virtualFile.path,

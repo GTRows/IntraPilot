@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.ui
 
 import com.intellij.icons.AllIcons
@@ -10,7 +12,6 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.RoundedIcon
 import com.intellij.ui.components.ActionLink
@@ -39,17 +40,19 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.*
+import java.util.function.BooleanSupplier
 import javax.swing.*
 
-class UserMessagePanel(
+class UserMessagePanel @JvmOverloads constructor(
     private val project: Project,
     private val message: Message,
-    private val parentDisposable: Disposable
+    private val parentDisposable: Disposable,
+    private val useChatFontSize: Boolean = false
 ) : BaseMessagePanel() {
 
     init {
         border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 1, 0)
-        background = ColorUtil.brighter(getBackground(), 2)
+        background = JBColor.namedColor("IntraPilot.UserMessage.background", JBColor(0xF4F6F8, 0x313438))
 
         setupAdditionalContext()
         setupResponseBody()
@@ -104,6 +107,18 @@ class UserMessagePanel(
         )
     }
 
+    fun addBranchAction(onBranch: Runnable, canBranch: BooleanSupplier) {
+        addHeaderRightComponent(JButton(Actions.Copy).apply {
+            toolTipText = CodeGPTBundle.get("ui.agent.branchInNewChat")
+            accessibleContext.accessibleName = toolTipText
+            border = JBUI.Borders.empty(1)
+            isContentAreaFilled = false
+            addActionListener {
+                if (canBranch.asBoolean) onBranch.run()
+            }
+        })
+    }
+
     fun addDeleteAction(onDelete: Runnable) {
         addIconActionButton(
             IconActionButton(
@@ -129,10 +144,9 @@ class UserMessagePanel(
     }
 
     private fun setupResponseBody() {
-        addContent(
-            ChatMessageResponseBody(project, true, false, false, false, false, parentDisposable)
-                .withResponse(message.prompt)
-        )
+        val responseBody = ChatMessageResponseBody(project, true, false, false, false, false, parentDisposable)
+        if (useChatFontSize) responseBody.withChatFontSize()
+        addContent(responseBody.withResponse(message.prompt))
     }
 
     private fun getAdditionalContextPanel(project: Project, message: Message): JPanel? {

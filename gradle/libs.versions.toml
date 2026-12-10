@@ -1,6 +1,6 @@
+# Modified by the IntraPilot contributors.
+
 [versions]
-analytics = "3.1.2"
-acp = "0.17.0"
 assertj = "3.27.3"
 changelog = "2.2.1"
 checkstyle = "10.15.0"
@@ -9,7 +9,6 @@ flexmark = "0.64.8"
 gradle-intellij-plugin-version = "2.10.4"
 gson = "2.13.1"
 jackson = "2.18.3"
-mcp = "0.8.0"
 jsoup = "1.21.2"
 jtokkit = "1.1.0"
 junit = "5.13.4"
@@ -18,13 +17,8 @@ kotlinx-serialization = "1.6.3"
 koog = "0.8.0"
 slf4j = "2.0.17"
 tree-sitter = "0.24.5"
-grpc = "1.73.0"
-protobuf = "3.25.1"
-protobuf-plugin = "0.9.4"
 
 [libraries]
-analytics = { module = "com.rudderstack.sdk.java.analytics:analytics", version.ref = "analytics" }
-acp-sdk = { module = "com.agentclientprotocol:acp", version.ref = "acp" }
 assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
 commons-text = { module = "org.apache.commons:commons-text", version.ref = "commons-text" }
 flexmark-all = { module = "com.vladsch.flexmark:flexmark-all", version.ref = "flexmark" }
@@ -34,28 +28,18 @@ jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version.ref = "jac
 jackson-datatype-jdk8 = { module = "com.fasterxml.jackson.datatype:jackson-datatype-jdk8", version.ref = "jackson" }
 jackson-datatype-jsr310 = { module = "com.fasterxml.jackson.datatype:jackson-datatype-jsr310", version.ref = "jackson" }
 jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "jackson" }
-mcp-sdk = { module = "io.modelcontextprotocol.sdk:mcp", version.ref = "mcp" }
-mcp-sdk-bom = { module = "io.modelcontextprotocol.sdk:mcp-bom", version.ref = "mcp" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 jtokkit = { module = "com.knuddels:jtokkit", version.ref = "jtokkit" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit4 = { module = "junit:junit", version = "4.13.2" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
-koog-agents = { module = "ai.koog:koog-agents", version.ref = "koog" }
 koog-serialization-jackson = { module = "ai.koog:serialization-jackson", version.ref = "koog" }
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 slf4j-bom = { module = "org.slf4j:slf4j-bom", version.ref = "slf4j" }
 tree-sitter = { module = "io.github.bonede:tree-sitter", version.ref = "tree-sitter" }
-grpc-protobuf = { module = "io.grpc:grpc-protobuf", version.ref = "grpc" }
-grpc-stub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
-grpc-netty-shaded = { module = "io.grpc:grpc-netty-shaded", version.ref = "grpc" }
-protobuf-protoc = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
-protobuf-java = { module = "io.grpc:protoc-gen-grpc-java", version.ref = "grpc" }
-protobuf-runtime = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
 
 [plugins]
 changelog = { id = "org.jetbrains.changelog", version.ref = "changelog" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
-protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }

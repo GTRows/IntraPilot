@@ -1,16 +1,18 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.header
 
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import ee.carlrobert.codegpt.CodeGPTBundle
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
-import javax.swing.JEditorPane
 import javax.swing.Timer
 
 class ErrorPopoverHandler(
@@ -53,14 +55,15 @@ class ErrorPopoverHandler(
         if (errorContent == null) return
         if (errorPopup?.isVisible == true) return
 
-        val contentPane = JEditorPane("text/html", formatContent(errorContent)).apply {
+        val contentPane = JBTextArea(errorContent, 8, 60).apply {
             isEditable = false
             isOpaque = true
             border = JBUI.Borders.emptyTop(10)
             foreground = UIUtil.getToolTipForeground()
             background = UIUtil.getToolTipActionBackground()
             font = UIUtil.getToolTipFont()
-            putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+            lineWrap = true
+            wrapStyleWord = true
         }
         val scrollPane = JBScrollPane(contentPane).apply {
             border = JBUI.Borders.empty()
@@ -95,25 +98,4 @@ class ErrorPopoverHandler(
         popup.showUnderneathOf(errorLabel)
     }
 
-    private fun formatContent(content: String): String {
-        return if (content.trimStart().startsWith("<html", ignoreCase = true)) {
-            content
-        } else {
-            val escaped = buildString(content.length) {
-                content.forEach { ch ->
-                    append(
-                        when (ch) {
-                            '<' -> "&lt;"
-                            '>' -> "&gt;"
-                            '&' -> "&amp;"
-                            '"' -> "&quot;"
-                            else -> ch
-                        }
-                    )
-                }
-            }.replace("\n", "<br/>")
-
-            "<html><body>$escaped</body></html>"
-        }
-    }
 }

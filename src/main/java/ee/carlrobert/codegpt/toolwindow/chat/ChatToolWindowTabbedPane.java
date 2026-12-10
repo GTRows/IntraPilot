@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat;
 
+import ee.carlrobert.codegpt.CodeGPTBundle;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.project.Project;
@@ -29,8 +32,8 @@ public class ChatToolWindowTabbedPane extends JBTabbedPane {
 
   private final Map<String, ChatToolWindowTabPanel> activeTabMapping = new TreeMap<>(
       (o1, o2) -> {
-        String nums1 = o1.replaceAll("\\D", "");
-        String nums2 = o2.replaceAll("\\D", "");
+        String nums1 = o1.matches("Chat \\d+") ? o1.substring(5) : "";
+        String nums2 = o2.matches("Chat \\d+") ? o2.substring(5) : "";
 
         if (!nums1.isEmpty() && !nums2.isEmpty()) {
           int n1 = Integer.parseInt(nums1);
@@ -111,7 +114,10 @@ public class ChatToolWindowTabbedPane extends JBTabbedPane {
     if (customName != null) {
       return ensureUniqueName(customName, null);
     }
-    return "Chat " + (nextIndex + 1);
+    if (conversation != null && conversation.isTemporary()) {
+      return ensureUniqueName(CodeGPTBundle.get("ui.chat.temporaryChat"), null);
+    }
+    return CodeGPTBundle.get("ui.chat.number", nextIndex + 1);
   }
 
   public Optional<String> tryFindTabTitle(UUID conversationId) {
@@ -204,7 +210,8 @@ public class ChatToolWindowTabbedPane extends JBTabbedPane {
   public void resetCurrentlyActiveTabPanel(Project project) {
     tryFindActiveTabPanel().ifPresent(tabPanel -> {
       closeTabAt(getSelectedIndex());
-      var conversation = ConversationService.getInstance().startConversation(project);
+      var conversation = ConversationService.getInstance()
+          .startConversation(project, tabPanel.getConversation().isTemporary());
       addNewTab(new ChatToolWindowTabPanel(project, new ToolWindowInitialState(conversation)));
       repaint();
       revalidate();
@@ -295,6 +302,10 @@ public class ChatToolWindowTabbedPane extends JBTabbedPane {
       menuItem.addActionListener(listener);
       return menuItem;
     }
+  }
+
+  public void closeConversation(UUID conversationId) {
+    tryFindTabTitle(conversationId).ifPresent(title -> closeTabAt(indexOfTab(title)));
   }
 
   private void closeTabAt(int tabIndex) {

@@ -1,11 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form.details
 
-import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
-import com.intellij.ui.CardLayoutPanel
+import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
+import com.intellij.ui.CardLayoutPanel
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.layout.ComponentPredicate
@@ -15,18 +17,14 @@ import ee.carlrobert.codegpt.settings.prompts.ChatActionsState.Companion.DEFAULT
 import ee.carlrobert.codegpt.settings.prompts.ChatActionsState.Companion.DEFAULT_OPTIMIZE_PROMPT
 import ee.carlrobert.codegpt.settings.prompts.ChatActionsState.Companion.DEFAULT_REFACTOR_PROMPT
 import ee.carlrobert.codegpt.settings.prompts.ChatActionsState.Companion.DEFAULT_WRITE_TESTS_PROMPT
-import ee.carlrobert.codegpt.settings.prompts.PromptsSettings
-import javax.swing.JComponent
 import javax.swing.JPanel
 
-class ChatActionsDetailsPanel : PromptDetailsPanel {
+class ChatActionsDetailsPanel(startInNewWindow: AtomicBooleanProperty) : PromptDetailsPanel {
 
     private val cardLayoutPanel =
-        object : CardLayoutPanel<ChatActionPromptDetails, ChatActionPromptDetails, JComponent>() {
-            override fun prepare(key: ChatActionPromptDetails) = key
-
-            override fun create(state: ChatActionPromptDetails): JComponent {
-                val defaultInstructions = when (state.code) {
+        object : PromptEditorCards<ChatActionPromptDetails>() {
+            override fun createEditor(details: ChatActionPromptDetails): AbstractEditorPromptPanel {
+                val defaultInstructions = when (details.code) {
                     "FIND_BUGS" -> DEFAULT_FIND_BUGS_PROMPT
                     "WRITE_TESTS" -> DEFAULT_WRITE_TESTS_PROMPT
                     "EXPLAIN" -> DEFAULT_EXPLAIN_PROMPT
@@ -35,17 +33,11 @@ class ChatActionsDetailsPanel : PromptDetailsPanel {
                     else -> null
                 }
 
-                return ChatActionEditorPanel(state, defaultInstructions).getPanel()
+                return ChatActionEditorPanel(details, defaultInstructions, startInNewWindow)
             }
         }
 
-    init {
-        service<PromptsSettings>().state.chatActions.prompts.forEach {
-            cardLayoutPanel.select(ChatActionPromptDetails(it), true)
-        }
-    }
-
-    override fun getPanel() = cardLayoutPanel
+    override fun getPanel(): CardLayoutPanel<*, *, *> = cardLayoutPanel
 
     override fun updateData(details: FormPromptDetails) {
         if (details !is ChatActionPromptDetails) {
@@ -60,19 +52,22 @@ class ChatActionsDetailsPanel : PromptDetailsPanel {
             return
         }
 
-        cardLayoutPanel.remove(cardLayoutPanel.getValue(details, false))
+        cardLayoutPanel.getValue(details, false)?.let(cardLayoutPanel::remove)
     }
 
     private class ChatActionEditorPanel(
         private val details: ChatActionPromptDetails,
-        private val defaultInstructions: String? = "",
+        private val defaultInstructions: String?,
+        private val startInNewWindow: AtomicBooleanProperty,
     ) : AbstractEditorPromptPanel(details, listOf("{SELECTION}")) {
 
         private val nameField = JBTextField(details.name)
         private val startInNewChatCheckBox = JBCheckBox(
             "Start in a new chat window",
-            service<PromptsSettings>().state.chatActions.startInNewWindow
-        )
+            startInNewWindow.get()
+        ).apply {
+            startInNewWindow.afterChange(this@ChatActionEditorPanel) { isSelected = it }
+        }
 
         override fun getPanel(): JPanel = panel {
             row {
@@ -112,9 +107,7 @@ class ChatActionsDetailsPanel : PromptDetailsPanel {
                         60
                     )
                     .onChanged {
-                        service<PromptsSettings>().state
-                            .chatActions
-                            .startInNewWindow = it.isSelected
+                        startInNewWindow.set(it.isSelected)
                     }
             }
         }

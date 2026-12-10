@@ -1,7 +1,10 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom
 
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.Configurable
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.custom.form.CustomServiceForm
 import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
@@ -12,15 +15,17 @@ import javax.swing.JComponent
 
 class CustomServiceConfigurable : Configurable {
 
-    private val coroutineScope = CoroutineScope(SupervisorJob() + EdtDispatchers.Default)
+    private var coroutineScope: CoroutineScope? = null
     private lateinit var component: CustomServiceForm
 
     override fun getDisplayName(): String {
-        return "ProxyAI: Custom Service"
+        return CodeGPTBundle.get("settings.navigation.modelServer")
     }
 
     override fun createComponent(): JComponent {
-        component = CustomServiceForm(service<CustomServicesSettings>(), coroutineScope)
+        val scope = CoroutineScope(SupervisorJob() + EdtDispatchers.Default)
+        coroutineScope = scope
+        component = CustomServiceForm(service<CustomServicesSettings>(), scope)
         return component.getForm()
     }
 
@@ -37,6 +42,8 @@ class CustomServiceConfigurable : Configurable {
     }
 
     override fun disposeUIResources() {
-        coroutineScope.cancel()
+        if (::component.isInitialized) component.dispose()
+        coroutineScope?.cancel()
+        coroutineScope = null
     }
 }

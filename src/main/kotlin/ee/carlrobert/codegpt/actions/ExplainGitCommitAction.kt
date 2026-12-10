@@ -1,19 +1,21 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions
 
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.components.service
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.VcsDataKeys
-import com.intellij.openapi.vcs.history.VcsRevisionNumber
+import com.intellij.openapi.vcs.VcsException
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowContentManager
+import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.ui.textarea.header.tag.GitCommitTagDetails
 import ee.carlrobert.codegpt.util.GitUtil
-import git4idea.GitCommit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,49 +33,36 @@ class ExplainGitCommitAction : AnAction(
         return ActionUpdateThread.BGT
     }
 
-    override fun actionPerformed(e: AnActionEvent) {
-        val project = e.project ?: return
-
-        scope.launch {
-            val gitCommits =
-                getCommitsForRevisions(project, e.getData(VcsDataKeys.VCS_REVISION_NUMBERS))
-                    .map { GitCommitTagDetails(it.id.asString(), it.fullMessage) }
-
-            project.service<ChatToolWindowContentManager>().apply {
-                runInEdt {
-                    displayChatTab()
-                    tryFindActiveChatTabPanel()
-                        .ifPresent {
-                            it.addCommitReferences(gitCommits)
-                        }
-                }
-            }
-        }
+    override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = e.project != null &&
+            e.getData(VcsDataKeys.VCS_REVISION_NUMBERS)?.isNotEmpty() == true
     }
 
-    private fun getCommitsForRevisions(
-        project: Project,
-        revisionNumbers: Array<VcsRevisionNumber>?
-    ): List<GitCommit> {
-        if (revisionNumbers == null) {
-            throw IllegalArgumentException("No commit revisions found")
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val hashes = e.getData(VcsDataKeys.VCS_REVISION_NUMBERS).orEmpty().map { it.asString() }
+        if (hashes.isEmpty()) return
+
+        scope.launch {
+            val commits = try {
+                GitUtil.getProjectRepository(project)?.let { repository ->
+                    GitUtil.getCommitsForHashes(project, repository, hashes)
+                }.orEmpty().map { GitCommitTagDetails(it.hash, it.fullMessage) }
+            } catch (_: VcsException) {
+                emptyList()
+            }
+
+            runInEdt {
+                if (project.isDisposed) return@runInEdt
+                if (commits.isEmpty()) {
+                    OverlayUtil.showNotification("The selected Git commits could not be read locally.", NotificationType.WARNING)
+                    return@runInEdt
+                }
+                val manager = project.service<ChatToolWindowContentManager>()
+                manager.displayChatTab()
+                manager.tryFindActiveChatTabPanel().orElseGet(manager::createNewTabPanel)
+                    .addCommitReferences(commits)
+            }
         }
-
-        val gitCommits = GitUtil.getProjectRepository(project)?.let { repository ->
-            GitUtil.getCommitsForHashes(
-                project,
-                repository,
-                revisionNumbers.map { it.asString() })
-        } ?: throw IllegalStateException("Unable to find git repository")
-
-        if (gitCommits.isEmpty()) {
-            throw IllegalStateException(
-                "Unable to find commits for given revisions: ${
-                    revisionNumbers.joinToString(",") { it.asString() }
-                }"
-            )
-        }
-
-        return gitCommits
     }
 }

@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.application.runInEdt
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
@@ -24,7 +27,7 @@ class TodoListPanel : BorderLayoutPanel() {
         font = JBUI.Fonts.smallFont()
     }
     private val headerPanel = BorderLayoutPanel()
-        .addToLeft(JLabel("Tasks").apply { font = JBUI.Fonts.label().asBold() })
+        .addToLeft(JLabel(CodeGPTBundle.get("ui.agent.tasks")).apply { font = JBUI.Fonts.label().asBold() })
         .addToRight(expandLink)
         .andTransparent()
         .withBorder(JBUI.Borders.emptyBottom(8))

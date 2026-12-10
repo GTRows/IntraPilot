@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.service.custom.form.model
 
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletionSettingsState
@@ -12,6 +14,10 @@ fun CustomServiceSettingsData.mapToState(): CustomServiceSettingsState =
         serviceState.name = name
         serviceState.template = template
         serviceState.contextWindowSize = contextWindowSize
+        serviceState.useDetectedContext = useDetectedContext
+        serviceState.detectedContextTokens = detectedContext?.tokens ?: 0L
+        serviceState.detectedContextEndpoint = detectedContext?.endpoint
+        serviceState.detectedContextModel = detectedContext?.model
         serviceState.chatCompletionSettings = chatCompletionSettings.mapToState()
         serviceState.codeCompletionSettings = codeCompletionSettings.mapToState()
     }

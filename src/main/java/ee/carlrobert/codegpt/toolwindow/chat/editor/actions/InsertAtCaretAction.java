@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.actions;
 
 import static com.intellij.openapi.application.ActionsKt.runUndoTransparentWriteAction;
@@ -6,6 +8,7 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import ee.carlrobert.codegpt.CodeGPTBundle;
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess;
 import ee.carlrobert.codegpt.Icons;
 import ee.carlrobert.codegpt.ui.OverlayUtil;
 import java.awt.Point;
@@ -51,6 +54,7 @@ public class InsertAtCaretAction extends AbstractAction {
 
   private void insertTextAtCaret(Editor mainEditor) {
     runUndoTransparentWriteAction(() -> {
+      ModelFileAccess.requireAllowed(mainEditor.getDocument());
       mainEditor.getDocument().insertString(
           mainEditor.getCaretModel().getOffset(),
           toolwindowEditor.getDocument().getText());

@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
@@ -7,6 +10,8 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import ee.carlrobert.codegpt.agent.AgentService
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
@@ -17,8 +22,6 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.agent.ProxyAIAgent.loadProjectInstructions
-import ee.carlrobert.codegpt.credentials.CredentialsStore
-import ee.carlrobert.codegpt.credentials.CredentialsStore.CredentialKey.CodeGptApiKey
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
@@ -31,7 +34,6 @@ import ee.carlrobert.codegpt.settings.hooks.HookConfiguration
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTServiceConfigurable
 import ee.carlrobert.codegpt.settings.skills.SkillDescriptor
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.tokens.TokenComputationService
@@ -63,6 +65,8 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     private val historyListPanel = AgentHistoryListPanel(defaultLimit = 5)
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
     private var refreshHistory = true
+    private val pendingHistoryUpdates = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var historyRevision = 0L
     @Volatile
     private var disposed = false
 
@@ -78,6 +82,20 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     init {
         isOpaque = false
         historyListPanel.onOpen = { thread -> openCheckpointThread(thread) }
+        historyListPanel.onPin = { thread ->
+            updateHistory(thread.agentId) { historyService.setPinned(thread.agentId, !thread.pinned) }
+        }
+        historyListPanel.onArchive = { thread ->
+            if (closeIdleThread(thread)) updateHistory(thread.agentId) { historyService.setArchived(thread.agentId, true) }
+        }
+        historyListPanel.onDelete = { thread ->
+            if (Messages.showYesNoDialog(
+                    project, CodeGPTBundle.get("ui.agent.permanentlyDeleteThisAgentConversation"), CodeGPTBundle.get("dialog.deleteConversation.title"), Messages.getWarningIcon()
+                ) == Messages.YES && closeIdleThread(thread)
+            ) {
+                updateHistory(thread.agentId) { historyService.permanentlyDelete(thread.agentId) }
+            }
+        }
         historyListPanel.onLoadPage = { query, offset, limit, onResult ->
             loadHistoryPage(query, offset, limit, onResult)
         }
@@ -90,7 +108,6 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
             add(primaryMessagePanel())
-            apiKeyPanel()?.let { add(it) }
         }
     }
 
@@ -113,42 +130,6 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         }
     }
 
-    private fun apiKeyPanel(): ResponseMessagePanel? {
-        val provider = ModelSettings.getInstance().getServiceForFeature(FeatureType.AGENT)
-        if (provider != ServiceType.PROXYAI || CredentialsStore.isCredentialSet(CodeGptApiKey)) {
-            return null
-        }
-
-        return ResponseMessagePanel().apply {
-            border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 0, 0)
-            addContent(
-                createTextPane(
-                    """
-                    <html>
-                    <p style="margin-top: 4px; margin-bottom: 4px;">
-                      It looks like you haven't configured your API key yet. Visit <a href="#OPEN_SETTINGS">ProxyAI settings</a> to do so.
-                    </p>
-                    <p style="margin-top: 4px; margin-bottom: 4px;">
-                      Don't have an account? <a href="https://tryproxy.io/signin">Sign up</a> to get started.
-                    </p>
-                    </html>
-                    """.trimIndent(),
-                    false
-                ) { event ->
-                    if (event.eventType == javax.swing.event.HyperlinkEvent.EventType.ACTIVATED &&
-                        event.description == "#OPEN_SETTINGS"
-                    ) {
-                        ShowSettingsUtil.getInstance().showSettingsDialog(
-                            project,
-                            CodeGPTServiceConfigurable::class.java
-                        )
-                    } else {
-                        UIUtil.handleHyperlinkClicked(event)
-                    }
-                }
-            )
-        }
-    }
 
     private fun centerPanel(): JPanel {
         val panel = BorderLayoutPanel()
@@ -174,7 +155,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         panel.border = JBUI.Borders.emptyTop(8)
         panel.alignmentX = LEFT_ALIGNMENT
 
-        panel.add(createLabel("Quick Actions"))
+        panel.add(createLabel(CodeGPTBundle.get("ui.agent.quickActions")))
         panel.add(Box.createVerticalStrut(6))
 
         val itemsPanel = JPanel()
@@ -182,18 +163,11 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         itemsPanel.border = JBUI.Borders.emptyLeft(16)
         itemsPanel.alignmentX = LEFT_ALIGNMENT
 
-        itemsPanel.add(createLink("Manage Subagents") {
+        itemsPanel.add(createLink(CodeGPTBundle.get("ui.agent.manageSubagents")) {
             ShowSettingsUtil.getInstance()
                 .showSettingsDialog(project, SubagentsConfigurable::class.java)
         })
-        itemsPanel.add(Box.createVerticalStrut(6))
-        itemsPanel.add(createLink("Documentation & Tips") {
-            try {
-                Desktop.getDesktop().browse(URI("https://docs.tryproxy.io/agent"))
-            } catch (e: Exception) {
-                logger.error(e)
-            }
-        })
+
 
         panel.add(itemsPanel)
         return panel
@@ -205,7 +179,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         panel.border = JBUI.Borders.empty()
         panel.alignmentX = LEFT_ALIGNMENT
 
-        panel.add(createLabel("Project Setup"))
+        panel.add(createLabel(CodeGPTBundle.get("ui.agent.projectSetup")))
         panel.add(Box.createVerticalStrut(6))
 
         val container = JPanel()
@@ -215,14 +189,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
         val vf = findProxyAiFile()
         if (vf == null) {
-            container.add(createLabel("PROXYAI.md not found"))
+            container.add(createLabel(CodeGPTBundle.get("ui.agent.projectInstructionsNotFound")))
             container.add(Box.createVerticalStrut(6))
-            container.add(createLink("Initialize Project") { createProxyAiFile() })
+            container.add(createLink(CodeGPTBundle.get("ui.agent.initializeProject")) { createProxyAiFile() })
         } else {
             val topRow = JPanel()
             topRow.layout = BoxLayout(topRow, BoxLayout.X_AXIS)
             topRow.alignmentX = LEFT_ALIGNMENT
-            topRow.add(createLink("PROXYAI.md") { openProxyAiFile() })
+            topRow.add(createLink(CodeGPTBundle.get("ui.agent.projectInstructions")) { openProxyAiFile() })
 
             topRow.add(JBLabel(" • "))
 
@@ -234,7 +208,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
             topRow.add(JBLabel(" • "))
 
             val tokens = countFileTokens(vf)
-            topRow.add(JBLabel("Tokens: "))
+            topRow.add(JBLabel(CodeGPTBundle.get("ui.agent.tokens")))
             val tokensLabel = JBLabel(formatTokens(tokens))
             tokensLabel.foreground = healthColor(tokens)
             topRow.add(tokensLabel)
@@ -286,7 +260,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             alignmentX = LEFT_ALIGNMENT
             isOpaque = false
-            add(createLabel("Previous Chats"))
+            add(createLabel(CodeGPTBundle.get("ui.agent.previousChats")))
             add(Box.createVerticalStrut(6))
         })
         panel.addToCenter(historyListPanel)
@@ -360,10 +334,48 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         }
     }
 
+    private fun closeIdleThread(thread: AgentHistoryThreadSummary): Boolean {
+        val manager = project.service<AgentToolWindowContentManager>()
+        val openTab = manager.findOpenTabByAgentId(thread.agentId) ?: return true
+        val sessionId = openTab.getSessionId()
+        if (project.service<AgentService>().isSessionRunning(sessionId)) {
+            Messages.showWarningDialog(project, CodeGPTBundle.get("ui.agent.stopTheAgentBeforeModifyingItsHistory"), CodeGPTBundle.get("ui.agent.conversationInUse"))
+            return false
+        }
+        manager.getTabbedPane().closeSession(sessionId)
+        return true
+    }
+
+    private fun updateHistory(agentId: String, operation: suspend () -> Unit) {
+        if (!pendingHistoryUpdates.add(agentId)) return
+        historyRevision++
+        backgroundScope.launch {
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.warn("Could not update Agent history", error)
+                runInEdt {
+                    if (!disposed && !project.isDisposed) {
+                        Messages.showErrorDialog(project, CodeGPTBundle.get("ui.agent.theConversationHistoryCouldNotBeUpdated"), "IntraPilot")
+                    }
+                }
+            } finally {
+                pendingHistoryUpdates.remove(agentId)
+            }
+            runInEdt {
+                if (!disposed && !project.isDisposed) historyListPanel.reload()
+            }
+        }
+    }
+
     private fun openCheckpointThread(thread: AgentHistoryThreadSummary) {
-        if (disposed || project.isDisposed) return
+        if (disposed || project.isDisposed || thread.agentId in pendingHistoryUpdates) return
+        val revision = historyRevision
         backgroundScope.launch {
             val checkpoint = try {
+                if (!historyService.isActive(thread.agentId)) return@launch
                 historyService.loadCheckpoint(thread.latest)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -374,7 +386,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
             val conversation = try {
                 AgentCheckpointConversationMapper.toConversation(
-                    checkpoint = checkpoint,
+                    history = historyService.loadDisplayHistory(thread.agentId, checkpoint),
                     projectInstructions = loadProjectInstructions(project.basePath)
                 )
             } catch (cancelled: CancellationException) {
@@ -384,9 +396,10 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 null
             } ?: return@launch
 
-            if (disposed || project.isDisposed) return@launch
+            if (disposed || project.isDisposed || !historyService.isActive(thread.agentId)) return@launch
             runInEdt {
-                if (disposed || project.isDisposed) return@runInEdt
+                if (disposed || project.isDisposed || revision != historyRevision ||
+                    thread.agentId in pendingHistoryUpdates) return@runInEdt
                 project.service<AgentToolWindowContentManager>()
                     .openCheckpointConversation(thread, conversation, thread.latest)
             }
@@ -403,14 +416,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         return """
             <html>
             <p style="margin-top: 4px; margin-bottom: 4px;">
-            Hi <strong>$name</strong>, I'm <strong>ProxyAI Agent</strong>! I can break down complex tasks, modify your codebase, navigate project files, execute terminal commands, and orchestrate multi-phase development workflows.
+            Hi <strong>$name</strong>, I'm <strong>IntraPilot Agent</strong>! I can navigate project files, propose code changes, and coordinate tasks using your approved internal AI model.
             </p>
             </html>
         """.trimIndent()
     }
 
     private fun defaultProxyAiContent() = """
-        # ProxyAI Instructions
+        # IntraPilot Instructions
 
         Describe goals, conventions, risky areas, and review rules here.
     """.trimIndent()

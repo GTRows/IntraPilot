@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.hooks.form
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -35,7 +38,7 @@ import javax.swing.table.DefaultTableModel
 class HooksForm(private val project: Project) {
     private val settingsService = project.service<ProxyAISettingsService>()
     private val tableModel =
-        DefaultTableModel(arrayOf("Event", "Command", "Matcher", "Timeout(s)", "Enabled"), 0)
+        DefaultTableModel(arrayOf("Event", "Command", "Matcher", "Timeout(s)", CodeGPTBundle.get("ui.settings.enabled")), 0)
     private val table = JBTable(tableModel).apply {
         setupTableColumns()
     }
@@ -370,7 +373,7 @@ private class HookDialog(
         }
     private val commandField = JBTextField(defaultHook.command).apply { columns = 40 }
     private val matcherField = JBTextField(defaultHook.matcher ?: "").apply { columns = 40 }
-    private val enabledCheck = JBCheckBox("Enabled", defaultHook.enabled)
+    private val enabledCheck = JBCheckBox(CodeGPTBundle.get("ui.settings.enabled"), defaultHook.enabled)
     private val timeoutField = JBTextField(defaultHook.timeout?.toString().orEmpty())
     private val loopLimitField = JBTextField(defaultHook.loopLimit?.toString().orEmpty())
 

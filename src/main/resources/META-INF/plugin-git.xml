@@ -1,5 +1,7 @@
-<!-- Modified for IntraPilot; see NOTICE. -->
+<!-- Modified by the IntraPilot contributors. -->
+
 <idea-plugin>
+    <resource-bundle>messages.codegpt</resource-bundle>
     <actions>
         <group id="CodeGPT.VcsLogContextMenu">
             <separator/>
@@ -20,17 +22,17 @@
             <add-to-group group-id="Vcs.MessageActionGroup" anchor="first"/>
             <action
                     id="CodeGPT.GenerateGitCommitMessage"
-                    text="Generate Commit Message"
                     class="ee.carlrobert.codegpt.actions.GenerateCommitMessageAction"/>
             <action
                     id="CodeGPT.GenerateGitCommitMessageWithAdditionalInput"
-                    text="Generate Commit Message with Additional Input"
                     class="ee.carlrobert.codegpt.actions.GenerateCommitMessageWithAdditionalInputAction"/>
             <separator/>
             <action
                     id="CodeGPT.ReviewChanges"
-                    text="Review Changes"
                     class="ee.carlrobert.codegpt.actions.ReviewChangesAction"/>
+            <action
+                    id="IntraPilot.ReviewAndSuggestCommitMessage"
+                    class="ee.carlrobert.codegpt.actions.ReviewAndGenerateCommitMessageAction"/>
         </group>
     </actions>
 </idea-plugin>

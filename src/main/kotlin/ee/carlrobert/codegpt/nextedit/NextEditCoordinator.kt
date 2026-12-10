@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.nextedit
 
 import com.intellij.openapi.application.runReadAction
@@ -10,22 +12,8 @@ import ee.carlrobert.codegpt.settings.service.ServiceType
 
 object NextEditCoordinator {
 
-    private val providers: Map<ServiceType, NextEditProvider> = mapOf(
-        ServiceType.PROXYAI to ProxyAINextEditProvider(),
-        ServiceType.INCEPTION to InceptionNextEditProvider()
-    )
-
-    fun requestNextEdit(
-        editor: Editor,
-        fileContent: String,
-        caretOffset: Int = runReadAction { editor.caretModel.offset },
-        addToQueue: Boolean = false,
-    ) {
-        val serviceType =
-            service<ModelSettings>().getServiceForFeature(FeatureType.NEXT_EDIT)
-        val provider = providers[serviceType] ?: return
-
-        editor.project?.let { CompletionProgressNotifier.Companion.update(it, true) }
-        provider.request(editor, fileContent, caretOffset, addToQueue)
+    fun requestNextEdit(editor:Editor,fileContent:String,caretOffset:Int=runReadAction {editor.caretModel.offset},addToQueue:Boolean=false) {
+        require(service<ModelSettings>().getModelSelection(FeatureType.NEXT_EDIT)!=null) {"Choose a configured internal model"}
+        throw UnsupportedOperationException("The internal Next Edit protocol requires a reviewed integration")
     }
 }

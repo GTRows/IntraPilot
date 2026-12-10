@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.ui
 
 import com.intellij.openapi.options.ShowSettingsUtil
@@ -5,15 +7,13 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.Icons
-import ee.carlrobert.codegpt.credentials.CredentialsStore
-import ee.carlrobert.codegpt.credentials.CredentialsStore.CredentialKey.CodeGptApiKey
 import ee.carlrobert.codegpt.settings.GeneralSettings
 import ee.carlrobert.codegpt.settings.prompts.ChatActionsState
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTServiceConfigurable
 import ee.carlrobert.codegpt.ui.UIUtil
 import ee.carlrobert.codegpt.ui.UIUtil.createTextPane
 import ee.carlrobert.codegpt.util.ApplicationUtil
@@ -35,7 +35,6 @@ class ChatToolWindowLandingPanel(onAction: (LandingPanelAction, Point) -> Unit) 
             add(
                 BorderLayoutPanel().apply {
                     isOpaque = false
-                    apiKeyPanel()?.let { addToTop(it) }
                     addToCenter(createTextPane(getWelcomeMessage(), false))
                 },
                 BorderLayout.NORTH
@@ -45,43 +44,6 @@ class ChatToolWindowLandingPanel(onAction: (LandingPanelAction, Point) -> Unit) 
         }
     }
 
-    private fun apiKeyPanel(): JPanel? {
-        val provider = ModelSettings.getInstance().getServiceForFeature(FeatureType.CHAT)
-        if (provider != ServiceType.PROXYAI || CredentialsStore.isCredentialSet(CodeGptApiKey)) {
-            return null
-        }
-
-        return BorderLayoutPanel().apply {
-            isOpaque = false
-            addToCenter(
-                createTextPane(
-                    """
-                    <html>
-                    <p style="margin-top: 4px; margin-bottom: 4px;">
-                      It looks like you haven't configured your API key yet. Visit <a href="#OPEN_SETTINGS">ProxyAI settings</a> to do so.
-                    </p>
-                    <p style="margin-top: 4px; margin-bottom: 4px;">
-                      Don't have an account? <a href="https://tryproxy.io/signin">Sign up</a> to get started.
-                    </p>
-                    </html>
-                    """.trimIndent(),
-                    false
-                ) { event ->
-                    if (event.eventType == javax.swing.event.HyperlinkEvent.EventType.ACTIVATED &&
-                        event.description == "#OPEN_SETTINGS"
-                    ) {
-                        ShowSettingsUtil.getInstance().showSettingsDialog(
-                            ApplicationUtil.findCurrentProject(),
-                            CodeGPTServiceConfigurable::class.java
-                        )
-                    } else {
-                        UIUtil.handleHyperlinkClicked(event)
-                    }
-                }
-            )
-            border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 0, 0)
-        }
-    }
 
     private fun createActionsListPanel(onAction: (LandingPanelAction, Point) -> Unit): JPanel {
         val listPanel = JPanel()
@@ -112,7 +74,7 @@ class ChatToolWindowLandingPanel(onAction: (LandingPanelAction, Point) -> Unit) 
         return """
             <html>
             <p style="margin-top: 4px; margin-bottom: 4px;">
-            Hi <strong>${GeneralSettings.getCurrentState().displayName}</strong>, I'm ProxyAI! You can ask me anything, but most people request help with their code. Here are a few examples of what you can ask me:
+            ${CodeGPTBundle.get("chat.message.welcome", GeneralSettings.getCurrentState().displayName)}
             </p>
             </html>
         """.trimIndent()

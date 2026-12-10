@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.lookup
 
 import com.intellij.codeInsight.completion.PrioritizedLookupElement
@@ -12,7 +14,8 @@ abstract class AbstractLookupItem : LookupItem {
         searchText: String,
         searchTextProvider: (() -> String)?
     ): LookupElement {
-        var builder = LookupElementBuilder.create(getLookupString())
+        val lookupString = getLookupString()
+        var builder = LookupElementBuilder.create(lookupIdentity(), lookupString)
             .withPresentableText(displayName)
             .withIcon(icon)
             .withInsertHandler { context, _ -> removeInsertedLookupText(context) }
@@ -22,6 +25,10 @@ abstract class AbstractLookupItem : LookupItem {
                     presentation: LookupElementPresentation
                 ) {
                     setPresentation(element, presentation)
+                    emphasizeMatch(
+                        presentation,
+                        searchTextProvider?.invoke() ?: searchText
+                    )
                 }
             })
         getAdditionalLookupStrings().forEach { lookupString ->
@@ -32,6 +39,23 @@ abstract class AbstractLookupItem : LookupItem {
         }
         return PrioritizedLookupElement.withPriority(lookupElement, 1.0)
     }
+
+    private fun emphasizeMatch(
+        presentation: LookupElementPresentation,
+        searchText: String
+    ) {
+        val normalizedSearchText = searchText.trim()
+        if (normalizedSearchText.isEmpty()) {
+            return
+        }
+
+        val matcher = LookupMatchers.createMatcher(normalizedSearchText)
+        if (!matcher.match(displayName).isNullOrEmpty()) {
+            presentation.isItemTextBold = true
+        }
+    }
+
+    protected open fun lookupIdentity(): Any = getLookupString()
 
     abstract fun getLookupString(): String
 

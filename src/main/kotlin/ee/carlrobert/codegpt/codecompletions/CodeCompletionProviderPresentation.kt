@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.codecompletions
 
 import com.intellij.codeInsight.inline.completion.InlineCompletionProviderPresentation
@@ -18,7 +20,7 @@ class CodeCompletionProviderPresentation : InlineCompletionProviderPresentation 
                 append("<html>Model: (<strong>$selectedModelCode</strong>)</html>")
             }
         } else {
-            "ProxyAI"
+            "IntraPilot"
         }
 
         return JBLabel(text, Icons.DefaultSmall, SwingConstants.LEADING)

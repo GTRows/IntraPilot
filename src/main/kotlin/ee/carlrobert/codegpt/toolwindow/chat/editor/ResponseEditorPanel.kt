@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor
 
+import ee.carlrobert.codegpt.CodeGPTKeys
 import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -38,7 +41,6 @@ import ee.carlrobert.codegpt.toolwindow.chat.parser.SearchReplace
 import ee.carlrobert.codegpt.toolwindow.chat.parser.Segment
 import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.util.EditorUtil
-import ee.carlrobert.codegpt.settings.service.codegpt.CodeGPTApiException
 import javax.swing.BorderFactory
 import javax.swing.JComponent
 import javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
@@ -155,9 +157,9 @@ class ResponseEditorPanel(
             } catch (e: Exception) {
                     logger.error("Failed to apply changes", e)
                 ApplicationManager.getApplication().invokeLater {
-                    if (e is CodeGPTApiException) {
+                    run {
                         OverlayUtil.showNotification(
-                            e.detail ?: e.message ?: "Failed to apply code",
+                            e.message ?: "Failed to apply code",
                             NotificationType.ERROR
                         )
                     }
@@ -182,18 +184,23 @@ class ResponseEditorPanel(
         editor: EditorEx,
         headerPanel: DefaultHeaderPanel
     ) {
-        val listener = AutoApplyListener(project, stateManager, virtualFile, content) { oldEditor, newEditor ->
+        val listener = AutoApplyListener(project, stateManager, virtualFile, content, headerPanel) { oldEditor, newEditor ->
             val responseEditorPanel = editor.component.parent as? ResponseEditorPanel
                 ?: throw IllegalStateException("Expected parent to be ResponseEditorPanel")
             responseEditorPanel.replaceEditor(oldEditor, newEditor)
         }
-        val request = service<CompletionService>().autoApply(
-            AutoApplyParameters(content, virtualFile),
-            listener
-        )
-        listener.attachRequest(request)
-
-        headerPanel.setLoading(request)
+        headerPanel.setLoading()
+        try {
+            val request = service<CompletionService>().autoApply(
+                AutoApplyParameters(content, virtualFile),
+                listener
+            )
+            listener.attachRequest(request)
+            headerPanel.setLoadingRequest(request)
+        } catch (ex: Exception) {
+            headerPanel.handleDone()
+            throw ex
+        }
     }
 
     internal fun createReplaceWaitingSegment(
@@ -275,9 +282,8 @@ class ResponseEditorPanel(
     override fun dispose() {
         val state = stateManager.getCurrentState()
         val editor = state?.editor ?: return
-        val filePath = state.segment.filePath
-        if (filePath != null) {
-            DiffSyncManager.unregisterEditor(filePath, editor)
+        CodeGPTKeys.TOOLWINDOW_EDITOR_FILE_DETAILS.get(editor)?.virtualFile?.let {
+            DiffSyncManager.unregisterEditor(it, editor)
         }
     }
 

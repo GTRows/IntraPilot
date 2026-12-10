@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.completions
 
 internal object CompletionRunnerFactory {
@@ -10,11 +12,8 @@ internal object CompletionRunnerFactory {
         }
     }
 
-    private fun shouldUseAgentRunner(request: CompletionRunnerRequest.Chat): Boolean {
-        if (request.callParameters.requestType != RequestType.NORMAL_REQUEST) {
-            return true
-        }
-        return !request.callParameters.mcpTools.isNullOrEmpty() &&
-                request.callParameters.toolApprovalMode != ToolApprovalMode.BLOCK_ALL
+    private fun shouldUseAgentRunner(request:CompletionRunnerRequest.Chat):Boolean {
+        return request.callParameters.requestType != RequestType.NORMAL_REQUEST
     }
+
 }

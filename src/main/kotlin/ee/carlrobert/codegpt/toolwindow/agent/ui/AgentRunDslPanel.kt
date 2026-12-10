@@ -1,8 +1,9 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
 import com.intellij.openapi.project.Project
 import com.intellij.ui.components.ActionLink
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolCallDescriptorFactory
@@ -16,117 +17,66 @@ class AgentRunDslPanel(
     private val project: Project,
     private val vm: AgentRunViewModel
 ) {
-
     private val rowsPanel = JPanel().apply {
         isOpaque = false
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
     }
-    private val scrollPane = JBScrollPane(rowsPanel).apply {
-        isOpaque = false
-        border = JBUI.Borders.empty()
-        viewport.isOpaque = false
-        horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER
-    }
 
-    private val expandLink = ActionLink("") {
-        vm.expandAll = !vm.expandAll
-        refresh()
-    }.apply { isVisible = false }
-
-    private val root = BorderLayoutPanel().apply {
-        isOpaque = false
-        border = JBUI.Borders.empty()
-        addToCenter(scrollPane)
-        addToBottom(expandLink)
-    }
-
-    val component: JComponent get() = root
+    val component: JComponent get() = rowsPanel
     private val viewByEntryId = mutableMapOf<String, ToolCallView>()
 
     fun refresh() {
-        viewByEntryId.clear()
         val items = vm.items
-        val childrenByParent = LinkedHashMap<String, MutableList<RunEntry>>()
-        val tasksInOrder = mutableListOf<RunEntry.TaskEntry>()
-        val standalone = mutableListOf<RunEntry>()
-
-        items.forEach { e ->
-            when (e) {
-                is RunEntry.TaskEntry -> {
-                    tasksInOrder.add(e)
-                    childrenByParent.putIfAbsent(e.id, mutableListOf())
-                }
-
-                else -> {
-                    val pid = e.parentId
-                    if (pid != null) {
-                        childrenByParent.getOrPut(pid) { mutableListOf() }.add(e)
-                    } else {
-                        standalone.add(e)
-                    }
-                }
-            }
-        }
-
-        val finalList = mutableListOf<RunEntry>()
-        val taskIds = tasksInOrder.map { it.id }.toSet()
-        tasksInOrder.forEach { t ->
-            finalList.add(t)
-            childrenByParent[t.id]?.let { kids ->
-                if (vm.expandAll) {
-                    finalList.addAll(kids)
-                } else {
-                    val from =
-                        if (kids.size > AgentUiConfig.TASK_CHILDREN_MAX) kids.size - AgentUiConfig.TASK_CHILDREN_MAX else 0
-                    finalList.addAll(kids.subList(from, kids.size))
-                }
-            }
-        }
-        if (standalone.isNotEmpty()) {
-            finalList.addAll(standalone)
-        }
-        childrenByParent.forEach { (pid, kids) ->
-            if (!taskIds.contains(pid)) {
-                finalList.addAll(if (vm.expandAll) kids else kids.takeLast(AgentUiConfig.TASK_CHILDREN_MAX))
-            }
-        }
-
+        val entriesByParent = items.groupBy(RunEntry::parentId)
+        val ids = items.mapTo(mutableSetOf(), RunEntry::id)
+        val visited = mutableSetOf<String>()
         rowsPanel.removeAll()
-        finalList.forEach { value ->
-            val summary = when (value) {
-                is RunEntry.TaskEntry -> formatTaskSummary(value.summary)
-                else -> null
-            }
+
+        fun addBranch(entry: RunEntry, depth: Int) {
+            if (!visited.add(entry.id)) return
+            val children = entriesByParent[entry.id].orEmpty()
+            val task = entry as? RunEntry.TaskEntry
             val descriptor = ToolCallDescriptorFactory.create(
                 project = project,
-                toolName = value.toolName,
-                args = value.args ?: "",
-                result = value.result,
-                overrideKind = value.kind,
-                summary = summary,
-                fileChangeSnapshot = value.fileChangeSnapshot
+                toolName = entry.toolName,
+                args = entry.args ?: "",
+                result = entry.result,
+                overrideKind = if (entry is RunEntry.OtherEntry) null else entry.kind,
+                summary = task?.let { formatTaskSummary(it, children.size) }
             )
-            val view = ToolCallView(descriptor)
-            viewByEntryId[value.id] = view
-            val leftIndent = if (value.parentId != null) 12 else 0
+            val view = viewByEntryId.getOrPut(entry.id) { ToolCallView(descriptor) }
+            if (view.getDescriptor() != descriptor) view.refreshDescriptor(descriptor)
+            if (entry.result != null) view.complete(true, entry.result)
             rowsPanel.add(BorderLayoutPanel().apply {
                 isOpaque = false
-                border = JBUI.Borders.empty(2, leftIndent, 2, 0)
+                border = JBUI.Borders.empty(2, depth * 16, 2, 0)
                 add(view, BorderLayout.CENTER)
+                if (task != null && children.isNotEmpty()) {
+                    val expanded = vm.isExpanded(task.id)
+                    add(ActionLink(if (expanded) "Hide tools" else "Show tools") {
+                        vm.toggleTask(task.id)
+                        refresh()
+                    }.apply {
+                        accessibleContext.accessibleDescription = "${task.args?.description.orEmpty()}: ${children.size} child tools"
+                    }, BorderLayout.EAST)
+                }
             })
+            if (task == null || vm.isExpanded(task.id)) children.forEach { addBranch(it, depth + 1) }
         }
+
+        items.filter { it.parentId !in ids }.forEach { addBranch(it, 0) }
+        val expandableTasks = items.filterIsInstance<RunEntry.TaskEntry>()
+            .filter { !entriesByParent[it.id].isNullOrEmpty() }.map { it.id }
+        if (expandableTasks.isNotEmpty()) {
+            val allExpanded = expandableTasks.all(vm::isExpanded)
+            rowsPanel.add(ActionLink(if (allExpanded) "Collapse all" else "Expand all") {
+                vm.setExpanded(expandableTasks, !allExpanded)
+                refresh()
+            }.apply { border = JBUI.Borders.emptyLeft(16) })
+        }
+        viewByEntryId.keys.retainAll(ids)
         rowsPanel.revalidate()
         rowsPanel.repaint()
-        val hasOverflow = tasksInOrder.any { task ->
-            (childrenByParent[task.id]?.size ?: 0) > AgentUiConfig.TASK_CHILDREN_MAX
-        } || childrenByParent.any { (pid, kids) ->
-            !taskIds.contains(pid) && kids.size > AgentUiConfig.TASK_CHILDREN_MAX
-        }
-        expandLink.isVisible = hasOverflow
-        expandLink.text = if (!vm.expandAll) "Show all" else "Collapse"
-        expandLink.border = JBUI.Borders.emptyLeft(12)
-        root.revalidate()
-        root.repaint()
     }
 
     fun appendStreaming(entryId: String, text: String, isError: Boolean): Boolean {
@@ -135,28 +85,12 @@ class AgentRunDslPanel(
         return true
     }
 
-    fun complete(entryId: String, success: Boolean, result: Any?) {
-        viewByEntryId[entryId]?.complete(success, result)
-    }
-
-    private fun formatTaskSummary(summary: TaskSummary?): String? {
-        if (summary == null) return null
-        val parts = mutableListOf<String>()
-        summary.runtimeLabel?.takeIf { it.isNotBlank() }?.let(parts::add)
-        if (summary.toolCalls > 0) {
-            parts.add("${summary.toolCalls} calls")
+    private fun formatTaskSummary(task: RunEntry.TaskEntry, toolCount: Int): String = buildList {
+        add(task.status.label)
+        task.summary?.runtimeLabel?.takeIf { it.isNotBlank() }?.let(::add)
+        add(if (toolCount == 1) "1 tool" else "$toolCount tools")
+        task.summary?.tokens?.takeIf { it > 0 }?.let { tokens ->
+            add(if (tokens >= 1_000) "${tokens / 1_000}K tokens" else "$tokens tokens")
         }
-        if (summary.tokens > 0) {
-            parts.add("${formatTokens(summary.tokens)} tokens")
-        }
-        return if (parts.isNotEmpty()) parts.joinToString(" · ") else null
-    }
-
-    private fun formatTokens(tokens: Long): String {
-        return if (tokens >= 1000) {
-            "${tokens / 1000}K"
-        } else {
-            tokens.toString()
-        }
-    }
+    }.joinToString(" · ")
 }

@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.util
 
 import com.vladsch.flexmark.ext.tables.TablesExtension
@@ -40,12 +42,16 @@ object MarkdownUtil {
         val options = MutableDataSet()
         options.set(Parser.EXTENSIONS, listOf(TablesExtension.create()))
         options.set(HtmlRenderer.SOFT_BREAK, "<br/>")
+        options.set(HtmlRenderer.ESCAPE_HTML,true)
 
         val document = Parser.builder(options).build().parse(message)
-        return HtmlRenderer.builder(options)
+        val rendered = HtmlRenderer.builder(options)
             .nodeRendererFactory(ResponseNodeRenderer.Factory())
             .build()
             .render(document)
+        val safe=org.jsoup.Jsoup.parseBodyFragment(rendered)
+        safe.select("img,script,iframe,object,embed,link,meta,style,video,audio,source").remove()
+        return safe.body().html()
     }
 
     /**

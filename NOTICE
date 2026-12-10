@@ -1,9 +1,115 @@
-IntraPilot
-Derived from ProxyAI, Copyright 2023 Carl-Robert Linnupuu.
-Upstream: https://github.com/carlrobertoh/ProxyAI
-Initial upstream commit: 1c7a8569fe5e34bb64cbc10fa32e6918e8358d98
+IntraPilot is derived from ProxyAI 3.8.1 by Carl-Robert Linnupuu and contributors.
+Original source: https://github.com/carlrobertoh/ProxyAI
+Upstream baseline: 21a3b291f9dbbc4f8d8788446a85d127fbdcdca0
 
-IntraPilot changes: project identity, original vector logo, internal-only product
-design, release blocker, contributor guidance, and bootstrap verification.
-Original license and applicable notices remain in LICENSE and inherited files.
-The inherited runtime has not yet completed the internal-only conversion.
+The Apache License, Version 2.0, and applicable third-party notices remain in effect.
+The distribution includes a dependency license index and attribution documents
+in META-INF/intrapilot-licenses/ inside the main plugin JAR.
+
+These prompt resources were modified by the IntraPilot contributors:
+  prompts/agent/openai.txt
+  prompts/core/prompt-enhancer.txt
+  prompts/hooks/hook-generator.txt
+The source files carry individual change notices. This packaged notice accompanies
+the prompt entries so the prompt bytes sent to models contain only the instructions.
+
+Modified for IntraPilot: product identity and vector assets; approved internal-model
+connectivity; removal of excluded public providers, accounts, telemetry, update,
+external-agent and workstation-inference components. Original UI and Agent engine
+are retained. Consult the source diff for the exact inherited-file changes.
+
+This source batch removes excluded service transports and integrations, adapts
+surviving model selectors and native Agent callers, restricts mutation approvals
+to individual decisions, refuses unconfined configured hooks, and makes Markdown
+and bundled Mermaid rendering inert to remote content. Existing layouts, native
+Agent strategy and local tool event contracts are retained.
+
+The internal chat adapter retains response and streaming mappings adapted from
+JetBrains Koog 0.8.0 (Apache-2.0), including its tool-call accumulation contract.
+The Koog Agent engine is retained; product requests use a silent per-client logger
+and the independently approved internal connection boundary. Native file tools
+and approval viewers now share captured preview/revision and cancellation checks.
+
+Inherited Skills discovery now uses the shared model-file boundary and bounded
+strict UTF-8 reads before admitting recipe metadata or content.
+Skill loading uses the same approved recipe snapshot for its result and queued
+context, and reports project-relative recipe paths consistently across platforms.
+
+Inherited window, action, and settings labels and tool messages now use the
+IntraPilot name. Localized tool-window titles preserve the saved window ID.
+The plugin descriptor enables its inherited Kotlin analyzer in K2 mode.
+
+The settings now expose the connection model ID and distinguish valid and
+empty test replies. Context picker limits and the file approval diff action
+adapt the related ProxyAI 3.8.2 improvements to IntraPilot's existing controls.
+Diagnostics and project instructions use the shared file confinement policy.
+Chat font controls, composer focus actions, and selected Problems context adapt
+ideas from ProxyAI pull requests 1226, 1227, and 1228, respectively.
+Child agents are bound to their selected internal connection and tool scope.
+Main and child Agent strategies finish on a valid model exit response.
+Stop clears queued turns before canceling the run and clears the live task list.
+Edits to request fields invalidate connection test status.
+
+Chat and Agent history now support per-conversation pin, archive, restore, and
+deletion. Temporary tabs keep session state in memory. Chat prompt branching,
+clipboard and drop behavior, theme-aware bubbles, Git action model gates, and
+local model/feature Usage breakdowns adapt the inherited UI and storage.
+
+Open prompt composers follow changes to the IDE editor color scheme.
+
+Read results use bounded pages with a continuation line number.
+
+Settings recognize first-time model assignments and reset unsaved choices.
+
+The distribution includes the fork's Apache-2.0 license and this notice.
+
+Local Chat file-path and preview rendering controls were applied to the inherited
+editor, error popover, and documentation hover. The inherited Agent strategy,
+Git actions, prompt composer, model prompts, and Usage UI were adapted for
+bounded clarification, local Skills, method references, and visible test feedback.
+
+Temporary toolbar labels, the local skill catalog, and Git model setup were adapted in the inherited UI.
+The inherited model request indicators now distinguish waiting and response stages
+and show elapsed time in the composer and preview headers.
+The inherited Autocomplete formatter places suggestions below standalone line
+comments and keeps cached suggestions tied to the original caret context.
+The formatter no longer writes completion text to IDE debug logs.
+The inherited advanced settings no longer expose or persist unused proxy credentials.
+Git review sends the selected diff without the Chat composer's ambient context.
+
+Commit explanations retain file paths and patch lines without Git author metadata.
+Local Usage collection starts after the user enables it.
+Plugin-owned commit history and patch reads disable Git transport and signature
+display. Git context checks the selected paths before building model requests.
+
+Prompt lookup match rendering and Problems context use supported platform
+members. The unused custom inline completion event was removed.
+
+Chat transcript zoom follows IntelliJ's mouse-wheel preference. The tool window
+settings action opens IntraPilot's main settings page.
+Integration settings allow the supported read actions to be disabled separately.
+
+Interface catalog coverage was extended to all bundled IntelliJ UI languages.
+Translated tab captions are independent of internal component selection.
+
+Selection attachments can be dismissed directly and use the text captured from
+their source file when building model context.
+
+Automatic history compaction retains the active tool call and its completed
+result, then resumes with queued user messages. The context estimate includes
+tool results added since the last reported model usage.
+
+Connections can read the served context window from the approved model catalog.
+Manual context limits remain available in the existing connection form.
+
+Automatic history compaction uses one bounded summary of older turns and
+keeps the current turn and completed tool response for continuation.
+
+Editor Autocomplete and its Git diff context require explicit opt-in for new
+connections. The distribution omits the unused Flexmark PDF converter.
+
+Inline help defaults to an explicit request from the editor selection toolbar.
+Users can choose automatic suggestions while typing standalone line comments.
+
+AI method name suggestions require user opt-in and read code only from an
+eligible file in the current project.

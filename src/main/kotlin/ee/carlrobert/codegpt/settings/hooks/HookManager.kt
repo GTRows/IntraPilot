@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.hooks
 
 import com.intellij.openapi.components.service
@@ -11,7 +13,6 @@ class HookManager(
     private val project: Project
 ) {
     private val logger = LoggerFactory.getLogger(HookManager::class.java)
-    private val executionService = HookExecutionService()
     private val loopCounts = ConcurrentHashMap<String, AtomicInteger>()
 
     suspend fun executeHooksForEvent(
@@ -34,49 +35,7 @@ class HookManager(
             return emptyList()
         }
 
-        logger.info("Executing ${matchingHooks.size} hooks for event: ${event.eventName}")
-
-        val results = mutableListOf<HookExecutionResult>()
-        val projectRoot = project.basePath ?: System.getProperty("user.dir")
-
-        for (hook in matchingHooks) {
-            try {
-                logger.debug("Executing hook '${hook.command}' for event: ${event.eventName}")
-                val adjustedPayload = payload.toMutableMap().apply {
-                    put("session_id", sessionId)
-                }
-                val result = executionService.executeHook(hook, event, adjustedPayload, projectRoot)
-                results.add(result)
-                incrementLoopCount(hook, event, sessionId)
-
-                when (result) {
-                    is HookExecutionResult.Denied -> {
-                        logger.warn("Hook '${hook.command}' denied operation: ${result.reason}")
-                    }
-
-                    is HookExecutionResult.Failure -> {
-                        logger.error("Hook '${hook.command}' failed: ${result.error}")
-                    }
-
-                    is HookExecutionResult.Timeout -> {
-                        logger.warn("Hook '${hook.command}' timed out")
-                    }
-
-                    is HookExecutionResult.Success -> {
-                        logger.debug(
-                            "Hook '{}' completed successfully with output: {}",
-                            hook.command,
-                            result.output
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error executing hook '${hook.command}': ${e.message}", e)
-                results.add(HookExecutionResult.Failure(e.message ?: "Unknown error"))
-            }
-        }
-
-        return results
+        throw IllegalStateException("Configured hooks require a confined process runner before they can execute")
     }
 
     suspend fun checkHooksForDenial(

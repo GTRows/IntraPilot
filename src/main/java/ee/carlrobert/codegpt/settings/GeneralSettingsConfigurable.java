@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings;
 
 import com.intellij.openapi.options.Configurable;
@@ -30,16 +32,19 @@ public class GeneralSettingsConfigurable implements Configurable {
   @Override
   public boolean isModified() {
     var settings = GeneralSettings.getCurrentState();
-    return !component.getDisplayName().equals(settings.getDisplayName());
+    return !component.getDisplayName().equals(settings.getDisplayName())
+        || component.getResponseLanguage() != settings.getResponseLanguage();
   }
 
   @Override
   public void apply() {
     GeneralSettings.getCurrentState().setDisplayName(component.getDisplayName());
+    GeneralSettings.getCurrentState().setResponseLanguage(component.getResponseLanguage());
   }
 
   @Override
   public void reset() {
     component.setDisplayName(GeneralSettings.getCurrentState().getDisplayName());
+    component.setResponseLanguage(GeneralSettings.getCurrentState().getResponseLanguage());
   }
 }

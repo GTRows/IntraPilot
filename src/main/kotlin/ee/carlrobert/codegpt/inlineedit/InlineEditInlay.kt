@@ -1,10 +1,12 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
 import com.intellij.openapi.Disposable
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -19,6 +21,7 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.TextRange
 import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBScrollPane
@@ -34,11 +37,13 @@ import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.inlineedit.engine.ApplyContext
 import ee.carlrobert.codegpt.inlineedit.engine.InlineEditEngineImpl
 import ee.carlrobert.codegpt.psistructure.PsiStructureProvider
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatMessageResponseBody
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel
 import ee.carlrobert.codegpt.ui.IconActionButton
+import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.ui.components.BadgeChip
 import ee.carlrobert.codegpt.ui.components.InlineEditChips
 import ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor
@@ -67,6 +72,11 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
         val INLAY_KEY: Key<InlineEditInlay> = Key.create("InlineEditInlay")
         private val logger = thisLogger()
     }
+
+    private val openedSelection = editor.selectionModel.takeIf { it.hasSelection() }?.let {
+        TextRange(it.selectionStart, it.selectionEnd)
+    }
+    private val openedDocumentStamp = editor.document.modificationStamp
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val observableProperties = ObservableProperties()
@@ -128,6 +138,7 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
         isOpaque = true
         setInlineEditControlsVisible(false)
         setThinkingVisible(false)
+        setStopEnabled(false)
 
         preferredSize = Dimension(JBUI.scale(580), JBUI.scale(80))
 
@@ -429,6 +440,7 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
     }
 
     private fun handleApply() {
+        if (!hasCurrentSelection()) return
         hideAskPopup()
 
         val editorEx = editor as? EditorEx ?: return
@@ -437,7 +449,8 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
             this,
             submissionHandler,
             userInputPanel.text,
-            lastAssistantResponse
+            lastAssistantResponse,
+            openedSelection
         )
         InlineEditEngineImpl().apply(ctx)
     }
@@ -486,6 +499,7 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
 
     fun close() {
         runInEdt {
+            if (editor.getUserData(INLAY_KEY) !== this) return@runInEdt
             try {
                 val session = editor.getUserData(CodeGPTKeys.EDITOR_INLINE_EDIT_SESSION)
                 val accepted = observableProperties.accepted.get()
@@ -506,7 +520,7 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
                         return@runInEdt
                     }
 
-                    invokeLater { submissionHandler.handleReject() }
+                    submissionHandler.handleReject(restorePrompt = false)
                 }
 
                 logger.debug("Closing inline edit inlay")
@@ -520,8 +534,11 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
 
     override fun dispose() {
         serviceScope.cancel()
+        if (editor.getUserData(INLAY_KEY) === this) {
+            submissionHandler.dispose()
+            editor.putUserData(INLAY_KEY, null)
+        }
         inlayDisposable?.dispose()
-        editor.putUserData(INLAY_KEY, null)
         askResponseBody = null
         askContainer = null
         askPopup?.cancel()
@@ -554,6 +571,8 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
     fun onCompletionFinished() {
         runInEdt {
             userInputPanel.setSubmitEnabled(true)
+            userInputPanel.setStopEnabled(false)
+            observableProperties.loading.set(false)
             observableProperties.submitted.set(false)
             setThinkingVisible(false)
         }
@@ -571,6 +590,14 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
 
     fun setThinkingVisible(visible: Boolean, text: String = CodeGPTBundle.get("shared.thinking")) {
         userInputPanel.setThinkingVisible(visible, text)
+    }
+
+    internal fun showApplyWaiting() {
+        setInlineEditControlsVisible(false)
+        userInputPanel.setSubmitEnabled(false)
+        userInputPanel.setStopEnabled(true)
+        observableProperties.submitted.set(true)
+        setThinkingVisible(true, CodeGPTBundle.get("requestProgress.apply"))
     }
 
     fun restorePromptAndFocus(promptText: String) {
@@ -728,35 +755,57 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
 
     private fun handleSubmit(text: String) {
         if (text.isNotEmpty()) {
+            if (!hasCurrentSelection()) return
+            val requestId = System.nanoTime()
+            editor.putUserData(InlineEditSearchReplaceListener.REQUEST_ID_KEY, requestId)
             observableProperties.submitted.set(true)
             userInputPanel.setSubmitEnabled(false)
+            userInputPanel.setStopEnabled(true)
+            setThinkingVisible(true, CodeGPTBundle.get("requestProgress.preparing"))
 
             serviceScope.launch {
                 try {
                     val refs = collectSelectedReferencedFiles()
-                    val diff = try {
-                        GitUtil.getCurrentChanges(project)
-                    } catch (_: Exception) {
-                        null
-                    }
+                    val diff = if (ConfigurationSettings.getState().codeCompletionSettings.gitDiffEnabled) {
+                        try {
+                            GitUtil.getCurrentChanges(project)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else null
                     val conversationHistory = collectConversationHistory()
                     val diagnosticsInfo = collectDiagnosticsInfo()
                     submissionHandler.handleSubmit(
+                        requestId,
                         text,
                         refs,
                         diff,
                         conversationHistory,
-                        diagnosticsInfo
+                        diagnosticsInfo,
+                        selectionRange = openedSelection,
+                        selectionStamp = openedSelection?.let { openedDocumentStamp }
                     )
                 } catch (e: Exception) {
-                    logger.error("Error submitting inline edit", e)
+                    logger.warn("Error submitting inline edit", e)
                     runInEdt {
-                        userInputPanel.setSubmitEnabled(true)
-                        observableProperties.submitted.set(false)
+                        if (editor.getUserData(InlineEditSearchReplaceListener.REQUEST_ID_KEY) == requestId) {
+                            observableProperties.loading.set(false)
+                            onCompletionFinished()
+                            ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier.update(project, false)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private fun hasCurrentSelection(): Boolean {
+        if (openedSelection == null || editor.document.modificationStamp == openedDocumentStamp) return true
+        OverlayUtil.showNotification(
+            CodeGPTBundle.get("configurationConfigurable.inlineHelp.selectionChanged"),
+            NotificationType.WARNING
+        )
+        return false
     }
 
     private fun collectConversationHistory(): List<Conversation> {

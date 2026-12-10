@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
@@ -427,11 +430,11 @@ class RollbackPanel(
     }
 
     private fun createRollbackAllLink(): JComponent {
-        return ActionLink("Rollback all") { handleRollback() }
+        return ActionLink(CodeGPTBundle.get("ui.agent.rollbackAll")) { handleRollback() }
     }
 
     private fun createKeepAllLink(): JComponent {
-        return ActionLink("Keep all") { handleKeepAll() }
+        return ActionLink(CodeGPTBundle.get("ui.agent.keepAll")) { handleKeepAll() }
     }
 
     private fun handleKeepAll() {

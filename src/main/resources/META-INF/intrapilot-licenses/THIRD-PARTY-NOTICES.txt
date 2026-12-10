@@ -1,0 +1,1115 @@
+IntraPilot third-party license and notice index
+
+This index accompanies the dependency JARs distributed with IntraPilot. Paths
+under texts/ refer to the license and attribution copies in this directory.
+The original texts remain in the dependency JAR where the publisher supplied
+them. A dependency with native code lists the Java binding and parser texts.
+For parser builds whose wrapper release used an alias, the upstream tag text
+was compared with the text in the upstream publication-period history.
+For parser builds using a moving branch, the notice points to the upstream
+publication-period revision. This date does not identify a binary build commit.
+
+IntraPilot.proxyai-treesitter.jar
+  In-tree module. Apache License, Version 2.0.
+  texts/IntraPilot.proxyai-treesitter.jar/LICENSE
+
+agents-core-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-core-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-ext-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-ext-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-features-event-handler-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-features-event-handler-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-features-memory-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-features-memory-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-features-snapshot-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-features-snapshot-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-features-tokenizer-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-features-tokenizer-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-tools-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-tools-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+agents-utils-jvm-0.8.0.jar
+  Artifact: ai.koog:agents-utils-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+annotations-26.0.2-1.jar
+  Artifact: org.jetbrains:annotations:26.0.2-1
+  Declared license: The Apache Software License, Version 2.0
+  texts/annotations/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/java-annotations/26.0.2-1/LICENSE.txt
+
+autolink-0.6.0.jar
+  Artifact: org.nibor.autolink:autolink:0.6.0
+  Declared license: MIT License
+  texts/autolink-0.6.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/robinst/autolink-java/autolink-0.6.0/LICENSE
+
+commons-lang3-3.17.0.jar
+  Artifact: org.apache.commons:commons-lang3:3.17.0
+  Declared license: Apache-2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/commons-lang3-3.17.0.jar/NOTICE.txt
+
+commons-text-1.13.1.jar
+  Artifact: org.apache.commons:commons-text:1.13.1
+  Declared license: Apache-2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/commons-text-1.13.1.jar/NOTICE.txt
+
+config-1.4.3.jar
+  Artifact: com.typesafe:config:1.4.3
+  Declared license: Apache-2.0
+  texts/config/LICENSE-2.0.txt
+    Source: https://raw.githubusercontent.com/lightbend/config/v1.4.3/LICENSE-2.0.txt
+
+flexmark-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-all-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-all:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-abbreviation-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-abbreviation:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-admonition-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-admonition:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-anchorlink-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-anchorlink:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-aside-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-aside:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-attributes-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-attributes:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-autolink-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-autolink:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-definition-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-definition:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-emoji-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-emoji:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-enumerated-reference-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-enumerated-reference:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-escaped-character-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-escaped-character:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-footnotes-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-footnotes:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-gfm-issues-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-gfm-issues:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-gfm-strikethrough-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-gfm-strikethrough:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-gfm-tasklist-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-gfm-tasklist:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-gfm-users-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-gfm-users:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-gitlab-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-gitlab:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-ins-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-ins:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-jekyll-front-matter-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-jekyll-front-matter:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-jekyll-tag-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-jekyll-tag:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-macros-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-macros:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-media-tags-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-media-tags:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-resizable-image-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-resizable-image:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-superscript-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-superscript:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-tables-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-tables:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-toc-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-toc:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-typographic-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-typographic:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-wikilink-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-wikilink:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-xwiki-macros-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-xwiki-macros:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-yaml-front-matter-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-yaml-front-matter:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-ext-youtube-embedded-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-ext-youtube-embedded:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-html2md-converter-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-html2md-converter:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-jira-converter-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-jira-converter:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-profile-pegdown-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-profile-pegdown:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-ast-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-ast:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-builder-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-builder:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-collection-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-collection:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-data-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-data:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-dependency-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-dependency:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-format-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-format:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-html-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-html:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-misc-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-misc:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-options-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-options:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-sequence-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-sequence:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-util-visitor-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-util-visitor:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+flexmark-youtrack-converter-0.64.8.jar
+  Artifact: com.vladsch.flexmark:flexmark-youtrack-converter:0.64.8
+  Declared license: BSD 2-Clause License
+  texts/flexmark-java-0.64.8/LICENSE.txt
+    Source: https://raw.githubusercontent.com/vsch/flexmark-java/4aac7f94967a1f8ea449a0738deae27554747707/LICENSE.txt
+
+http-client-core-jvm-0.8.0.jar
+  Artifact: ai.koog:http-client-core-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+http-client-ktor-jvm-0.8.0.jar
+  Artifact: ai.koog:http-client-ktor-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+httpclient5-5.5.jar
+  Artifact: org.apache.httpcomponents.client5:httpclient5:5.5
+  Declared license: Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/httpclient5-5.5.jar/NOTICE
+
+httpcore5-5.3.4.jar
+  Artifact: org.apache.httpcomponents.core5:httpcore5:5.3.4
+  Declared license: Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/httpcore5-5.3.4.jar/NOTICE
+
+httpcore5-h2-5.3.4.jar
+  Artifact: org.apache.httpcomponents.core5:httpcore5-h2:5.3.4
+  Declared license: Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/httpcore5-h2-5.3.4.jar/NOTICE
+
+jackson-annotations-2.21.jar
+  Artifact: com.fasterxml.jackson.core:jackson-annotations:2.21
+  Declared license: The Apache Software License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/jackson-annotations-2.21.jar/NOTICE
+
+jackson-core-2.21.2.jar
+  Artifact: com.fasterxml.jackson.core:jackson-core:2.21.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/jackson-core-2.21.2.jar/NOTICE
+
+jackson-databind-2.21.2.jar
+  Artifact: com.fasterxml.jackson.core:jackson-databind:2.21.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/jackson-annotations-2.21.jar/NOTICE
+
+jackson-datatype-jdk8-2.21.2.jar
+  Artifact: com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.21.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/jackson-datatype-jdk8-2.21.2.jar/LICENSE
+  texts/jackson-datatype-jdk8-2.21.2.jar/NOTICE
+
+jackson-datatype-jsr310-2.21.2.jar
+  Artifact: com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.21.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/jackson-datatype-jsr310-2.21.2.jar/LICENSE
+  texts/jackson-datatype-jdk8-2.21.2.jar/NOTICE
+
+jackson-module-kotlin-2.21.2.jar
+  Artifact: com.fasterxml.jackson.module:jackson-module-kotlin:2.21.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+  texts/jackson-module-kotlin-2.21.2.jar/NOTICE
+
+jansi-2.4.2.jar
+  Artifact: org.fusesource.jansi:jansi:2.4.2
+  Declared license: Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/fusesource/jansi/jansi-2.4.2/license.txt
+
+jsoup-1.21.2.jar
+  Artifact: org.jsoup:jsoup:1.21.2
+  Declared license: The MIT License
+  texts/jsoup-1.21.2.jar/LICENSE
+
+jtokkit-1.1.0.jar
+  Artifact: com.knuddels:jtokkit:1.1.0
+  Declared license: MIT License
+  texts/jtokkit-1.1.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/knuddelsgmbh/jtokkit/1.1.0/LICENSE
+
+kotlin-logging-jvm-8.0.01.jar
+  Artifact: io.github.oshai:kotlin-logging-jvm:8.0.01
+  Declared license: The Apache Software License, Version 2.0
+  texts/kotlin-logging-jvm-8.0.01.jar/LICENSE
+
+kotlin-reflect-2.3.10.jar
+  Artifact: org.jetbrains.kotlin:kotlin-reflect:2.3.10
+  Declared license: Apache-2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/kotlin/v2.3.10/license/LICENSE.txt
+  texts/org.jetbrains.kotlin/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/kotlin/v2.3.10/license/NOTICE.txt
+
+kotlinx-coroutines-jdk9-1.10.2.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-coroutines-jdk9:1.10.2
+  Declared license: Apache-2.0
+  texts/org.jetbrains.kotlinx/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/LICENSE.txt
+  texts/org.jetbrains.kotlinx/NOTICE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/license/NOTICE.txt
+
+kotlinx-coroutines-reactive-1.10.2.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.10.2
+  Declared license: Apache-2.0
+  texts/org.jetbrains.kotlinx/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/LICENSE.txt
+  texts/org.jetbrains.kotlinx/NOTICE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/license/NOTICE.txt
+
+kotlinx-io-bytestring-jvm-0.7.0.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-io-bytestring-jvm:0.7.0
+  Declared license: Apache-2.0
+  texts/kotlinx-io/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-io/0.7.0/LICENSE
+  texts/kotlinx-io/NOTICE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-io/0.7.0/NOTICE
+
+kotlinx-io-core-jvm-0.7.0.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-io-core-jvm:0.7.0
+  Declared license: Apache-2.0
+  texts/kotlinx-io/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-io/0.7.0/LICENSE
+  texts/kotlinx-io/NOTICE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-io/0.7.0/NOTICE
+
+kotlinx-schema-annotations-jvm-0.4.4.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-schema-annotations-jvm:0.4.4
+  Declared license: The Apache Software License, Version 2.0
+  texts/kotlinx-schema/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-schema/v0.4.4/LICENSE
+
+kotlinx-schema-generator-core-jvm-0.4.4.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-schema-generator-core-jvm:0.4.4
+  Declared license: The Apache Software License, Version 2.0
+  texts/kotlinx-schema/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-schema/v0.4.4/LICENSE
+
+kotlinx-schema-generator-json-jvm-0.4.4.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-schema-generator-json-jvm:0.4.4
+  Declared license: The Apache Software License, Version 2.0
+  texts/kotlinx-schema/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-schema/v0.4.4/LICENSE
+
+kotlinx-schema-json-jvm-0.4.4.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-schema-json-jvm:0.4.4
+  Declared license: The Apache Software License, Version 2.0
+  texts/kotlinx-schema/LICENSE
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx-schema/v0.4.4/LICENSE
+
+kotlinx-serialization-core-jvm-1.10.0.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.10.0
+  Declared license: Apache-2.0
+  texts/kotlinx-serialization/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.serialization/v1.10.0/LICENSE.txt
+
+kotlinx-serialization-json-io-jvm-1.10.0.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-serialization-json-io-jvm:1.10.0
+  Declared license: Apache-2.0
+  texts/kotlinx-serialization/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.serialization/v1.10.0/LICENSE.txt
+
+kotlinx-serialization-json-jvm-1.10.0.jar
+  Artifact: org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.10.0
+  Declared license: Apache-2.0
+  texts/kotlinx-serialization/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Kotlin/kotlinx.serialization/v1.10.0/LICENSE.txt
+
+ktor-client-apache5-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-client-apache5-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-client-cio-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-client-cio-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-client-content-negotiation-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-client-content-negotiation-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-client-core-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-client-core-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-client-logging-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-client-logging-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-events-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-events-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-http-cio-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-http-cio-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-http-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-http-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-io-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-io-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-network-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-network-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-network-tls-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-network-tls-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-serialization-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-serialization-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-serialization-kotlinx-json-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-serialization-kotlinx-json-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-serialization-kotlinx-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-serialization-kotlinx-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-server-cio-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-server-cio-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-server-core-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-server-core-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-server-sse-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-server-sse-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-sse-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-sse-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-utils-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-utils-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-websocket-serialization-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-websocket-serialization-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+ktor-websockets-jvm-3.2.2.jar
+  Artifact: io.ktor:ktor-websockets-jvm:3.2.2
+  Declared license: The Apache Software License, Version 2.0
+  texts/io.ktor/LICENSE
+    Source: https://raw.githubusercontent.com/ktorio/ktor/3.2.2/LICENSE
+
+prompt-executor-clients-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-executor-clients-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-executor-model-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-executor-model-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-executor-openai-client-base-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-executor-openai-client-base-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-executor-openai-client-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-executor-openai-client-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-llm-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-llm-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-markdown-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-markdown-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-model-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-model-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-processor-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-processor-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-structure-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-structure-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-tokenizer-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-tokenizer-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+prompt-xml-jvm-0.8.0.jar
+  Artifact: ai.koog:prompt-xml-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+rag-base-jvm-0.8.0.jar
+  Artifact: ai.koog:rag-base-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+reactive-streams-1.0.3.jar
+  Artifact: org.reactivestreams:reactive-streams:1.0.3
+  Declared license: CC0
+  texts/reactive-streams-1.0.3.jar/LICENSE
+    Source: https://raw.githubusercontent.com/reactive-streams/reactive-streams-jvm/v1.0.3/LICENSE
+
+serialization-core-jvm-0.8.0.jar
+  Artifact: ai.koog:serialization-core-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+serialization-jackson-0.8.0.jar
+  Artifact: ai.koog:serialization-jackson:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+tree-sitter-0.24.5.jar
+  Artifact: io.github.bonede:tree-sitter:0.24.5
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-0.24.5.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter/v0.24.5/LICENSE
+
+tree-sitter-c-sharp-0.23.1.jar
+  Artifact: io.github.bonede:tree-sitter-c-sharp:0.23.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-c-sharp-0.23.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-c-sharp/v0.23.1/LICENSE
+
+tree-sitter-cpp-0.23.4.jar
+  Artifact: io.github.bonede:tree-sitter-cpp:0.23.4
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-cpp-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-cpp/v0.23.4/LICENSE
+
+tree-sitter-css-0.23.1.jar
+  Artifact: io.github.bonede:tree-sitter-css:0.23.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-css-0.23.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-css/v0.23.1/LICENSE
+
+tree-sitter-dart-master-a.jar
+  Artifact: io.github.bonede:tree-sitter-dart:master-a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-dart-master-a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/UserNobody14/tree-sitter-dart/ac0bb849ccd1a923963af47573b5e396736ff582/LICENSE
+
+tree-sitter-dockerfile-0.2.0.jar
+  Artifact: io.github.bonede:tree-sitter-dockerfile:0.2.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-dockerfile-0.2.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/camdencheek/tree-sitter-dockerfile/v0.2.0/LICENSE
+
+tree-sitter-elixir-0.2.0.jar
+  Artifact: io.github.bonede:tree-sitter-elixir:0.2.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-elixir-0.2.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/elixir-lang/tree-sitter-elixir/v0.2.0/LICENSE
+  texts/tree-sitter-elixir-0.2.0.jar/NOTICE
+    Source: https://raw.githubusercontent.com/elixir-lang/tree-sitter-elixir/v0.2.0/NOTICE
+
+tree-sitter-erlang-0.1.0a.jar
+  Artifact: io.github.bonede:tree-sitter-erlang:0.1.0a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-erlang-0.1.0a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/WhatsApp/tree-sitter-erlang/0.1.0/LICENSE
+
+tree-sitter-fortran-master-a.jar
+  Artifact: io.github.bonede:tree-sitter-fortran:master-a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-fortran-master-a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/stadelmanma/tree-sitter-fortran/f73d473e3530862dee7cbb38520f28824e7804f6/LICENSE
+
+tree-sitter-gitattributes-0.1.6.jar
+  Artifact: io.github.bonede:tree-sitter-gitattributes:0.1.6
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-gitattributes-0.1.6.jar/LICENSE
+    Source: https://raw.githubusercontent.com/ObserverOfTime/tree-sitter-gitattributes/v0.1.6/LICENSE
+
+tree-sitter-go-0.23.3.jar
+  Artifact: io.github.bonede:tree-sitter-go:0.23.3
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-cpp-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-go/v0.23.3/LICENSE
+
+tree-sitter-graphql-master-a.jar
+  Artifact: io.github.bonede:tree-sitter-graphql:master-a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-graphql-master-a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/bkegley/tree-sitter-graphql/5e66e961eee421786bdda8495ed1db045e06b5fe/LICENSE
+
+tree-sitter-html-0.23.2.jar
+  Artifact: io.github.bonede:tree-sitter-html:0.23.2
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-cpp-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-html/v0.23.2/LICENSE
+
+tree-sitter-java-0.23.4.jar
+  Artifact: io.github.bonede:tree-sitter-java:0.23.4
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-java-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-java/v0.23.4/LICENSE
+
+tree-sitter-javascript-0.23.1.jar
+  Artifact: io.github.bonede:tree-sitter-javascript:0.23.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-cpp-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-javascript/v0.23.1/LICENSE
+
+tree-sitter-json-0.23.0.jar
+  Artifact: io.github.bonede:tree-sitter-json:0.23.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-cpp-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-json/v0.23.0/LICENSE
+
+tree-sitter-kotlin-0.3.8.1.jar
+  Artifact: io.github.bonede:tree-sitter-kotlin:0.3.8.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-kotlin-0.3.8.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/fwcd/tree-sitter-kotlin/0.3.8/LICENSE
+
+tree-sitter-latex-0.3.0a.jar
+  Artifact: io.github.bonede:tree-sitter-latex:0.3.0a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-latex-0.3.0a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/latex-lsp/tree-sitter-latex/v0.3.0/LICENSE
+
+tree-sitter-lua-2.1.3a.jar
+  Artifact: io.github.bonede:tree-sitter-lua:2.1.3a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-lua-2.1.3a.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/Azganoth/tree-sitter-lua/v2.1.3/LICENSE.txt
+
+tree-sitter-m68k-0.2.7a.jar
+  Artifact: io.github.bonede:tree-sitter-m68k:0.2.7a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-m68k-0.2.7a.jar/LICENSE.md
+    Source: https://raw.githubusercontent.com/grahambates/tree-sitter-m68k/v0.2.7/LICENSE.md
+
+tree-sitter-markdown-0.7.1a.jar
+  Artifact: io.github.bonede:tree-sitter-markdown:0.7.1a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-markdown-0.7.1a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/ikatyang/tree-sitter-markdown/v0.7.1/LICENSE
+
+tree-sitter-objc-main-a.jar
+  Artifact: io.github.bonede:tree-sitter-objc:main-a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-objc-main-a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/jiyee/tree-sitter-objc/afec0de5a32d5894070b67932d6ff09e4f7c5879/LICENSE
+
+tree-sitter-perl-1.1.0.jar
+  Artifact: io.github.bonede:tree-sitter-perl:1.1.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-perl-1.1.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/ganezdragon/tree-sitter-perl/v1.1.0/LICENSE
+
+tree-sitter-php-0.23.11.jar
+  Artifact: io.github.bonede:tree-sitter-php:0.23.11
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-php-0.23.11.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-php/v0.23.11/LICENSE
+
+tree-sitter-python-0.23.4.jar
+  Artifact: io.github.bonede:tree-sitter-python:0.23.4
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-python-0.23.4.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-python/v0.23.4/LICENSE
+
+tree-sitter-query-0.3.0.jar
+  Artifact: io.github.bonede:tree-sitter-query:0.3.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-erlang-0.1.0a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-query/v0.3.0/LICENSE
+
+tree-sitter-ruby-0.23.1.jar
+  Artifact: io.github.bonede:tree-sitter-ruby:0.23.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-ruby-0.23.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-ruby/v0.23.1/LICENSE
+
+tree-sitter-rust-0.23.1.jar
+  Artifact: io.github.bonede:tree-sitter-rust:0.23.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-rust-0.23.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-rust/v0.23.1/LICENSE
+
+tree-sitter-scala-0.23.3.jar
+  Artifact: io.github.bonede:tree-sitter-scala:0.23.3
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-scala-0.23.3.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-scala/v0.23.3/LICENSE
+
+tree-sitter-scss-1.0.0a.jar
+  Artifact: io.github.bonede:tree-sitter-scss:1.0.0a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-scss-1.0.0a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/serenadeai/tree-sitter-scss/v1.0.0/LICENSE
+
+tree-sitter-svelte-0.11.0a.jar
+  Artifact: io.github.bonede:tree-sitter-svelte:0.11.0a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-svelte-0.11.0a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/Himujjal/tree-sitter-svelte/v0.11.0/LICENSE
+
+tree-sitter-swift-0.5.0.jar
+  Artifact: io.github.bonede:tree-sitter-swift:0.5.0
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-swift-0.5.0.jar/LICENSE
+    Source: https://raw.githubusercontent.com/alex-pinkus/tree-sitter-swift/0.5.0-with-generated-files/LICENSE
+
+tree-sitter-typescript-0.21.1.jar
+  Artifact: io.github.bonede:tree-sitter-typescript:0.21.1
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-typescript-0.21.1.jar/LICENSE
+    Source: https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/v0.21.1/LICENSE
+
+tree-sitter-yaml-0.5.0a.jar
+  Artifact: io.github.bonede:tree-sitter-yaml:0.5.0a
+  Declared license: MIT
+  texts/tree-sitter-ng-a995c52/LICENSE
+    Source: https://raw.githubusercontent.com/bonede/tree-sitter-ng/a995c5221343a5351b568ddcf7b4ba1f59581c27/LICENSE
+  texts/tree-sitter-markdown-0.7.1a.jar/LICENSE
+    Source: https://raw.githubusercontent.com/ikatyang/tree-sitter-yaml/v0.5.0/LICENSE
+
+utils-jvm-0.8.0.jar
+  Artifact: ai.koog:utils-jvm:0.8.0
+  Declared license: The Apache License, Version 2.0
+  texts/commons-lang3-3.17.0.jar/LICENSE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/LICENSE.txt
+  texts/ai.koog/NOTICE.txt
+    Source: https://raw.githubusercontent.com/JetBrains/koog/0.8.0/license/NOTICE.txt
+
+Bundled JavaScript asset
+
+The original notices in web/mermaid/mermaid.min.js are retained. The packaged
+script matches the Mermaid 10.9.3 npm distribution after line ending normalization.
+The script includes the DOMPurify 3.1.6 and js-yaml 4.1.0 notices. This distribution
+uses the Apache-2.0 option for DOMPurify.
+
+Mermaid 10.9.3
+  texts/mermaid-10.9.3/LICENSE
+  Source: https://cdn.jsdelivr.net/npm/mermaid@10.9.3/LICENSE
+
+DOMPurify 3.1.6
+  texts/dompurify-3.1.6/LICENSE
+  Source: https://raw.githubusercontent.com/cure53/DOMPurify/3.1.6/LICENSE
+
+js-yaml 4.1.0
+  texts/js-yaml-4.1.0/LICENSE
+  Source: https://raw.githubusercontent.com/nodeca/js-yaml/4.1.0/LICENSE

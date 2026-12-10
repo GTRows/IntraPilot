@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.clients
 
 import com.fasterxml.jackson.databind.JsonNode
@@ -16,6 +18,8 @@ import io.ktor.http.isSuccess
 
 internal const val MAX_COMPLETION_TOKENS = 128
 internal const val CUSTOM_SERVICE_API_KEY_PLACEHOLDER = "${'$'}CUSTOM_SERVICE_API_KEY"
+private val CHAT_FIM_PROMPT_TAGS = setOf("<PREFIX>", "</PREFIX>", "<SUFFIX>", "</SUFFIX>")
+private val CHAT_FIM_CODE_BLOCK = Regex("""(?s)```[A-Za-z0-9_+.-]*[ \t]*\r?\n(.*?)\r?\n[ \t]*```""")
 
 internal interface CodeCompletionCapable : AutoCloseable {
     suspend fun getCodeCompletion(infillRequest: InfillRequest): String
@@ -58,17 +62,23 @@ internal suspend fun postCompletionJson(
     }
 }
 
-internal fun parseOpenAITextCompletion(payload: String): String {
-    val root = JsonMapper.mapper.readTree(payload)
+internal fun parseOpenAITextCompletion(root: JsonNode): String {
     val choice = root.path("choices").firstOrNull() ?: return ""
     return choice.path("text").asText("")
 }
 
-internal fun parseOpenAIChatCompletion(payload: String): String {
-    val root = JsonMapper.mapper.readTree(payload)
+internal fun parseOpenAIChatCompletion(root: JsonNode, chatBasedFim: Boolean): String {
     val choice = root.path("choices").firstOrNull() ?: return ""
-    return choice.path("message").path("content").asText()
-        .ifBlank { choice.path("delta").path("content").asText() }
+    val completion = choice.path("message").path("content").asText("")
+        .ifBlank { choice.path("delta").path("content").asText("") }
+    if (!chatBasedFim) return completion
+    val lines = completion.lines().map { it.trim().removeSuffix(":") }.toSet()
+    if (lines.any { it in CHAT_FIM_PROMPT_TAGS }) return ""
+    if ("PREFIX" in lines && "SUFFIX" in lines) return ""
+    if (lines.none { it.startsWith("```") }) return completion
+
+    val code = CHAT_FIM_CODE_BLOCK.matchEntire(completion.trim())?.groupValues?.get(1).orEmpty()
+    return code.takeUnless { it.lineSequence().any { line -> line.trimStart().startsWith("```") } }.orEmpty()
 }
 
 internal fun parseOllamaCompletion(payload: String): String {

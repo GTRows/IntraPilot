@@ -1,143 +1,90 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl
 import ee.carlrobert.codegpt.agent.rollback.ChangeKind
 import ee.carlrobert.codegpt.agent.rollback.RollbackResult
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
+import ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool
+import ee.carlrobert.codegpt.agent.tools.WriteTool
+import ee.carlrobert.codegpt.settings.hooks.HookManager
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
-import testsupport.IntegrationTest
-import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 
-class RollbackServiceTrackingTest : IntegrationTest() {
+class RollbackServiceTrackingTest : BasePlatformTestCase() {
+    override fun createTempDirTestFixture() = TempDirTestFixtureImpl()
 
-    private fun getTestFilePath(name: String): String {
-        val base = project.basePath ?: throw AssertionError("Project basePath is null")
-        val baseDir = File(base)
-        if (!baseDir.exists()) {
-            baseDir.mkdirs()
-        }
-        return "$base/$name"
+    fun testOnlyAnAppliedWriteProducesAPromptSnapshot() {
+        val rollback = project.service<RollbackService>()
+        val denied = rollback.startSession("no-write")
+        val path = fixturePath("rejected.txt")
+        assertThat(write("no-write", path, "forbidden", approve = false)).isInstanceOf(WriteTool.Result.Error::class.java)
+        rollback.finishRun(denied)
+        assertThat(Files.exists(path)).isFalse()
+        assertThat(rollback.getRunSnapshot(denied)).isNull()
+
+        val accepted = rollback.startSession("approved-write")
+        assertThat(write("approved-write", path, "approved")).isInstanceOf(WriteTool.Result.Success::class.java)
+        rollback.finishRun(accepted)
+        assertThat(rollback.getRunSnapshot(accepted)?.changes?.single()?.kind).isEqualTo(ChangeKind.ADDED)
+        assertThat(rollback.getRunDiffs(accepted).single().afterText).isEqualTo("approved")
     }
 
-    fun testTrackEditRecordsModifiedWithOriginalContent() {
-        val filePath = getTestFilePath("tracking_test_a.txt")
-        File(filePath).apply { parentFile?.mkdirs(); writeText("before") }
-        val rollbackService = RollbackService(project)
-        val sessionId = "s1"
-        rollbackService.startSession(sessionId)
+    fun testUndoOnePromptRestoresOnlyItsAppliedFile() {
+        val rollback = project.service<RollbackService>()
+        val first = fixturePath("first.txt")
+        val second = fixturePath("second.txt")
+        Files.writeString(first, "original")
+        val firstRun = rollback.startSession("session")
+        assertThat(write("session", first, "first result")).isInstanceOf(WriteTool.Result.Success::class.java)
+        rollback.finishRun(firstRun)
+        val secondRun = rollback.startSession("session")
+        assertThat(write("session", second, "second result")).isInstanceOf(WriteTool.Result.Success::class.java)
+        rollback.finishRun(secondRun)
 
-        rollbackService.trackEdit(
-            sessionId = sessionId,
-            filePath = filePath,
-            originalContent = "before"
-        )
-        val actualSnapshot = rollbackService.finishSession(sessionId)
-
-        assertThat(actualSnapshot!!.changes).hasSize(1)
-        assertThat(actualSnapshot.changes.single())
-            .extracting("path", "kind")
-            .containsExactly(filePath, ChangeKind.MODIFIED)
+        assertThat(onWorker { rollback.rollbackRun(firstRun) }).isInstanceOf(RollbackResult.Success::class.java)
+        assertThat(Files.readString(first)).isEqualTo("original")
+        assertThat(Files.readString(second)).isEqualTo("second result")
+        assertThat(rollback.getRunSnapshot(firstRun)).isNull()
+        assertThat(rollback.getRunSnapshot(secondRun)?.changes).hasSize(1)
     }
 
-    fun testTrackWriteMarksAddedForNewFile() {
-        val filePath = getTestFilePath("tracking_test_new.txt")
-        File(filePath).delete()
-        val rollbackService = RollbackService(project)
-        val sessionId = "s2"
-        rollbackService.startSession(sessionId)
+    fun testUndoPreflightPreservesAFileChangedAfterTheRunAndOtherFiles() {
+        val rollback = project.service<RollbackService>()
+        val first = fixturePath("a-safe.txt")
+        val editedLater = fixturePath("z-changed.txt")
+        Files.writeString(editedLater, "before")
+        val run = rollback.startSession("stale")
+        assertThat(write("stale", first, "created")).isInstanceOf(WriteTool.Result.Success::class.java)
+        assertThat(write("stale", editedLater, "after")).isInstanceOf(WriteTool.Result.Success::class.java)
+        rollback.finishRun(run)
+        val file = requireNotNull(LocalFileSystem.getInstance().findFileByNioFile(editedLater))
+        val document = requireNotNull(FileDocumentManager.getInstance().getDocument(file))
+        WriteCommandAction.runWriteCommandAction(project) { document.setText("unsaved user edit") }
 
-        rollbackService.trackWrite(sessionId, filePath)
-        val actualSnapshot = rollbackService.finishSession(sessionId)
-
-        assertThat(actualSnapshot).isNotNull
-            .extracting { it!!.changes.single().kind }
-            .isEqualTo(ChangeKind.ADDED)
+        assertThat(onWorker { rollback.rollbackRun(run) }).isInstanceOf(RollbackResult.Failure::class.java)
+        assertThat(document.text).isEqualTo("unsaved user edit")
+        assertThat(Files.readString(first)).isEqualTo("created")
+        assertThat(rollback.getRunDiffs(run)).hasSize(2)
     }
 
-    fun testTrackWriteMarksModifiedForExistingFileAndCapturesOriginal() {
-        val filePath = getTestFilePath("tracking_test_existing.txt")
-        val file = File(filePath).apply { parentFile?.mkdirs(); writeText("before") }
-        LocalFileSystem.getInstance().refreshAndFindFileByPath(filePath)
-        val rollbackService = RollbackService(project)
-        val sessionId = "s3"
-        rollbackService.startSession(sessionId)
+    private fun write(session: String, path: Path, text: String, approve: Boolean = true): WriteTool.Result =
+        onWorker { ConfirmingWriteTool(WriteTool(project, session, HookManager(project))) { _, _ -> approve }
+            .execute(WriteTool.Args(path.toString(), text)) }
 
-        rollbackService.trackWrite(sessionId, filePath)
-        file.writeText("after")
-        LocalFileSystem.getInstance().refreshAndFindFileByPath(filePath)
-        val actualSnapshot = rollbackService.finishSession(sessionId)
-        val actualDiff = rollbackService.getDiffData(sessionId, filePath)
+    private fun fixturePath(name: String): Path =
+        Files.createDirectories(Path.of(requireNotNull(project.basePath))).resolve(name)
 
-        assertThat(actualSnapshot!!.changes.single().kind).isEqualTo(ChangeKind.MODIFIED)
-        assertThat(actualDiff)
-            .extracting("beforeText", "afterText")
-            .containsExactly("before", "after")
-    }
-
-    fun testSnapshotsRemainAvailablePerRunWithinSameSession() {
-        val rollbackService = RollbackService(project)
-        val sessionId = "run-scoped-session"
-
-        val firstPath = getTestFilePath("run_scoped_a.txt")
-        File(firstPath).delete()
-        val firstRunId = rollbackService.startSession(sessionId)
-        rollbackService.trackWrite(sessionId, firstPath)
-        File(firstPath).writeText("run-a")
-        rollbackService.finishSession(sessionId)
-
-        val secondPath = getTestFilePath("run_scoped_b.txt")
-        File(secondPath).delete()
-        val secondRunId = rollbackService.startSession(sessionId)
-        rollbackService.trackWrite(sessionId, secondPath)
-        File(secondPath).writeText("run-b")
-        rollbackService.finishSession(sessionId)
-
-        val firstRunSnapshot = rollbackService.getRunSnapshot(firstRunId)
-        val secondRunSnapshot = rollbackService.getRunSnapshot(secondRunId)
-        val latestSessionSnapshot = rollbackService.getSnapshot(sessionId)
-
-        assertThat(firstRunSnapshot)
-            .extracting("runId")
-            .isEqualTo(firstRunId)
-        assertThat(secondRunSnapshot)
-            .extracting("runId")
-            .isEqualTo(secondRunId)
-        assertThat(latestSessionSnapshot)
-            .extracting("runId")
-            .isEqualTo(secondRunId)
-    }
-
-    fun testRollbackRunDoesNotClearOtherRunSnapshots() {
-        val rollbackService = RollbackService(project)
-        val sessionId = "run-rollback-session"
-
-        val firstPath = getTestFilePath("run_rollback_a.txt")
-        File(firstPath).delete()
-        val firstRunId = rollbackService.startSession(sessionId)
-        rollbackService.trackWrite(sessionId, firstPath)
-        File(firstPath).writeText("run-a")
-        rollbackService.finishSession(sessionId)
-
-        val secondPath = getTestFilePath("run_rollback_b.txt")
-        File(secondPath).delete()
-        val secondRunId = rollbackService.startSession(sessionId)
-        rollbackService.trackWrite(sessionId, secondPath)
-        File(secondPath).writeText("run-b")
-        rollbackService.finishSession(sessionId)
-
-        val actualRollbackResult = runBlocking {
-            rollbackService.rollbackRun(firstRunId)
-        }
-        val firstRunSnapshotAfterRollback = rollbackService.getRunSnapshot(firstRunId)
-        val secondRunSnapshotAfterRollback = rollbackService.getRunSnapshot(secondRunId)
-        val latestSessionSnapshot = rollbackService.getSnapshot(sessionId)
-
-        assertThat(actualRollbackResult).isInstanceOf(RollbackResult.Success::class.java)
-        assertThat(firstRunSnapshotAfterRollback).isNull()
-        assertThat(secondRunSnapshotAfterRollback).isNotNull()
-        assertThat(latestSessionSnapshot)
-            .extracting("runId")
-            .isEqualTo(secondRunId)
-    }
+    private fun <T> onWorker(action: suspend () -> T): T =
+        PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { action() } })
 }

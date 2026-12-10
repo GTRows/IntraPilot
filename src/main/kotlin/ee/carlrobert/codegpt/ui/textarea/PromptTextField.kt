@@ -1,6 +1,9 @@
-// Modified for IntraPilot; see NOTICE.
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
+import com.intellij.codeInsight.lookup.LookupElement
+import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.codeInsight.lookup.LookupEvent
 import com.intellij.codeInsight.lookup.LookupListener
 import com.intellij.codeInsight.lookup.impl.LookupImpl
@@ -8,6 +11,7 @@ import com.intellij.ide.IdeEventQueue
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.application.runUndoTransparentWriteAction
@@ -39,20 +43,22 @@ import com.intellij.util.IncorrectOperationException
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.CodeGPTKeys.IS_PROMPT_TEXT_FIELD_DOCUMENT
-import ee.carlrobert.codegpt.settings.configuration.ContextSuggestionSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
+import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.ui.dnd.FileDragAndDrop
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.ui.textarea.lookup.*
 import kotlinx.coroutines.*
 import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.KeyboardFocusManager
 import java.awt.datatransfer.DataFlavor
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
 import java.util.*
 import javax.swing.JComponent
+import javax.swing.SwingUtilities
 import javax.swing.TransferHandler
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -78,7 +84,7 @@ class PromptTextField(
     private val onLookupSearchLoadingChanged: (Boolean) -> Unit = {},
     private val onSubmit: (String) -> Unit,
     private val onFilesDropped: (List<VirtualFile>) -> Unit = {},
-    featureType: FeatureType? = null,
+    private val featureType: FeatureType? = null,
     document: Document = EditorFactory.getInstance().createDocument("").apply {
         IS_PROMPT_TEXT_FIELD_DOCUMENT.set(this, true)
     },
@@ -112,6 +118,8 @@ class PromptTextField(
 
     val dispatcherId: UUID = UUID.randomUUID()
     var lookup: LookupImpl? = null
+    private var skillLookup: LookupImpl? = null
+    private var skillLookupJob: Job? = null
 
     init {
         isOneLineMode = false
@@ -138,17 +146,23 @@ class PromptTextField(
             this
         )
         val highlightTarget = (parent as? JComponent) ?: this
-        FileDragAndDrop.install(editor.contentComponent, highlightTarget) { onFilesDropped(it) }
 
         val contentComponent = editor.contentComponent
         val previousHandler = contentComponent.transferHandler
         contentComponent.transferHandler = object : TransferHandler() {
             override fun canImport(support: TransferSupport): Boolean {
-                return support.isDataFlavorSupported(DataFlavor.stringFlavor) ||
+                return (support.isDrop && FileDragAndDrop.canImport(support.dataFlavors)) ||
+                        support.isDataFlavorSupported(DataFlavor.stringFlavor) ||
                         (previousHandler?.canImport(support) == true)
             }
 
             override fun importData(support: TransferSupport): Boolean {
+                if (support.isDrop && FileDragAndDrop.isFileDrop(support.transferable)) {
+                    val files = FileDragAndDrop.extractVirtualFiles(project, support.transferable)
+                    if (files.isEmpty()) return false
+                    onFilesDropped(files)
+                    return true
+                }
                 if (!support.isDrop && support.isDataFlavorSupported(DataFlavor.stringFlavor)) {
                     val pasted = try {
                         support.transferable.getTransferData(DataFlavor.stringFlavor) as? String
@@ -164,6 +178,8 @@ class PromptTextField(
                 return previousHandler?.importData(support) == true
             }
         }
+
+        FileDragAndDrop.install(project, contentComponent, highlightTarget, onFilesDropped)
 
         val clickListener = object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
@@ -199,6 +215,22 @@ class PromptTextField(
         editor.contentComponent.addMouseMotionListener(motionListener)
     }
 
+    internal fun dismissContextLookup() {
+        showSuggestionsJob?.cancel()
+        stopLookupSearchLoading()
+        hideLookupIfShown()
+    }
+
+    internal fun removeContextToken(token: AtLookupToken) {
+        val editor = editor ?: return
+        if (AtLookupToken.from(editor) != token) return
+        dismissContextLookup()
+        runUndoTransparentWriteAction {
+            editor.document.deleteString(token.startOffset, token.endOffset)
+            editor.caretModel.moveToOffset(token.startOffset)
+        }
+    }
+
     fun clear() {
         runInEdt {
             text = ""
@@ -227,9 +259,7 @@ class PromptTextField(
                     onGroupSelected = { group ->
                         handleGroupSelected(group)
                     },
-                    onWebActionSelected = { webAction ->
-                        onLookupAdded(webAction)
-                    },
+
                     onCodeAnalyzeSelected = { codeAnalyzeAction ->
                         onLookupAdded(codeAnalyzeAction)
                     }
@@ -435,6 +465,7 @@ class PromptTextField(
     override fun dispose() {
         isFieldDisposed = true
         showSuggestionsJob?.cancel()
+        skillLookupJob?.cancel()
         stopLookupSearchLoading()
         lookupSearchLoadingJob?.cancel()
         clearPlaceholders()
@@ -617,9 +648,61 @@ class PromptTextField(
         val text = event.document.text
         val caretOffset = event.offset + event.newLength
 
+        if (featureType == FeatureType.AGENT && Regex("^/[A-Za-z0-9_-]*$").matches(text)) {
+            showSkillCommands(text)
+            return
+        }
+        skillLookupJob?.cancel()
+        skillLookup?.let {
+            if (lookup === it) hideLookupIfShown()
+            skillLookup = null
+        }
         when {
             isAtSymbolTyped(event) -> handleAtSymbolTyped()
             else -> handleTextChange(text, caretOffset)
+        }
+    }
+
+    private fun showSkillCommands(text: String) {
+        skillLookupJob?.cancel()
+        skillLookupJob = coroutineScope.launch {
+            val prefix = text.drop(1)
+            val commands = withContext(Dispatchers.IO) {
+                project.service<SkillDiscoveryService>().slashCommands(prefix)
+            }
+            val activeEditor = editor ?: return@launch
+            val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+            if (isFieldDisposed || activeEditor.document.text != text ||
+                focus == null || !SwingUtilities.isDescendingFrom(focus, this@PromptTextField)
+            ) return@launch
+
+            val items = commands.map { skill ->
+                LookupElementBuilder.create(skill.name)
+                    .withPresentableText("/" + skill.name)
+                    .withTailText("  " + skill.title, true)
+                    .withTypeText(if (skill.relativePath.endsWith("SKILL.md", true)) "Project Skill" else skill.relativePath)
+            }.toTypedArray<LookupElement>()
+            if (items.isEmpty()) return@launch
+
+            hideLookupIfShown()
+            val popup = lookupManager.createLookup(activeEditor, items, prefix)
+            popup.addLookupListener(object : LookupListener {
+                override fun itemSelected(event: LookupEvent) {
+                    val command = "/" + (event.item?.lookupString ?: return)
+                    ApplicationManager.getApplication().invokeLater {
+                        if (!isFieldDisposed && !activeEditor.isDisposed && activeEditor.document.text == command) {
+                            runUndoTransparentWriteAction {
+                                activeEditor.document.insertString(command.length, " ")
+                                activeEditor.caretModel.moveToOffset(command.length + 1)
+                            }
+                        }
+                    }
+                }
+            })
+            skillLookup = popup
+            lookup = popup
+            popup.refreshUi(false, true)
+            popup.showLookup()
         }
     }
 
@@ -1007,7 +1090,7 @@ class PromptTextField(
     ) {
         val reusableItems = lookupItems
             .filterNot { it is LoadingLookupItem || it is StatusLookupItem }
-            .take(ContextSuggestionSettings.maxLookupResults())
+            .take(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
         if (reusableItems.isEmpty()) {
             if (!lookupSearchLoading) {
                 clearVisibleLookupItems()
@@ -1110,7 +1193,7 @@ class PromptTextField(
                     editor = editor,
                     lookupElements = lookupItems,
                     onGroupSelected = { group -> handleGroupSelected(group) },
-                    onWebActionSelected = { webAction -> onLookupAdded(webAction) },
+
                     onCodeAnalyzeSelected = { codeAnalyzeAction -> onLookupAdded(codeAnalyzeAction) }
                 )
                 lookupMode = LookupDisplayMode.GROUPS
@@ -1138,8 +1221,15 @@ class PromptTextField(
         }
 
         delay(PromptTextFieldConstants.SEARCH_DELAY_MS.milliseconds)
+        val symbolResults = searchManager.searchSymbols(searchText)
+        val indexedResults = searchManager.mergeResults(initialResults, symbolResults, searchText)
+        if (symbolResults.isNotEmpty()) {
+            withContext(Dispatchers.Main) {
+                showGlobalSearchResults(indexedResults, searchText, true, generation, showEmptyStatus = false)
+            }
+        }
         val fileResults = searchManager.performFileSearch(searchText)
-        val earlyResults = searchManager.mergeResults(fileResults, initialResults, searchText)
+        val earlyResults = searchManager.mergeResults(fileResults, indexedResults, searchText)
         withContext(Dispatchers.Main) {
             showGlobalSearchResults(
                 earlyResults,
@@ -1229,7 +1319,7 @@ class PromptTextField(
             editor.contentComponent.preferredSize.height + PromptTextFieldConstants.HEIGHT_PADDING
         val minimumHeight = calculateMinimumHeight(editor)
 
-        val toolWindow = project.service<ToolWindowManager>().getToolWindow("IntraPilot")
+        val toolWindow = project.service<ToolWindowManager>().getToolWindow("ProxyAI")
         val maxHeight = if (toolWindow == null || !toolWindow.component.isAncestorOf(this)) {
             JBUI.scale(600)
         } else {

@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.util.file
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -11,7 +14,6 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.VirtualFile
-import ee.carlrobert.codegpt.settings.service.llama.LlamaSettings.getLlamaModelsPath
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -35,6 +37,7 @@ object FileUtil {
 
     @JvmStatic
     fun readContent(file: File): String {
+        ModelFileAccess.requireAllowed(file.absolutePath)
         try {
             return String(Files.readAllBytes(Paths.get(file.path)))
         } catch (e: IOException) {
@@ -44,6 +47,7 @@ object FileUtil {
     }
 
     fun readContent(virtualFile: VirtualFile): String {
+        ModelFileAccess.requireAllowed(virtualFile)
         try {
             return VfsUtilCore.loadText(virtualFile)
         } catch (e: IOException) {
@@ -62,8 +66,10 @@ object FileUtil {
             is String -> Path.of(directoryPath)
             else -> throw IllegalArgumentException("directoryPath must be Path, File or String: $directoryPath")
         }
+        ModelFileAccess.requireAllowed(path.resolve(fileName).toAbsolutePath().toString())
         try {
-            tryCreateDirectory(path)
+            Files.createDirectories(path)
+            ModelFileAccess.requireAllowed(path.resolve(fileName).toAbsolutePath().toString())
             return Files.writeString(
                 path.resolve(fileName),
                 fileContent,
@@ -72,45 +78,6 @@ object FileUtil {
         } catch (e: IOException) {
             throw RuntimeException("Failed to create file", e)
         }
-    }
-
-    @JvmStatic
-    @Throws(IOException::class)
-    fun copyFileWithProgress(
-        fileName: String,
-        url: URL,
-        bytesRead: LongArray,
-        fileSize: Long,
-        indicator: ProgressIndicator
-    ) {
-        tryCreateDirectory(getLlamaModelsPath())
-
-        Channels.newChannel(url.openStream()).use { readableByteChannel ->
-            FileOutputStream(
-                getLlamaModelsPath().resolve(fileName).toFile()
-            ).use { fileOutputStream ->
-                val buffer = ByteBuffer.allocateDirect(1024 * 10)
-                while (readableByteChannel.read(buffer) != -1) {
-                    if (indicator.isCanceled) {
-                        readableByteChannel.close()
-                        break
-                    }
-                    buffer.flip()
-                    bytesRead[0] += fileOutputStream.channel.write(buffer).toLong()
-                    buffer.clear()
-                    indicator.fraction = bytesRead[0].toDouble() / fileSize
-                }
-            }
-        }
-    }
-
-    private fun tryCreateDirectory(directoryPath: Path) {
-        Files.exists(directoryPath).takeUnless { it } ?: return
-        try {
-            createDirectory(directoryPath.toFile())
-        } catch (e: IOException) {
-            throw RuntimeException("Failed to create directory", e)
-        }.takeIf { it } ?: throw RuntimeException("Failed to create directory: $directoryPath")
     }
 
     fun getFileExtension(filename: String?): String {

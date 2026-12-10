@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.prompt.dsl.prompt
@@ -7,6 +9,7 @@ import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.CurrentGitChangesTagDetails
 import ee.carlrobert.codegpt.util.GitUtil
 import ee.carlrobert.codegpt.util.ThinkingOutputParser
 import ee.carlrobert.codegpt.util.file.FileUtil
@@ -33,7 +36,11 @@ class PromptEnhancer(private val project: Project) {
         sessionId: String?
     ): PromptEnhancement {
         val trimmedPrompt = prompt.trim()
-        val gitDiff = GitUtil.getCurrentChanges(project)?.trim().orEmpty()
+        val gitDiff = if (tags.any { it is CurrentGitChangesTagDetails }) {
+            GitUtil.getCurrentChanges(project)?.trim().orEmpty()
+        } else {
+            ""
+        }
         val tagsContext = buildTagsContext(tags)
         val historyContext = buildHistoryContext(sessionId)
 
@@ -52,7 +59,13 @@ class PromptEnhancer(private val project: Project) {
                 .joinToString("\n") { it.content.trim() }
         }.getOrDefault("")
 
-        val enhanced = extractEnhancedPrompt(responseText.ifBlank { trimmedPrompt })
+        val candidate = extractEnhancedPrompt(responseText)
+        val identifiers = Regex("""\b[a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*\b""").findAll(trimmedPrompt)
+        val enhanced = candidate.takeIf { text ->
+            text.isNotBlank() && identifiers.all { match ->
+                Regex("""\b""" + Regex.escape(match.value) + """\b""").containsMatchIn(text)
+            }
+        } ?: trimmedPrompt
 
         return PromptEnhancement(
             prompt = enhanced,

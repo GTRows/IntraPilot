@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
 object PromptTextFieldConstants {
@@ -14,13 +16,13 @@ object PromptTextFieldConstants {
 
     val DEFAULT_GROUP_NAMES = listOf(
         "files", "file", "f",
+        "java symbols", "symbols",
         "git", "g",
         "conversations", "conversation", "conv", "c",
         "history", "hist", "h",
         "personas", "persona", "p",
         "docs", "doc", "d",
         "diagnostics", "diagnostic", "diag",
-        "mcp", "m",
         "web", "w",
         "image", "img", "i"
     )

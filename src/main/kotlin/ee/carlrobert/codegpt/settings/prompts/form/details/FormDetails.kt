@@ -1,16 +1,36 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.prompts.form.details
 
 import com.intellij.openapi.observable.properties.AtomicBooleanProperty
+import com.intellij.openapi.util.Disposer
+import com.intellij.ui.CardLayoutPanel
 import ee.carlrobert.codegpt.settings.prompts.ChatActionPromptDetailsState
 import ee.carlrobert.codegpt.settings.prompts.CodeAssistantPromptDetailsState
 import ee.carlrobert.codegpt.settings.prompts.CoreActionPromptDetailsState
 import ee.carlrobert.codegpt.settings.prompts.PersonaPromptDetailsState
-import javax.swing.JComponent
+import javax.swing.JPanel
 
 interface PromptDetailsPanel {
-    fun getPanel(): JComponent
+    fun getPanel(): CardLayoutPanel<*, *, *>
     fun updateData(details: FormPromptDetails)
     fun remove(details: FormPromptDetails)
+}
+
+internal abstract class PromptEditorCards<T : FormPromptDetails> : CardLayoutPanel<T, T, JPanel>() {
+    override fun prepare(key: T): T = key
+
+    override fun create(details: T): JPanel {
+        val editor = createEditor(details) ?: return JPanel()
+        return editor.getPanel().apply { putClientProperty(AbstractEditorPromptPanel::class.java, editor) }
+    }
+
+    override fun dispose(key: T, panel: JPanel) {
+        (panel.getClientProperty(AbstractEditorPromptPanel::class.java) as? AbstractEditorPromptPanel)
+            ?.let(Disposer::dispose)
+    }
+
+    protected abstract fun createEditor(details: T): AbstractEditorPromptPanel?
 }
 
 sealed class FormPromptDetails {

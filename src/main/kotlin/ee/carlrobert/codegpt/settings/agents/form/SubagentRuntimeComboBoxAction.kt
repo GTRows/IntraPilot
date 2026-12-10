@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.agents.form
 
 import com.intellij.icons.AllIcons
@@ -14,8 +16,6 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.util.ui.JBUI
-import ee.carlrobert.codegpt.agent.external.ExternalAcpAgentPreset
-import ee.carlrobert.codegpt.settings.agents.acp.AcpAgentSettings
 import ee.carlrobert.codegpt.settings.models.ModelSelection
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
@@ -32,10 +32,8 @@ class SubagentRuntimeComboBoxAction(
     private val project: Project,
     private val currentProvider: () -> ServiceType?,
     private val currentModel: () -> String?,
-    private val currentExternalAgentId: () -> String?,
     private val onInheritSelected: () -> Unit,
     private val onNativeSelected: (ModelSelection) -> Unit,
-    private val onExternalSelected: (String) -> Unit,
 ) : ComboBoxAction() {
 
     private val modelSettings = ModelSettings.getInstance()
@@ -94,28 +92,12 @@ class SubagentRuntimeComboBoxAction(
         val cloudProviders = AgentRuntimeSelectionSupport.cloudProviders
             .filter(availableProviders::contains)
         if (cloudProviders.isNotEmpty()) {
-            actionGroup.addSeparator("Cloud")
+            actionGroup.addSeparator("Internal AI")
             cloudProviders.forEach { provider ->
                 actionGroup.add(createProviderGroup(provider, availableModels))
             }
         }
 
-        val offlineProviders = AgentRuntimeSelectionSupport.offlineProviders
-            .filter(availableProviders::contains)
-        if (offlineProviders.isNotEmpty()) {
-            actionGroup.addSeparator("Offline")
-            offlineProviders.forEach { provider ->
-                actionGroup.add(createProviderGroup(provider, availableModels))
-            }
-        }
-
-        val externalAgents = availableExternalAgents()
-        if (externalAgents.isNotEmpty()) {
-            actionGroup.addSeparator("External agents")
-            externalAgents.forEach { preset ->
-                actionGroup.add(createExternalAction(preset))
-            }
-        }
 
         return actionGroup
     }
@@ -123,14 +105,6 @@ class SubagentRuntimeComboBoxAction(
     override fun shouldShowDisabledActions(): Boolean = true
 
     private fun updateTemplatePresentation() {
-        val externalAgentId = currentExternalAgentId()
-        if (!externalAgentId.isNullOrBlank()) {
-            val state = AgentRuntimeSelectionSupport.externalPresentation(externalAgentId)
-            templatePresentation.icon = state.icon
-            templatePresentation.text = state.text
-            return
-        }
-
         val provider = currentProvider()
         val model = currentModel()
         if (provider == null || model.isNullOrBlank()) {
@@ -150,8 +124,7 @@ class SubagentRuntimeComboBoxAction(
 
     private fun createInheritAction(): AnAction {
         val selected = currentProvider() == null &&
-                currentModel().isNullOrBlank() &&
-                currentExternalAgentId().isNullOrBlank()
+                currentModel().isNullOrBlank()
         return object : DumbAwareAction(
             "Inherit parent agent",
             "",
@@ -189,8 +162,7 @@ class SubagentRuntimeComboBoxAction(
     }
 
     private fun createNativeAction(selection: ModelSelection): AnAction {
-        val selected = currentExternalAgentId().isNullOrBlank() &&
-                currentProvider() == selection.provider &&
+        val selected = currentProvider() == selection.provider &&
                 currentModel() == selection.selectionId
         return object : DumbAwareAction(
             selection.displayName,
@@ -212,30 +184,4 @@ class SubagentRuntimeComboBoxAction(
         }
     }
 
-    private fun createExternalAction(preset: ExternalAcpAgentPreset): AnAction {
-        val selected = preset.id == currentExternalAgentId()
-        val state = AgentRuntimeSelectionSupport.externalPresentation(preset.id)
-        return object : DumbAwareAction(
-            preset.displayName,
-            preset.description,
-            state.icon
-        ) {
-            override fun update(event: AnActionEvent) {
-                event.presentation.isEnabled = !selected
-            }
-
-            override fun actionPerformed(event: AnActionEvent) {
-                onExternalSelected(preset.id)
-                updateTemplatePresentation()
-            }
-
-            override fun getActionUpdateThread(): ActionUpdateThread {
-                return ActionUpdateThread.BGT
-            }
-        }
-    }
-
-    private fun availableExternalAgents(): List<ExternalAcpAgentPreset> {
-        return project.service<AcpAgentSettings>().getVisiblePresets(currentExternalAgentId())
-    }
 }

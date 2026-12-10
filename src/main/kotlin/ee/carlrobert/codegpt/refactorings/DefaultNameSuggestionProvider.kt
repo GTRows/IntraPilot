@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.refactorings
 
 import com.intellij.openapi.util.Key
@@ -6,6 +8,7 @@ import com.intellij.psi.codeStyle.SuggestedNameInfo
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.util.elementType
 import com.intellij.refactoring.rename.NameSuggestionProvider
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 
 class DefaultNameSuggestionProvider : NameSuggestionProvider {
 
@@ -18,6 +21,8 @@ class DefaultNameSuggestionProvider : NameSuggestionProvider {
         nameSuggestionContext: PsiElement?,
         result: MutableSet<String>
     ): SuggestedNameInfo {
+        if (!ConfigurationSettings.getState().methodNameGenerationEnabled) return SuggestedNameInfo.NULL_INFO
+
         element.elementType?.let {
             if (PSIMethodMapping.contains(it)) {
                 element.putUserData(KEY, true)

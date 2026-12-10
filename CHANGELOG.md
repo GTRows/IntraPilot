@@ -1,26 +1,27 @@
 # Changelog
 
+<!-- Modified by the IntraPilot contributors. -->
+
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [3.8.2-261] - 2026-05-27
-
 ### Added
 
-- IDE debugging tools in Agent mode, including run configuration, breakpoint, and debug session actions
-- Context editor improvements for picking files and folders in lookup suggestions
-
-### Changed
-
-- Write and edit tool calls now render diff previews in the agent UI
-- Agent tool call rendering and panel lifecycle handling were improved for more reliable response display
+- Connect Chat, Agent, and editor autocomplete to approved organization-hosted models.
+- Read and search project files, review edit previews, and approve changes in the IDE.
+- Use local Skills and delegate read-only investigation to Explorer.
+- Display model request progress and elapsed time in supported editor and tool-window workflows.
+- Open inline help from the selection toolbar by default, with automatic suggestions in standalone line comments available as an option.
 
 ### Fixed
 
-- Custom OpenAI test connection now works when the API key is optional
+- Insert autocomplete suggestions below standalone line comments with the correct indentation.
+- Keep generated autocomplete text out of formatter diagnostic logs.
+- Remove the unused proxy form and its credential fields while retaining connection timeouts.
+- Require opt-in and an eligible project file for AI method name suggestions.
 
 ## [3.8.1-261] - 2026-04-30
 
@@ -1347,8 +1348,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `OPENAI_API_KEY` persistence, key is saved in the OS password safe from now on
 
-[Unreleased]: https://github.com/carlrobertoh/ProxyAI/compare/v3.8.2-261...HEAD
-[3.8.2-261]: https://github.com/carlrobertoh/ProxyAI/compare/v3.8.1-261...v3.8.2-261
+[Unreleased]: https://github.com/carlrobertoh/ProxyAI/compare/v3.8.1-261...HEAD
 [3.8.1-261]: https://github.com/carlrobertoh/ProxyAI/compare/v3.8.0-241.1...v3.8.1-261
 [3.8.0-241.1]: https://github.com/carlrobertoh/ProxyAI/compare/v3.7.5-241.1...v3.8.0-241.1
 [3.7.5-241.1]: https://github.com/carlrobertoh/ProxyAI/compare/v3.7.4-241.1...v3.7.5-241.1

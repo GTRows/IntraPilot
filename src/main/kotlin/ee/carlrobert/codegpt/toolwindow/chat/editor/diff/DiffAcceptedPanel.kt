@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat.editor.diff
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
@@ -10,7 +13,6 @@ import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.writeText
 import com.intellij.ui.EditorNotificationPanel
@@ -36,7 +38,7 @@ class DiffAcceptedPanel(
         isOpaque = false
         border = JBUI.Borders.empty(8)
 
-        val fileLink = createFileLink(project, virtualFile.path, virtualFile.name)
+        val fileLink = createFileLink(project, virtualFile)
         val statsPanel = DiffStatsComponent.createStatsPanel(changes)
 
         val contentPanel = BorderLayoutPanel().andTransparent()
@@ -48,12 +50,12 @@ class DiffAcceptedPanel(
         showCloseButton(false)
     }
 
-    private fun createFileLink(project: Project, filePath: String, name: String): ActionLink =
-        ActionLink(name) {
-            LocalFileSystem.getInstance().findFileByPath(filePath)?.let { vFile ->
-                FileEditorManager.getInstance(project).openFile(vFile, true)
+    private fun createFileLink(project: Project, file: VirtualFile): ActionLink =
+        ActionLink(file.name) {
+            ModelFileAccess.findProjectFile(project, file.path)?.let {
+                FileEditorManager.getInstance(project).openFile(it, true)
             }
-        }.apply { toolTipText = filePath }
+        }.apply { toolTipText = file.path }
 
     private fun createLeftPanel(fileLink: ActionLink, statsPanel: JPanel): JPanel =
         JPanel().apply {
@@ -70,6 +72,7 @@ class DiffAcceptedPanel(
         virtualFile: VirtualFile
     ): JPanel {
         val revertChangesLink = ActionLink(CodeGPTBundle.get("diff.acceptedPanel.revertChanges")) {
+            ModelFileAccess.requireAllowed(virtualFile)
             val contentFactory = DiffContentFactory.getInstance()
             val left = contentFactory.create(project, virtualFile)
             val right = contentFactory.create(project, before, virtualFile.fileType)
@@ -83,6 +86,7 @@ class DiffAcceptedPanel(
                 val revertAllButton =
                     DiffEditorState.createContextActionButton("Revert All", AllIcons.Actions.Redo) {
                         runWriteAction {
+                            ModelFileAccess.requireAllowed(virtualFile)
                             virtualFile.writeText(StringUtil.convertLineSeparators(before))
                         }
                     }

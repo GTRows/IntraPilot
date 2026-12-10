@@ -1,16 +1,20 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.core.agent.GraphAIAgentService
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.context.RollbackStrategy
+import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.ext.tool.ExitTool
+import ai.koog.agents.ext.tool.shell.ShellCommandConfirmation
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.features.tokenizer.feature.MessageTokenizer
-import ai.koog.agents.features.tracing.feature.Tracing
-import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
 import ai.koog.agents.snapshot.feature.Persistence
-import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.agents.snapshot.providers.filters.AgentCheckpointPredicateFilter
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.Message
@@ -19,12 +23,11 @@ import ai.koog.prompt.tokenizer.Tokenizer
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.EncodingManager
-import ee.carlrobert.codegpt.agent.clients.shouldStream
-import ee.carlrobert.codegpt.agent.strategy.CODE_AGENT_COMPRESSION
 import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.agent.strategy.buildHistoryTooBigPredicate
-import ee.carlrobert.codegpt.agent.tools.McpAgentToolMarker
+import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
+import ee.carlrobert.codegpt.agent.tools.*
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookManager
@@ -32,7 +35,7 @@ import ee.carlrobert.codegpt.settings.models.ModelSelection
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.BashPayload
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import ee.carlrobert.codegpt.util.ReasoningFrameTextAdapter
@@ -41,8 +44,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.nio.file.Files
-import java.nio.file.Paths
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
@@ -57,28 +58,17 @@ object ProxyAIAgent {
     private val logger = KotlinLogging.logger { }
 
     internal fun loadProjectInstructions(projectPath: String?): String? {
-        if (projectPath == null) return null
-        val projectRoot = Paths.get(projectPath)
-        if (!Files.exists(projectRoot)) return null
-
-        val proxyAiFile = projectRoot.resolve(INSTRUCTION_FILE_NAME)
-        if (Files.exists(proxyAiFile) && Files.isRegularFile(proxyAiFile)) {
-            try {
-                val content = Files.readString(proxyAiFile).trim()
-                if (content.isNotEmpty()) {
-                    return content
-                }
-            } catch (_: Exception) {
-                logger.warn { "Couldn't read $INSTRUCTION_FILE_NAME" }
-            }
-        }
-
-        return null
+        return runCatching {
+            val access = ProjectFileAccess(projectPath)
+            val path = access.resolve(INSTRUCTION_FILE_NAME, creating = true)
+            val snapshot = access.revision(path)
+            access.decode(snapshot.bytes).trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     internal fun createService(
         project: Project,
-        checkpointStorage: JVMFilePersistenceStorageProvider,
+        checkpointStorage: PersistenceStorageProvider<AgentCheckpointPredicateFilter>,
         provider: ServiceType,
         events: AgentEvents,
         sessionId: String,
@@ -91,8 +81,8 @@ object ProxyAIAgent {
         val projectInstructions = loadProjectInstructions(project.basePath)
         val pendingMessageQueue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
         val hookManager = HookManager(project)
-        val agentModel = service<ModelSettings>().getAgentModel()
-        val executor = AgentFactory.createExecutor(provider, events)
+        val agentModel = modelSelection.llmModel
+        val executor = AgentFactory.createExecutor(provider, events, selection = modelSelection)
         val toolRegistry = createToolRegistry(
             project = project,
             events = events,
@@ -108,7 +98,7 @@ object ProxyAIAgent {
                 pendingMessageQueue,
                 HistoryCompressionConfig(
                     isLimitExceeded = buildHistoryTooBigPredicate(computeAvailableInput(agentModel)),
-                    compressionStrategy = CODE_AGENT_COMPRESSION
+                    compressionStrategy = codeAgentCompression(executor)
                 ),
                 events,
                 sessionId,
@@ -139,11 +129,7 @@ object ProxyAIAgent {
             ),
             toolRegistry = toolRegistry
         ) {
-            if (ConfigurationSettings.getState().debugModeEnabled) {
-                install(Tracing) {
-                    addMessageProcessor(TraceFeatureMessageLogWriter(logger))
-                }
-            }
+
             install(Persistence) {
                 storage = checkpointStorage
                 enableAutomaticPersistence = true
@@ -214,7 +200,7 @@ object ProxyAIAgent {
                 }
 
                 onNodeExecutionFailed { ctx ->
-                    logger.error(ctx.throwable) { "Node execution failed: $ctx" }
+                    logger.error { "Agent node execution failed" }
                 }
 
                 onToolCallStarting { ctx ->
@@ -233,11 +219,7 @@ object ProxyAIAgent {
                             ?: runCatching {
                                 tool.decodeArgs(ctx.toolArgs, koogJsonSerializer)
                             }.getOrElse { ctx.toolArgs }
-                    val uiArgs = if (tool is McpAgentToolMarker && decodedArgs is JsonObject) {
-                        tool.toDisplayArgs(decodedArgs)
-                    } else {
-                        decodedArgs
-                    }
+                    val uiArgs = decodedArgs
                     events.onToolStarting(id, ctx.toolName, uiArgs)
                     ToolRunContext.set(sessionId, id)
                 }
@@ -251,7 +233,7 @@ object ProxyAIAgent {
 
                     val toolResult = ctx.toolResult
                     if (toolResult == null) {
-                        logger.warn { "Ignoring undefined tool result: $toolResult" }
+                        logger.warn { "Ignoring undefined tool result" }
                         return@onToolCallCompleted
                     }
 
@@ -290,11 +272,11 @@ object ProxyAIAgent {
                                 cause is CancellationException && cause !is TimeoutCancellationException
                             }
                     if (isCancellationError) {
-                        logger.debug { "Agent execution cancelled: $it" }
+                        logger.debug { "Agent execution cancelled" }
                         return@onAgentExecutionFailed
                     }
 
-                    logger.error(it.throwable) { "Agent execution failed: $it" }
+                    logger.error { "Agent execution failed" }
                     hookManager.executeHooksForEvent(
                         HookEventType.STOP,
                         mapOf(
@@ -311,22 +293,9 @@ object ProxyAIAgent {
     }
 
     private fun shouldStreamAgentToolLoop(provider: ServiceType): Boolean {
-        return when (provider) {
-            ServiceType.CUSTOM_OPENAI -> {
-                val selectedModel =
-                    service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT)
-                val selectedServiceId = selectedModel.serviceId
-                val selectedService = service<CustomServicesSettings>().state.services
-                    .firstOrNull { it.id == selectedServiceId }
-                selectedService?.chatCompletionSettings?.shouldStream() == true
-            }
-
-            ServiceType.OLLAMA,
-            ServiceType.GOOGLE -> false
-
-            else -> true
-        }
+        return ee.carlrobert.codegpt.agent.clients.shouldStreamCustomOpenAI(FeatureType.AGENT)
     }
+
 
     private fun createToolRegistry(
         project: Project,
@@ -334,16 +303,25 @@ object ProxyAIAgent {
         sessionId: String,
         parentModelSelection: ModelSelection,
         hookManager: HookManager
-    ): ToolRegistry = BuiltInToolRegistry.createMainAgentRegistry(
-        project = project,
-        events = events,
-        sessionId = sessionId,
-        parentModelSelection = parentModelSelection,
-        hookManager = hookManager,
-        standardApproval = approvalHandler(events),
-        writeApproval = writeApprovalHandler(events),
-        genericApproval = genericApprovalHandler(events)
-    )
+    ): ToolRegistry {
+        val workingDirectory = project.basePath ?: System.getProperty("user.dir")
+        val standardApproval = approvalHandler(events)
+        val writeApproval = writeApprovalHandler(events)
+        val genericApproval = genericApprovalHandler(events)
+        return ToolRegistry {
+            tool(ReadTool(project, sessionId, hookManager))
+            tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
+            tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
+            tool(TodoWriteTool(project, sessionId, hookManager))
+            tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))
+            tool(ExitTool)
+            tool(IntelliJSearchTool(project, sessionId, hookManager))
+            tool(DiagnosticsTool(project, sessionId, hookManager))
+            tool(LoadSkillTool(project, sessionId, hookManager, approve = genericApproval))
+
+            tool(TaskTool(project, sessionId, parentModelSelection, events, hookManager))
+        }
+    }
 
     private fun approvalHandler(events: AgentEvents): suspend (String, String) -> Boolean =
         approvalHandler(events, ToolSpecs::approvalTypeFor)
@@ -367,7 +345,7 @@ object ProxyAIAgent {
         return { name, details ->
             safeApprove(
                 events = events,
-                request = ToolApprovalRequest(
+                request = ToolApprovalRequest.fromDetails(
                     approvalType(name),
                     "Allow $name?",
                     details
@@ -377,12 +355,19 @@ object ProxyAIAgent {
         }
     }
 
+
     private suspend fun safeApprove(
         events: AgentEvents,
         request: ToolApprovalRequest,
         fallback: Boolean
     ): Boolean {
-        return runCatching { events.approveToolCall(request) }.getOrDefault(fallback)
+        return try {
+            events.approveToolCall(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            fallback
+        }
     }
 
     private fun computeAvailableInput(model: LLModel): Long {

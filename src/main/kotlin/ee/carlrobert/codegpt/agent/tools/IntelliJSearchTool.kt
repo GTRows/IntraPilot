@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -11,7 +13,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.guessProjectDir
+import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -20,21 +22,27 @@ import com.intellij.psi.*
 import com.intellij.psi.codeStyle.NameUtil
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.GlobalSearchScopesCore
+import com.intellij.psi.search.PsiShortNamesCache
+import com.intellij.psi.search.searches.MethodReferencesSearch
+import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.util.Processor
 import com.intellij.util.concurrency.AppExecutorUtil
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.truncateToolResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.Serializable
-import java.nio.file.Paths
 import kotlin.time.Duration.Companion.seconds
 
-/**
- * Enhanced search tool using IntelliJ's native SearchService and FindModel.
- */
 class IntelliJSearchTool(
     private val project: Project,
     sessionId: String,
@@ -45,16 +53,10 @@ class IntelliJSearchTool(
     resultClass = Result::class,
     name = NAME,
     description = """
-        Search Everywhere-style name search (files, classes, symbols).
-        
-        Features:
-        - Uses the same models as Goto File/Class/Symbol
-        - Respects scope (project/all) and de-duplicates results
-        - Optimized with NameUtil's MinusculeMatcher like the IDE
-        
-        Notes:
-        - This is a name-oriented search, not content search
-        - For content search, use the Grep tool instead
+        Search the current project. Use mode 'names' (default) for file, class, and symbol names.
+        Use mode 'text' for literal text in saved project files, such as routes and error messages.
+        Use mode 'callers' with an exact Java method name to find IntelliJ-resolved references and their enclosing methods.
+        Text search returns at most one match per line. Provide a path to narrow the search.
     """.trimIndent(),
     hookManager = hookManager,
     sessionId = sessionId,
@@ -70,54 +72,44 @@ class IntelliJSearchTool(
     @Serializable
     data class Args(
         @property:LLMDescription(
-            "The text or pattern to search for"
+            "The name or literal text to search for, up to 200 characters"
         )
         val pattern: String,
 
         @property:LLMDescription(
-            "Search scope: 'project', 'module', 'directory', 'file', or 'custom'"
+            "Search scope: 'project', 'module', 'directory', or 'file'"
         )
         val scope: String? = null,
 
         @property:LLMDescription(
-            "File or directory to search in. If not specified, uses project scope."
+            "Optional project-relative file or directory to search in"
         )
         val path: String? = null,
 
         @property:LLMDescription(
-            "File type filter (e.g., 'java', 'kotlin', 'js', 'py')"
+            "File extension filter, such as 'java', 'kt', 'js', or 'py'"
         )
         val fileType: String? = null,
 
         @property:LLMDescription(
-            "Search context: 'ANY', 'IN_CODE', 'IN_COMMENTS', 'IN_STRING_LITERALS', 'EXCEPT_COMMENTS', 'EXCEPT_STRING_LITERALS'"
-        )
-        val context: String? = null,
-
-        @property:LLMDescription(
-            "Case sensitive search. Default: false"
+            "Match letter case in text mode. Default: false"
         )
         val caseSensitive: Boolean? = null,
 
         @property:LLMDescription(
-            "Regular expression search. Default: false"
-        )
-        val regex: Boolean? = null,
-
-        @property:LLMDescription(
-            "Whole word search. Default: false"
-        )
-        val wholeWords: Boolean? = null,
-
-        @property:LLMDescription(
-            "Output mode: 'content', 'files_with_matches', 'count'"
+            "Output mode: 'content', 'files_with_matches', or 'count' of returned matches"
         )
         val outputMode: String? = null,
 
         @property:LLMDescription(
             "Maximum number of results to return"
         )
-        val limit: Int? = null
+        val limit: Int? = null,
+
+        @property:LLMDescription(
+            "Use 'names' for symbols, 'text' for literal file contents, or 'callers' for references to an exact Java method name"
+        )
+        val mode: String = "names"
     )
 
     @Serializable
@@ -140,27 +132,49 @@ class IntelliJSearchTool(
 
     override suspend fun doExecute(args: Args): Result {
         try {
+            currentCoroutineContext().ensureActive()
+            require(args.pattern.isNotBlank() && args.pattern.length <= MAX_CONTEXT_CHARS) {
+                "Search pattern must contain 1 to 200 characters."
+            }
+            val mode = args.mode.lowercase()
+            require(mode in setOf("names", "text", "callers")) {
+                "Search mode must be 'names', 'text', or 'callers'."
+            }
             val maxResults = (args.limit ?: 10).coerceIn(1, 50)
             val matches = withTimeout(5.seconds) {
                 withContext(Dispatchers.IO) {
                     ProgressManager.checkCanceled()
-                    val scope = createSearchScope(args, project)
-                    ReadAction
+                    val target = args.path?.let { requireNotNull(resolvePath(it)) { "Search path was not found." } }
+                    val searchContext = currentCoroutineContext()
+                    val checkCancelled = {
+                        searchContext.ensureActive()
+                        ProgressManager.checkCanceled()
+                    }
+                    val promise = ReadAction
                         .nonBlocking<List<SearchMatch>> {
-                            ProgressManager.checkCanceled()
-                            searchEverywhere(args.pattern, scope, maxResults)
+                            checkCancelled()
+                            val scope = createSearchScope(args, target)
+                            when (mode) {
+                                "text" -> searchText(args, target, scope, maxResults, checkCancelled)
+                                "callers" -> findMethodCallers(args, scope, maxResults, checkCancelled)
+                                else -> searchEverywhere(args, scope, maxResults, checkCancelled)
+                            }
                         }
                         .inSmartMode(project)
                         .expireWith(project)
                         .submit(AppExecutorUtil.getAppExecutorService())
-                        .get()
+                    suspendCancellableCoroutine<List<SearchMatch>> { continuation ->
+                        continuation.invokeOnCancellation { promise.cancel(true) }
+                        promise.onSuccess { continuation.resume(it) }
+                        promise.onError { continuation.resumeWithException(it) }
+                    }
                 }
             }
             val output = formatOutput(matches, args)
 
             return Result(
                 pattern = args.pattern,
-                scope = args.scope ?: "project",
+                scope = args.scope ?: args.path ?: "project",
                 totalMatches = matches.size,
                 matches = matches,
                 output = output
@@ -173,6 +187,8 @@ class IntelliJSearchTool(
                 matches = emptyList(),
                 output = "Search timed out. Try a more specific pattern or lower scope."
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             return Result(
                 pattern = args.pattern,
@@ -197,44 +213,145 @@ class IntelliJSearchTool(
         )
     }
 
-    private fun createSearchScope(args: Args, project: Project): GlobalSearchScope {
-        return when (args.scope?.lowercase()) {
-            "project" -> GlobalSearchScope.projectScope(project)
-            "all", "everything", "anywhere" -> GlobalSearchScope.allScope(project)
-            "directory" -> {
-                val vf = args.path?.let { resolvePath(it) }
-                if (vf != null && vf.isDirectory) GlobalSearchScopesCore.directoriesScope(
-                    project,
-                    true,
-                    vf
-                )
-                else GlobalSearchScope.projectScope(project)
+    private fun createSearchScope(args: Args, target: VirtualFile?): GlobalSearchScope {
+        val scope = args.scope?.lowercase()
+        require(scope == null || scope in setOf("project", "module", "directory", "file", "all", "everything", "anywhere")) {
+            "Search scope must be 'project', 'module', 'directory', or 'file'."
+        }
+        if (target != null) {
+            require(scope != "file" || !target.isDirectory) { "Search path must be a file." }
+            require(scope != "directory" || target.isDirectory) { "Search path must be a directory." }
+            return if (target.isDirectory) {
+                GlobalSearchScopesCore.directoriesScope(project, true, target)
+            } else {
+                GlobalSearchScope.filesScope(project, listOf(target))
             }
+        }
 
-            "file" -> {
-                val vf = args.path?.let { resolvePath(it) }
-                if (vf != null && !vf.isDirectory) GlobalSearchScope.filesScope(project, listOf(vf))
-                else GlobalSearchScope.projectScope(project)
-            }
-
+        return when (scope) {
+            "directory", "file" -> error("Search path is required.")
             "module" -> {
-                val roots = ProjectRootManager.getInstance(project).contentRoots
-                if (roots.isNotEmpty()) {
-                    GlobalSearchScopesCore.directoriesScope(project, true, *roots)
-                } else GlobalSearchScope.projectScope(project)
+                val access = ProjectFileAccess(project.basePath)
+                val roots = ProjectRootManager.getInstance(project).contentRoots.filter { root ->
+                    root.path == project.basePath || runCatching { access.resolve(root.path) }.isSuccess
+                }.toTypedArray()
+                require(roots.isNotEmpty()) { "Search module roots are unavailable." }
+                GlobalSearchScopesCore.directoriesScope(project, true, *roots)
             }
 
             else -> GlobalSearchScope.projectScope(project)
         }
     }
 
-    private fun searchEverywhere(
-        pattern: String,
+    private fun searchText(
+        args: Args,
+        target: VirtualFile?,
         scope: GlobalSearchScope,
-        limit: Int?
+        limit: Int,
+        checkCancelled: () -> Unit
+    ): List<SearchMatch> {
+        val access = ProjectFileAccess(project.basePath)
+        val settings = project.service<ProxyAISettingsService>()
+        val matches = mutableListOf<SearchMatch>()
+
+        fun visit(file: VirtualFile): Boolean {
+            checkCancelled()
+            if (file.isDirectory || !file.isInLocalFileSystem || !scope.contains(file) ||
+                !matchesFileType(file, args.fileType) || settings.isPathIgnored(file.path)
+            ) return true
+
+            val content = runCatching {
+                val path = access.resolve(file.path)
+                if (file.fileType.isBinary) return true
+                val revision = access.revision(path)
+                if (!revision.exists) return true
+                access.decode(revision.bytes)
+            }.getOrNull() ?: return true
+
+            for ((lineIndex, line) in content.lineSequence().withIndex()) {
+                checkCancelled()
+                val column = line.indexOf(args.pattern, ignoreCase = args.caseSensitive != true)
+                if (column < 0) continue
+                val contextStart = (column - MAX_CONTEXT_CHARS / 2).coerceAtLeast(0)
+                matches.add(
+                    SearchMatch(
+                        file.path,
+                        lineIndex + 1,
+                        column,
+                        line.substring(column, minOf(column + args.pattern.length, column + MAX_CONTEXT_CHARS)),
+                        line.substring(contextStart, minOf(line.length, contextStart + MAX_CONTEXT_CHARS))
+                    )
+                )
+                if (matches.size == limit) return false
+                if (args.outputMode.equals("files_with_matches", ignoreCase = true)) break
+            }
+            return true
+        }
+
+        val index = ProjectFileIndex.getInstance(project)
+        when {
+            target == null -> index.iterateContent(::visit)
+            target.isDirectory -> index.iterateContentUnderDirectory(target, ::visit)
+            else -> visit(target)
+        }
+        return matches
+    }
+
+    private fun findMethodCallers(
+        args: Args,
+        scope: GlobalSearchScope,
+        limit: Int,
+        checkCancelled: () -> Unit
+    ): List<SearchMatch> {
+        val name = args.pattern.trim()
+        require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "An exact Java method name is required." }
+        val locations = linkedMapOf<Triple<String, Int?, Int?>, SearchMatch>()
+        val paths = ProjectFileAccess(project.basePath)
+        val settings = project.service<ProxyAISettingsService>()
+        val methods = PsiShortNamesCache.getInstance(project).getMethodsByName(name, scope)
+        for (method in methods) {
+            checkCancelled()
+            val declaration = method.containingFile?.virtualFile ?: continue
+            if (runCatching { paths.resolve(declaration.path) }.isFailure || settings.isPathIgnored(declaration.path)) continue
+
+            MethodReferencesSearch.search(method, scope, true).forEach(Processor<PsiReference> { reference ->
+                checkCancelled()
+                val element = reference.element
+                val file = element.containingFile
+                val virtualFile = file?.virtualFile
+                if (virtualFile == null || !virtualFile.isInLocalFileSystem ||
+                    !matchesFileType(virtualFile, args.fileType) ||
+                    runCatching { paths.resolve(virtualFile.path) }.isFailure ||
+                    settings.isPathIgnored(virtualFile.path)
+                ) return@Processor true
+
+                val offset = element.textRange.startOffset + reference.rangeInElement.startOffset
+                val document = PsiDocumentManager.getInstance(project).getDocument(file)
+                val (line, column) = computeLineCol(document, offset)
+                val caller = PsiTreeUtil.getParentOfType(element, PsiMethod::class.java)
+                val owner = listOfNotNull(caller?.containingClass?.qualifiedName, caller?.name).joinToString(".")
+                val label = owner.takeIf { it.isNotBlank() }?.let { "$it references $name" } ?: "Reference to $name"
+                val key = Triple(virtualFile.path, line, column)
+                locations.putIfAbsent(key, SearchMatch(virtualFile.path, line, column, label, getContextText(file, offset)))
+                locations.size < limit
+            })
+            if (locations.size >= limit) break
+        }
+        return locations.values.toList()
+    }
+
+    private fun matchesFileType(file: VirtualFile, extension: String?): Boolean =
+        extension.isNullOrBlank() || file.extension.equals(extension.trim().removePrefix("."), ignoreCase = true)
+
+    private fun searchEverywhere(
+        args: Args,
+        scope: GlobalSearchScope,
+        limit: Int?,
+        checkCancelled: () -> Unit
     ): List<SearchMatch> {
         val results = mutableListOf<SearchMatch>()
         val max = (limit ?: 10).coerceAtLeast(1)
+        val pattern = args.pattern
 
         val tokens = pattern.split(Regex("[^A-Za-z0-9]+")).filter { it.isNotBlank() }
         val tokenMatchers = if (tokens.isEmpty()) {
@@ -244,6 +361,7 @@ class IntelliJSearchTool(
         }
 
         fun addFromModel(model: ChooseByNameModel) {
+            checkCancelled()
             val names: Array<String> = when (model) {
                 is GotoFileModel -> model.getNames(true)
                 is GotoClassModel2 -> model.getNames(true)
@@ -252,11 +370,13 @@ class IntelliJSearchTool(
             }
 
             val ranked = names.mapNotNull { name ->
+                checkCancelled()
                 val degree = tokenMatchers.maxOfOrNull { it.matchingDegree(name) } ?: Int.MIN_VALUE
                 if (degree != Int.MIN_VALUE) name to degree else null
-            }.sortedByDescending { it.second }
+            }.sortedByDescending { checkCancelled(); it.second }
 
             for ((name, _) in ranked) {
+                checkCancelled()
                 val elements = when (model) {
                     is GotoFileModel -> model.getElementsByName(name, true, name)
                     is GotoClassModel2 -> model.getElementsByName(name, true, name)
@@ -265,10 +385,15 @@ class IntelliJSearchTool(
                 }.filterIsInstance<PsiElement>()
 
                 for (psi in elements) {
+                    checkCancelled()
                     val target = psi.navigationElement ?: psi
                     val psiFile = target.containingFile
                     val vf = psiFile?.virtualFile
-                    if (vf != null && !scope.contains(vf)) continue
+                    if (vf == null || !vf.isInLocalFileSystem || !scope.contains(vf)) continue
+                    if (!matchesFileType(vf, args.fileType)) continue
+                    if (runCatching { ProjectFileAccess(project.basePath).resolve(vf.path) }.isFailure) continue
+                    val svc = project.service<ProxyAISettingsService>()
+                    if (svc.isPathIgnored(vf.path)) continue
 
                     val offset = when (target) {
                         is PsiNameIdentifierOwner -> target.nameIdentifier?.textOffset
@@ -283,8 +408,6 @@ class IntelliJSearchTool(
                     val context = if (psiFile != null) getContextText(psiFile, offset) else null
 
                     val displayFile = vf?.path ?: (psiFile?.name ?: psi.toString())
-                    val svc = project.service<ProxyAISettingsService>()
-                    if (vf?.path != null && svc.isPathIgnored(vf.path)) continue
 
                     results.add(
                         SearchMatch(
@@ -321,20 +444,9 @@ class IntelliJSearchTool(
     }
 
     private fun resolvePath(relativeOrAbsolute: String): VirtualFile? {
-        val fs = LocalFileSystem.getInstance()
-        if (Paths.get(relativeOrAbsolute).isAbsolute) {
-            return fs.findFileByPath(relativeOrAbsolute)
-        }
-        val base = project.basePath
-        if (base != null) {
-            val abs = Paths.get(base).resolve(relativeOrAbsolute).normalize().toString()
-            fs.findFileByPath(abs)?.let { return it }
-        }
-        val projDir = guessProjectDir()
-        return projDir?.findFileByRelativePath(relativeOrAbsolute)
+        val path = ProjectFileAccess(project.basePath).resolve(relativeOrAbsolute)
+        return LocalFileSystem.getInstance().findFileByPath(path.toString().replace('\\', '/'))
     }
-
-    private fun guessProjectDir(): VirtualFile? = project.guessProjectDir()
 
     private fun getContextText(psiFile: PsiFile?, offset: Int): String? {
         if (psiFile == null) return null
@@ -344,7 +456,7 @@ class IntelliJSearchTool(
         val lineStart = document.getLineStartOffset(lineNumber)
         val lineEnd = document.getLineEndOffset(lineNumber)
 
-        return document.getText(TextRange(lineStart, lineEnd)).trim()
+        return document.getText(TextRange(lineStart, minOf(lineEnd, lineStart + MAX_CONTEXT_CHARS))).trim()
     }
 
     private fun formatOutput(matches: List<SearchMatch>, args: Args): String {
@@ -406,7 +518,7 @@ class IntelliJSearchTool(
                 appendLine(limitedOutput)
                 if (truncatedInfo.isNotEmpty()) appendLine(truncatedInfo.trim())
             } else {
-                appendLine("No matches found.")
+                appendLine(raw.ifBlank { "No matches found." })
             }
         }.trimEnd()
         return s.truncateToolResult()

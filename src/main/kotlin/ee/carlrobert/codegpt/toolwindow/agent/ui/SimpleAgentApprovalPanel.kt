@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
@@ -44,7 +47,7 @@ class SimpleAgentApprovalPanel(
             layout = FlowLayout(FlowLayout.LEFT, 0, 0)
             isOpaque = false
         }
-        header.add(JBLabel(Icons.MCP))
+        header.add(JBLabel(Icons.DefaultSmall))
         header.add(Box.createHorizontalStrut(8))
         header.add(JBLabel(title).apply {
             font = JBUI.Fonts.label().asBold()
@@ -66,18 +69,17 @@ class SimpleAgentApprovalPanel(
             layout = FlowLayout(FlowLayout.LEFT, 0, 0)
             isOpaque = false
         }
-        actions.add(ActionLink("Accept") { approve(false) })
+        actions.add(ActionLink(CodeGPTBundle.get("ui.approval.accept")) { approve(false) })
         actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
-        actions.add(ActionLink("Always accept for this session") { approve(true) })
         actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
-        actions.add(ActionLink("Reject") { reject() })
+        actions.add(ActionLink(CodeGPTBundle.get("ui.approval.reject")) { reject() })
         content.add(actions)
 
         add(content, BorderLayout.CENTER)
     }
 
     private fun approve(auto: Boolean) {
-        onApprove(auto)
+        onApprove(false)
         removeSelf()
     }
 

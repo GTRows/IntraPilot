@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 import com.intellij.diff.util.DiffUtil
@@ -58,7 +60,9 @@ class EditApprovalPanel(
                 row { label(request.title).bold() }
 
                 row {
-                    label(request.details).applyToComponent {
+                    label("").applyToComponent {
+                        putClientProperty("html.disable", true)
+                        text = request.details
                         foreground = JBUI.CurrentTheme.Label.disabledForeground()
                     }
                 }
@@ -93,7 +97,6 @@ class EditApprovalPanel(
                     label(" | ").applyToComponent {
                         foreground = JBUI.CurrentTheme.Label.disabledForeground()
                     }
-                    link("Always accept for this session") { approve(true) }
                     label(" | ").applyToComponent {
                         foreground = JBUI.CurrentTheme.Label.disabledForeground()
                     }
@@ -109,25 +112,9 @@ class EditApprovalPanel(
     private fun createInlineDiffComponent(): JComponent? {
         val payload = request.payload ?: return null
 
-        val (path, current, proposed) = when (payload) {
+        val (current, proposed) = when (payload) {
             is EditPayload -> {
-                val normalizedPath = try {
-                    Paths.get(payload.filePath).normalize().toString()
-                } catch (_: Exception) {
-                    payload.filePath
-                }
-                val currentContent = getFileContentWithFallback(normalizedPath)
-                val proposedContent = if (!payload.proposedContent.isNullOrBlank()) {
-                    payload.proposedContent
-                } else {
-                    applyStringReplacement(
-                        currentContent,
-                        payload.oldString,
-                        payload.newString,
-                        payload.replaceAll
-                    )
-                }
-                Triple(normalizedPath, currentContent, proposedContent)
+                payload.beforeContent to payload.proposedContent
             }
 
             else -> return null
@@ -136,29 +123,15 @@ class EditApprovalPanel(
         val (insRaw, delRaw, changed) = lineDiffStats(current, proposed)
         diffCounts = Triple(insRaw, delRaw, changed)
 
-        val vfs = LocalFileSystem.getInstance().refreshAndFindFileByPath(path)
-        val language = vfs?.extension ?: "text"
-        return buildDiffEditor(current, proposed, language, path)
+        return buildDiffEditor(current, proposed)
     }
 
     private fun buildDiffEditor(
         current: String,
-        proposed: String,
-        language: String,
-        path: String
+        proposed: String
     ): JComponent {
-        val segment = ReplaceWaiting(current, proposed, language, path)
-        val editor = ChatEditorFactory.createEditor(project, segment)
-        ResponseEditorPanel.RESPONSE_EDITOR_DIFF_VIEWER_KEY.get(editor)?.let { viewer ->
-            val rightDoc = viewer.getDocument(Side.RIGHT)
-            if (DiffUtil.executeWriteCommand(rightDoc, project, "Update proposed") {
-                    rightDoc.setText(StringUtil.convertLineSeparators(proposed))
-                    viewer.scheduleRediff()
-                }) {
-                viewer.rediff(true)
-            }
-        }
-        ChatEditorFactory.configureEditor(editor, headerComponent = null)
+        val editor = ChatEditorFactory.createApprovalDiffEditor(project, current, proposed)
+        ChatEditorFactory.configureEditor(editor, headerComponent = null, approvalPreview = true)
         val comp = editor.component
         comp.border =
             JBUI.Borders.customLine(JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground())
@@ -167,7 +140,7 @@ class EditApprovalPanel(
     }
 
     private fun approve(auto: Boolean) {
-        onApprove(auto)
+        onApprove(false)
         removeSelf()
     }
 

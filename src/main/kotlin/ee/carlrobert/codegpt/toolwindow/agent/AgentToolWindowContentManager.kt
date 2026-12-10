@@ -1,6 +1,8 @@
-// Modified for IntraPilot; see NOTICE.
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -12,12 +14,13 @@ import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
 import ee.carlrobert.codegpt.conversations.Conversation
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import ai.koog.prompt.message.Message as PromptMessage
 
 @Service(Service.Level.PROJECT)
 class AgentToolWindowContentManager(private val project: Project) : Disposable {
 
-    private val activeSessions = mutableMapOf<String, AgentSession>()
+    private val activeSessions = ConcurrentHashMap<String, AgentSession>()
     private val tabPanels = mutableMapOf<String, AgentToolWindowTabPanel>()
     private val autoApprovedSessions = mutableSetOf<String>()
     private val tabbedPane = AgentToolWindowTabbedPane(project)
@@ -33,11 +36,20 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         return tabbedPane
     }
 
-    fun createNewAgentTab(select: Boolean = true): AgentToolWindowTabPanel {
-        return createNewAgentTab(AgentSession(UUID.randomUUID().toString(), Conversation()), select)
+    @JvmOverloads
+    fun createNewAgentTab(select: Boolean = true, temporary: Boolean = false): AgentToolWindowTabPanel {
+        val conversation = Conversation().apply { isTemporary = temporary }
+        val session = AgentSession(UUID.randomUUID().toString(), conversation)
+        return createNewAgentTab(session, select)
     }
 
+    internal fun getTemporaryStorage(agentId: String) =
+        activeSessions[agentId.removePrefix(AgentSession.TEMPORARY_AGENT_PREFIX)]?.temporaryCheckpointStorage
+
     fun createNewAgentTab(session: AgentSession, select: Boolean = true): AgentToolWindowTabPanel {
+        if (session.conversation.isTemporary && session.displayName.isBlank()) {
+            session.displayName = CodeGPTBundle.get("ui.agent.temporaryAgent")
+        }
         val tabPanel = AgentToolWindowTabPanel(project, session)
         activeSessions[session.sessionId] = session
         tabPanels[session.sessionId] = tabPanel
@@ -67,11 +79,11 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     }
 
     private fun selectAgentTab() {
-        val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("IntraPilot") ?: return
+        val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("ProxyAI") ?: return
         toolWindow.show()
 
         val contentManager = toolWindow.contentManager
-        val agentContent = contentManager.contents.firstOrNull { it.tabName == "Agent" }
+        val agentContent = contentManager.contents.firstOrNull { it.component is AgentToolWindowPanel }
             ?: contentManager.getContent(0)
         if (agentContent != null) {
             contentManager.setSelectedContent(agentContent)

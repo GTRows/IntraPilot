@@ -1,11 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.actions
 
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vcs.changes.Change
 import com.intellij.openapi.ui.Messages
 import com.intellij.vcs.commit.CommitWorkflowUi
 import ee.carlrobert.codegpt.completions.CommitMessageCompletionParameters
-import ee.carlrobert.codegpt.completions.CompletionService
 import ee.carlrobert.codegpt.settings.prompts.CommitMessageTemplate
 
 class GenerateCommitMessageWithAdditionalInputAction : BaseCommitWorkflowAction() {
@@ -17,7 +19,8 @@ class GenerateCommitMessageWithAdditionalInputAction : BaseCommitWorkflowAction(
     override fun performAction(
         project: Project,
         commitWorkflowUi: CommitWorkflowUi,
-        gitDiff: String
+        gitDiff: String,
+        includedChanges: List<Change>,
     ) {
         val userInput = Messages.showMultilineInputDialog(
             project,
@@ -30,12 +33,11 @@ class GenerateCommitMessageWithAdditionalInputAction : BaseCommitWorkflowAction(
         if (userInput != null) {
             val systemPrompt =
                 project.getService(CommitMessageTemplate::class.java).getSystemPrompt()
-            service<CompletionService>().getCommitMessage(
+            CommitMessageEventListener(project, commitWorkflowUi).submit(
                 CommitMessageCompletionParameters(
                     gitDiff,
                     "$systemPrompt\n\nUser input: $userInput"
-                ),
-                CommitMessageEventListener(project, commitWorkflowUi)
+                )
             )
         }
     }

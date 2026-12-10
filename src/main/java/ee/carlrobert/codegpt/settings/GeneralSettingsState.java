@@ -1,12 +1,52 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings;
 
+import ee.carlrobert.codegpt.CodeGPTBundle;
 import ee.carlrobert.codegpt.settings.service.ServiceType;
+import org.jetbrains.annotations.PropertyKey;
 
 public class GeneralSettingsState {
+
+  public static final int MIN_CHAT_FONT_SIZE_OFFSET = -4;
+  public static final int MAX_CHAT_FONT_SIZE_OFFSET = 8;
 
   private String displayName = "";
   private String avatarBase64 = "";
   private ServiceType selectedService = null;
+  private int chatFontSizeOffset;
+  private ResponseLanguage responseLanguage = ResponseLanguage.ENGLISH;
+
+  public enum ResponseLanguage {
+    ENGLISH("ui.settings.english", "Reply in English"),
+    TURKISH("ui.settings.turkish", "Reply in Turkish"),
+    MATCH_PROMPT("ui.settings.matchPrompt", "Reply in the language of the latest user request");
+
+    private final @PropertyKey(resourceBundle = "messages.codegpt") String labelKey;
+    private final String instruction;
+
+    ResponseLanguage(@PropertyKey(resourceBundle = "messages.codegpt") String labelKey, String instruction) {
+      this.labelKey = labelKey;
+      this.instruction = instruction;
+    }
+
+    public String instruction() {
+      return instruction + " unless the user explicitly asks for another language. Preserve code identifiers verbatim.";
+    }
+
+    @Override
+    public String toString() {
+      return CodeGPTBundle.get(labelKey);
+    }
+  }
+
+  public ResponseLanguage getResponseLanguage() {
+    return responseLanguage;
+  }
+
+  public void setResponseLanguage(ResponseLanguage language) {
+    responseLanguage = language == null ? ResponseLanguage.ENGLISH : language;
+  }
 
   public String getDisplayName() {
     if (displayName == null || displayName.isEmpty()) {
@@ -37,5 +77,13 @@ public class GeneralSettingsState {
 
   public void setSelectedService(ServiceType selectedService) {
     this.selectedService = selectedService;
+  }
+
+  public int getChatFontSizeOffset() {
+    return chatFontSizeOffset;
+  }
+
+  public void setChatFontSizeOffset(int offset) {
+    chatFontSizeOffset = Math.clamp(offset, MIN_CHAT_FONT_SIZE_OFFSET, MAX_CHAT_FONT_SIZE_OFFSET);
   }
 }

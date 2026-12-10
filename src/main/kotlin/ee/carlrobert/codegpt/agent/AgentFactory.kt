@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.core.agent.AIAgent
@@ -15,6 +17,7 @@ import ai.koog.agents.core.feature.handler.tool.ToolCallCompletedContext
 import ai.koog.agents.core.feature.handler.tool.ToolCallStartingContext
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.ext.tool.ExitTool
 import ai.koog.agents.ext.tool.shell.ShellCommandConfirmation
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.features.tokenizer.feature.MessageTokenizer
@@ -22,8 +25,6 @@ import ai.koog.agents.features.tokenizer.feature.tokenizer
 import ai.koog.prompt.dsl.Prompt
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.clients.LLMClient
-import ai.koog.prompt.executor.clients.anthropic.AnthropicParams
-import ai.koog.prompt.executor.clients.anthropic.models.AnthropicThinking
 import ai.koog.prompt.executor.clients.openai.OpenAIResponsesParams
 import ai.koog.prompt.executor.clients.openai.base.models.ReasoningEffort
 import ai.koog.prompt.executor.clients.openai.models.ReasoningConfig
@@ -40,8 +41,9 @@ import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.clients.RetryingPromptExecutor
-import ee.carlrobert.codegpt.agent.credits.extractCreditsSnapshot
-import ee.carlrobert.codegpt.agent.tools.BashCommandConfirmationHandler
+import ee.carlrobert.codegpt.agent.strategy.discardPrematureAgentExit
+import ee.carlrobert.codegpt.agent.strategy.resolveAgentExit
+import ee.carlrobert.codegpt.agent.tools.*
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.settings.models.LLMClientFactory
 import ee.carlrobert.codegpt.settings.models.ModelSelection
@@ -50,7 +52,6 @@ import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.settings.skills.SkillPromptFormatter
-import ee.carlrobert.codegpt.toolwindow.agent.AgentCreditsEvent
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
@@ -58,8 +59,6 @@ import kotlin.time.Duration.Companion.seconds
 object AgentFactory {
 
     private const val MAX_AGENT_ITERATIONS = 250
-    private const val ANTHROPIC_MIN_THINKING_BUDGET = 512
-    private const val ANTHROPIC_DEFAULT_THINKING_BUDGET = 2_048
 
     fun createAgent(
         agentType: AgentType,
@@ -71,8 +70,7 @@ object AgentFactory {
         onAgentToolCallStarting: ((eventContext: ToolCallStartingContext) -> Unit)? = null,
         onAgentToolCallCompleted: ((eventContext: ToolCallCompletedContext) -> Unit)? = null,
         extraBehavior: String? = null,
-        toolOverrides: Set<ToolName>? = null,
-        onCreditsAvailable: ((AgentCreditsEvent) -> Unit)? = null,
+        toolOverrides: Set<SubagentTool>? = null,
         tokenCounter: AtomicLong? = null,
         events: AgentEvents? = null,
         hookManager: HookManager
@@ -82,9 +80,8 @@ object AgentFactory {
             sessionId,
             onAgentToolCallStarting,
             onAgentToolCallCompleted,
-            onCreditsAvailable
         )
-        val executor = createExecutor(provider, events)
+        val executor = createExecutor(provider, events, selection = modelSelection)
         val agentModel = modelSelection?.llmModel ?: service<ModelSettings>().getAgentModel()
         return when (agentType) {
             AgentType.GENERAL_PURPOSE -> createGeneralPurposeAgent(
@@ -126,7 +123,6 @@ object AgentFactory {
         approveToolCall: (suspend (name: String, details: String) -> Boolean)? = null,
         onAgentToolCallStarting: ((eventContext: ToolCallStartingContext) -> Unit)? = null,
         onAgentToolCallCompleted: ((eventContext: ToolCallCompletedContext) -> Unit)? = null,
-        onCreditsAvailable: ((AgentCreditsEvent) -> Unit)? = null,
         tokenCounter: AtomicLong? = null,
         hookManager: HookManager,
     ): AIAgent<String, String> {
@@ -135,12 +131,11 @@ object AgentFactory {
             sessionId,
             onAgentToolCallStarting,
             onAgentToolCallCompleted,
-            onCreditsAvailable
         )
-        val executor = createExecutor(provider)
+        val executor = createExecutor(provider, selection = modelSelection)
         val agentModel = modelSelection?.llmModel ?: service<ModelSettings>().getAgentModel()
 
-        val selected = ToolName.parse(toolNames)
+        val selected = SubagentTool.parse(toolNames)
         val registry = createToolRegistry(
             project,
             sessionId,
@@ -188,9 +183,13 @@ object AgentFactory {
     fun createExecutor(
         provider: ServiceType,
         events: AgentEvents? = null,
-        featureType: FeatureType = FeatureType.AGENT
+        featureType: FeatureType = FeatureType.AGENT,
+        selection: ModelSelection? = null
     ): PromptExecutor {
-        val llmClient = LLMClientFactory.createClient(provider, featureType)
+        val llmClient = LLMClientFactory.createClient(provider, featureType, selection)
+        if (featureType == FeatureType.AGENT && events != null && llmClient is CustomOpenAILLMClient) {
+            llmClient.observeThinking(events::onThinkingDelta)
+        }
         val policy = RetryingPromptExecutor.RetryPolicy(
             maxAttempts = 5,
             initialDelay = 1.seconds,
@@ -230,21 +229,9 @@ object AgentFactory {
     }
 
     private fun Prompt.withReasoningParams(model: LLModel): Prompt {
-        val params = when (model.provider) {
-            LLMProvider.OpenAI -> params.withOpenAIReasoning()
-            CustomOpenAILLMClient.CustomOpenAI -> {
-                if (model.supports(LLMCapability.OpenAIEndpoint.Responses)) {
-                    params.withOpenAIReasoning()
-                } else {
-                    params
-                }
-            }
-
-            LLMProvider.Anthropic -> params.withAnthropicReasoning()
-            else -> params
-        }
-        return withParams(params)
+        return if (model.supports(LLMCapability.OpenAIEndpoint.Responses)) withParams(params.withOpenAIReasoning()) else this
     }
+
 
     private fun LLMParams.withOpenAIReasoning(): LLMParams {
         val base = when (this) {
@@ -268,36 +255,6 @@ object AgentFactory {
         )
     }
 
-    private fun LLMParams.withAnthropicReasoning(): LLMParams {
-        val base = when (this) {
-            is AnthropicParams -> this
-            else -> AnthropicParams(
-                temperature = temperature,
-                maxTokens = maxTokens,
-                numberOfChoices = numberOfChoices,
-                speculation = speculation,
-                schema = schema,
-                toolChoice = toolChoice,
-                user = user,
-                additionalProperties = additionalProperties
-            )
-        }
-
-        if (base.thinking != null) return base
-
-        val thinkingBudget = resolveAnthropicThinkingBudget(base.maxTokens) ?: return base
-        return base.copy(thinking = AnthropicThinking.Enabled(budgetTokens = thinkingBudget))
-    }
-
-    private fun resolveAnthropicThinkingBudget(maxTokens: Int?): Int? {
-        val limit = maxTokens ?: ANTHROPIC_DEFAULT_THINKING_BUDGET
-        if (limit <= ANTHROPIC_MIN_THINKING_BUDGET) {
-            return null
-        }
-        return (limit / 2)
-            .coerceAtLeast(ANTHROPIC_MIN_THINKING_BUDGET)
-            .coerceAtMost(ANTHROPIC_DEFAULT_THINKING_BUDGET)
-    }
 
     private fun createGeneralPurposeAgent(
         project: Project,
@@ -305,13 +262,13 @@ object AgentFactory {
         approveToolCall: (suspend (name: String, details: String) -> Boolean)? = null,
         installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
         extraBehavior: String? = null,
-        toolOverrides: Set<ToolName>? = null,
+        toolOverrides: Set<SubagentTool>? = null,
         executor: PromptExecutor,
         agentModel: LLModel,
         tokenCounter: AtomicLong?,
         hookManager: HookManager,
     ): AIAgent<String, String> {
-        val selectedTools = toolOverrides ?: ToolName.entries.toSet()
+        val selectedTools = toolOverrides ?: SubagentTool.entries.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
             strategy = singleRunWithParallelAbility(executor, tokenCounter),
@@ -333,16 +290,12 @@ object AgentFactory {
 
                         # Tool Usage Policy
                         - You may call multiple tools in a single turn. If calls are independent, run them in parallel. If calls depend on earlier results, run sequentially.
-                        - Prefer specialized tools over bash: use Read for file content, IntelliJSearch for search, Edit/Write for code changes. Use Bash only for true shell operations.
                         - Never use Bash to "echo" thoughts or communicate. All communication happens in your response text.
                         - Never guess parameters. If a required argument is unknown, first gather it via an appropriate tool.
                         - Respect approval gates: Edit/Write operations require confirmation hooks and may be denied.
-                        - Use WebSearch to discover sources and WebFetch to extract a known URL into Markdown.
-                        - Use ResolveLibraryId/GetLibraryDocs for library/framework/API documentation.
                         - Use TodoWrite to outline and track subtasks when a request spans multiple steps.
 
                         # Tool Routing Rules
-                        - If the user asks about how to use a library, best practices, API semantics, configuration, or conventions: prefer ResolveLibraryId followed by GetLibraryDocs to gather authoritative guidance before proposing changes.
                         - Use IntelliJSearch to locate symbols and examples before editing files.
 
                         # Collaboration as Subagent
@@ -387,13 +340,13 @@ object AgentFactory {
         approveToolCall: (suspend (name: String, details: String) -> Boolean)? = null,
         installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
         extraBehavior: String? = null,
-        toolOverrides: Set<ToolName>? = null,
+        toolOverrides: Set<SubagentTool>? = null,
         executor: PromptExecutor,
         agentModel: LLModel,
         tokenCounter: AtomicLong?,
         hookManager: HookManager
     ): AIAgent<String, String> {
-        val selectedTools = toolOverrides ?: (ToolName.readOnly + ToolName.BASH).toSet()
+        val selectedTools = (toolOverrides ?: SubagentTool.readOnly.toSet()).filterNot { it.isWrite }.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
             strategy = singleRunWithParallelAbility(executor, tokenCounter),
@@ -410,14 +363,11 @@ object AgentFactory {
                         }
 
                         # Tool Usage Policy (Read-only)
-                        - Use Read to examine files; IntelliJSearch to search patterns; WebSearch for source discovery; WebFetch for direct URL extraction; ResolveLibraryId/GetLibraryDocs for dependencies; TodoWrite to record findings.
                         - You may call multiple tools in parallel when independent (e.g., read multiple files, run several searches at once).
-                        - Do not use Edit or Write. Avoid destructive Bash. Use Bash only for safe, read-only operations if strictly necessary.
                         - Never guess parameters; first gather precise paths/patterns.
 
                         # Tool Routing Rules
-                        - For library usage and best practices: ResolveLibraryId then GetLibraryDocs to retrieve relevant docs prior to summarizing advice.
-                        - Use IntelliJSearch for code navigation and symbol discovery.
+                        - Use IntelliJSearch for file and symbol names, or use mode "text" to find literal text in files.
 
                         # Exploration Workflow
                         - Initial scan: read key config/entry files in parallel; map structure.
@@ -456,38 +406,18 @@ object AgentFactory {
         )
     }
 
+
+
     private fun buildUsageAwareInstallHandler(
         provider: ServiceType,
         sessionId: String,
         onAgentToolCallStarting: ((eventContext: ToolCallStartingContext) -> Unit)?,
         onAgentToolCallCompleted: ((eventContext: ToolCallCompletedContext) -> Unit)?,
-        onCreditsAvailable: ((AgentCreditsEvent) -> Unit)?
     ): GraphAIAgent.FeatureContext.() -> Unit = {
         handleEvents {
             onToolCallStarting { ctx -> onAgentToolCallStarting?.invoke(ctx) }
             onToolCallCompleted { ctx -> onAgentToolCallCompleted?.invoke(ctx) }
-            onNodeExecutionCompleted { ctx ->
-                val responses = (ctx.output as? List<*>)?.filterIsInstance<Message.Response>()
-                    ?: return@onNodeExecutionCompleted
-                if (responses.isEmpty()) return@onNodeExecutionCompleted
-                if (provider == ServiceType.PROXYAI) {
-                    extractCredits(responses, sessionId)?.let { onCreditsAvailable?.invoke(it) }
-                }
-            }
         }
-    }
-
-    private fun extractCredits(
-        responses: List<Message.Response>,
-        sessionId: String
-    ): AgentCreditsEvent? {
-        val credits = extractCreditsSnapshot(responses) ?: return null
-        return AgentCreditsEvent(
-            sessionId = sessionId,
-            remaining = credits.remaining,
-            monthlyRemaining = credits.monthlyRemaining,
-            consumed = credits.total
-        )
     }
 
     private fun singleRunWithParallelAbility(
@@ -552,7 +482,8 @@ object AgentFactory {
         tokenCounter: AtomicLong?
     ): List<Message.Response> {
         val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
-        val responses = executor.execute(preparedPrompt, model, tools)
+        val modelResponses = discardPrematureAgentExit(executor.execute(preparedPrompt, model, tools))
+        val responses = resolveAgentExit(modelResponses)?.let(::listOf) ?: modelResponses
         val appendableResponses = appendableResponses(responses, model.provider)
         appendableResponses.forEach(appendResponse)
         tokenCounter?.addAndGet(countResponseTokens(appendableResponses))
@@ -571,18 +502,14 @@ object AgentFactory {
                             response.hasOnlyTextContent() &&
                             response.content.isBlank() -> true
 
-                    response is Message.Reasoning &&
-                            provider != LLMProvider.Google -> true
+                    response is Message.Reasoning -> true
 
                     else -> false
                 }
             }
 
-        return if (provider == LLMProvider.Google && sortedResponses.any { it is Message.Tool.Call }) {
-            sortedResponses.filterNot { it is Message.Assistant }
-        } else {
-            sortedResponses
-        }
+        return sortedResponses
+
     }
 
     private fun countResponseTokens(responses: List<Message.Response>): Long {
@@ -611,18 +538,60 @@ object AgentFactory {
         project: Project,
         sessionId: String,
         approveToolCall: (suspend (name: String, details: String) -> Boolean)?,
-        selected: Set<ToolName>,
+        selected: Set<SubagentTool>,
         bashConfirmationHandler: BashCommandConfirmationHandler,
         hookManager: HookManager
     ): ToolRegistry {
-        return BuiltInToolRegistry.createSubagentRegistry(
-            project = project,
-            sessionId = sessionId,
-            selected = selected,
-            bashConfirmationHandler = bashConfirmationHandler,
-            hookManager = hookManager,
-            approveToolCall = { name, details -> approveToolCall?.invoke(name, details) ?: false }
-        )
+        return ToolRegistry.Companion {
+            if (SubagentTool.READ in selected) tool(ReadTool(project, sessionId, hookManager))
+            if (SubagentTool.EDIT in selected) {
+                tool(
+                    ConfirmingEditTool(EditTool(project, sessionId, hookManager)) { name, details ->
+                        approveToolCall?.invoke(name, details) ?: false
+                    }
+                )
+            }
+            if (SubagentTool.WRITE in selected) {
+                tool(
+                    ConfirmingWriteTool(
+                        WriteTool(
+                            project,
+                            sessionId,
+                            hookManager
+                        )
+                    ) { name, details ->
+                        approveToolCall?.invoke(name, details) ?: false
+                    }
+                )
+            }
+            if (SubagentTool.TODO_WRITE in selected) tool(
+                TodoWriteTool(
+                    project = project,
+                    sessionId = sessionId,
+                    hookManager = hookManager
+                )
+            )
+            if (SubagentTool.INTELLIJ_SEARCH in selected) tool(
+                IntelliJSearchTool(
+                    project = project,
+                    sessionId = sessionId,
+                    hookManager = hookManager,
+                )
+            )
+            if (SubagentTool.DIAGNOSTICS in selected) tool(
+                DiagnosticsTool(
+                    project = project,
+                    sessionId = sessionId,
+                    hookManager = hookManager,
+                )
+            )
+            if (SubagentTool.LOAD_SKILL in selected) {
+                tool(LoadSkillTool(project, sessionId, hookManager, enqueueInMainConversation = false) { name, details ->
+                    approveToolCall?.invoke(name, details) ?: false
+                })
+            }
+            tool(ExitTool)
+        }
     }
 
     private fun approvalBashHandler(
@@ -647,7 +616,7 @@ object AgentFactory {
     private fun skillsSection(project: Project): String {
         val skills = runCatching {
             project.service<SkillDiscoveryService>()
-                .listSkills()
+                .listAvailableSkills()
         }.getOrDefault(emptyList())
         if (skills.isEmpty()) return ""
         return "\n" + SkillPromptFormatter.formatForSystemPrompt(skills)

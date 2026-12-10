@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.clients
 
 import ai.koog.prompt.executor.clients.openai.base.models.Content
@@ -6,6 +8,7 @@ import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletion
 import kotlinx.serialization.json.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Test
+import org.junit.Assert.assertThrows
 
 class CustomOpenAILLMClientBodyTransformTest {
 
@@ -13,6 +16,34 @@ class CustomOpenAILLMClientBodyTransformTest {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
+    }
+
+    @Test
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    fun emitsAgentThinkingDeltasSeparatelyFromTextAndTools() {
+        val received = mutableListOf<String>()
+        val streamJson = Json(json) { namingStrategy = JsonNamingStrategy.SnakeCase }
+        fun chunk(delta: String, finish: String? = null, observing: Boolean = true) =
+            decodeInternalChatStreamChunk(
+                streamJson,
+                """{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"finish_reason":${JsonPrimitive(finish)},"delta":$delta}]}""",
+                if (observing) { text -> received.add(text) } else null
+            )
+        val progress = chunk("""{"reasoning_content":"Checking"}""")
+        assertThat(received).containsExactly("Checking")
+        assertThat(progress.choices.single().delta.content).isNull()
+        chunk("""{"reasoning_content":" the file"}""")
+        val answer = chunk(
+            """{"reasoning_summary":"Verified the method.","reasoning_content":"Duplicate","content":"Found it."}"""
+        )
+        assertThat(answer.choices.single().delta.content).isEqualTo("Found it.")
+        assertThat(received).containsExactly("Checking", " the file", "Verified the method.")
+
+        val tool = chunk("""{"tool_calls":[{"index":0,"id":"x","type":"function","function":{"name":"Read","arguments":"{}"}}]}""", "tool_calls")
+        assertThat(tool.choices.single().delta.toolCalls?.single()?.function?.name).isEqualTo("Read")
+        assertThat(tool.choices.single().finishReason).isEqualTo("tool_calls")
+        chunk("""{"reasoning":"Ignored without an observer"}""", observing = false)
+        assertThat(received).hasSize(3)
     }
 
     @Test
@@ -27,7 +58,6 @@ class CustomOpenAILLMClientBodyTransformTest {
                     mapOf("kind" to "messages", "value" to $$"$OPENAI_MESSAGES"),
                 )
             ),
-            "token" to $$"Bearer $CUSTOM_SERVICE_API_KEY",
         )
 
         val properties = buildCustomOpenAIAdditionalProperties(
@@ -37,13 +67,11 @@ class CustomOpenAILLMClientBodyTransformTest {
                 OpenAIMessage.User(content = Content.Text("Write a test")),
             ),
             streamRequest = true,
-            credential = "secret-key",
             json = json
         ) ?: emptyMap()
 
         val payload = properties.getValue("payload").jsonObject
         val payloadItems = payload.getValue("items").jsonArray
-        assertThat(properties.getValue("token").jsonPrimitive.content).isEqualTo("Bearer secret-key")
         assertThat(payload.getValue("prompt_alias").jsonPrimitive.content)
             .isEqualTo("System instructions\n\nWrite a test")
         assertThat(
@@ -93,7 +121,6 @@ class CustomOpenAILLMClientBodyTransformTest {
             body = body,
             messages = listOf(OpenAIMessage.User(content = Content.Text("hello"))),
             streamRequest = true,
-            credential = "secret-key",
             json = json
         ) ?: emptyMap()
 
@@ -110,17 +137,17 @@ class CustomOpenAILLMClientBodyTransformTest {
     }
 
     @Test
-    fun `should replace nested stream flags and api key placeholders when stream is disabled`() {
+    fun `should replace nested stream flags when stream is disabled`() {
         val body = mapOf(
             "model" to "gpt-test",
             "stream" to "true",
             "config" to mapOf(
                 "stream" to "true",
-                "authorization" to $$"Bearer $CUSTOM_SERVICE_API_KEY"
+                "note" to "ordinary metadata"
             ),
             "items" to listOf(
                 mapOf("stream" to "true"),
-                $$"token:$CUSTOM_SERVICE_API_KEY"
+                "ordinary item"
             )
         )
 
@@ -128,7 +155,6 @@ class CustomOpenAILLMClientBodyTransformTest {
             body = body,
             messages = listOf(OpenAIMessage.User(content = Content.Text("hello"))),
             streamRequest = false,
-            credential = "secret-key",
             json = json
         ) ?: emptyMap()
 
@@ -141,10 +167,10 @@ class CustomOpenAILLMClientBodyTransformTest {
         ).containsExactly(false, false)
         assertThat(
             listOf(
-                properties.getValue("config").jsonObject.getValue("authorization").jsonPrimitive.content,
+                properties.getValue("config").jsonObject.getValue("note").jsonPrimitive.content,
                 properties.getValue("items").jsonArray[1].jsonPrimitive.content
             )
-        ).containsExactly("Bearer secret-key", "token:secret-key")
+        ).containsExactly("ordinary metadata", "ordinary item")
     }
 
     @Test
@@ -167,4 +193,36 @@ class CustomOpenAILLMClientBodyTransformTest {
         assertThat(enabledState.shouldStream()).isTrue()
         assertThat(enabledStringState.shouldStream()).isTrue()
     }
+    @Test
+    fun `user and tool source literals survive message and prompt expansion`() {
+        val literal = $$"$CUSTOM_SERVICE_API_KEY"
+        val messages = listOf(
+            OpenAIMessage.User(content = Content.Text("User source: $literal")),
+            OpenAIMessage.Tool(content = Content.Text("Tool source: $literal"), toolCallId = "synthetic-call")
+        )
+        val properties = requireNotNull(buildCustomOpenAIAdditionalProperties(
+            body = mapOf("message_alias" to $$"$OPENAI_MESSAGES", "prompt_alias" to $$"$PROMPT"),
+            messages = messages,
+            streamRequest = true,
+            json = json
+        ))
+        val contents = properties.getValue("message_alias").jsonArray.map {
+            it.jsonObject.getValue("content").jsonPrimitive.content
+        }
+        assertThat(contents).containsExactly("User source: $literal", "Tool source: $literal")
+        assertThat(properties.getValue("prompt_alias").jsonPrimitive.content).contains(literal)
+    }
+
+    @Test
+    fun `configured credential placeholders cannot be expanded into model bodies`() {
+        assertThrows(IllegalStateException::class.java) {
+            buildCustomOpenAIAdditionalProperties(
+                body = mapOf("nested" to mapOf("token" to $$"Bearer $CUSTOM_SERVICE_API_KEY")),
+                messages = listOf(OpenAIMessage.User(content = Content.Text("synthetic input"))),
+                streamRequest = true,
+                json = json
+            )
+        }
+    }
+
 }

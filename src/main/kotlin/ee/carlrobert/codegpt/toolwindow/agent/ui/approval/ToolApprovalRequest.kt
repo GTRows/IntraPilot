@@ -1,8 +1,63 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
+
+import kotlinx.serialization.json.*
 
 data class ToolApprovalRequest(
     val type: ToolApprovalType,
     val title: String,
     val details: String,
     val payload: ToolApprovalPayload? = null
-)
+) {
+    companion object {
+        fun fromDetails(type: ToolApprovalType, title: String, details: String): ToolApprovalRequest {
+            if (type != ToolApprovalType.WRITE && type != ToolApprovalType.EDIT) {
+                return ToolApprovalRequest(type, title, details)
+            }
+            require(details.length <= 16 * 1024 * 1024) { "File preview is too large" }
+            val preview = Json.parseToJsonElement(details).jsonObject
+            require(preview.keys == setOf("format", "type", "path", "before", "after", "description", "old", "new", "all")) { "Invalid file preview" }
+            fun text(key: String): String {
+                val value = preview.getValue(key).jsonPrimitive
+                require(value.isString) { "Invalid file preview text" }
+                return value.content
+            }
+            require(text("format") == "intrapilot-file-preview-1" && text("type") == type.name) { "Invalid file preview type" }
+            val path = text("path")
+            val before = text("before")
+            val after = text("after")
+            require(path.isNotBlank() && path.length <= 4096 && before.length <= 1024 * 1024 && after.length <= 1024 * 1024) { "Invalid file preview bounds" }
+            require('\r' !in before && '\r' !in after) { "File preview must use normalized line endings" }
+            val payload = if (type == ToolApprovalType.WRITE) {
+                WritePayload(path, after, before)
+            } else {
+                val all = preview.getValue("all").jsonPrimitive
+                require(!all.isString) { "Invalid file preview replacement mode" }
+                EditPayload(path, text("old"), text("new"), requireNotNull(all.booleanOrNull), after, before)
+            }
+            return ToolApprovalRequest(type, title, text("description"), payload)
+        }
+    }
+}
+
+internal fun fileApprovalDetails(
+    type: ToolApprovalType,
+    path: String,
+    before: String,
+    after: String,
+    description: String,
+    oldString: String = "",
+    newString: String = "",
+    replaceAll: Boolean = false
+): String = buildJsonObject {
+    put("format", "intrapilot-file-preview-1")
+    put("type", type.name)
+    put("path", path)
+    put("before", before)
+    put("after", after)
+    put("description", description.take(256))
+    put("old", oldString)
+    put("new", newString)
+    put("all", replaceAll)
+}.toString()

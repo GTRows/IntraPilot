@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.history
 
 import com.intellij.icons.AllIcons
@@ -14,11 +16,14 @@ import ee.carlrobert.codegpt.util.ProjectPathUtils
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.time.format.DateTimeFormatter
 import javax.swing.JButton
 import javax.swing.JPanel
+import javax.swing.JMenuItem
+import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
 import kotlin.math.max
 
@@ -27,6 +32,8 @@ class ChatHistoryItemPanel(
     private val onClicked: () -> Unit,
     private val onDoubleClicked: () -> Unit,
     private val onDeleteClicked: () -> Unit,
+    private val onPinClicked: () -> Unit,
+    private val onArchiveClicked: () -> Unit,
     private var isSelected: Boolean = false
 ) : BorderLayoutPanel() {
 
@@ -39,6 +46,20 @@ class ChatHistoryItemPanel(
     }
 
     private val deleteButton: JButton = createDeleteButton()
+    private val historyActions = JButton(AllIcons.General.GearPlain).apply {
+        toolTipText = CodeGPTBundle.get("ui.history.conversationActions")
+        accessibleContext.accessibleName = toolTipText
+        addActionListener {
+            JPopupMenu().apply {
+                add(JMenuItem(if (conversation.isPinned) "Unpin" else "Pin").apply {
+                    addActionListener { onPinClicked() }
+                })
+                add(JMenuItem("Archive").apply {
+                    addActionListener { onArchiveClicked() }
+                })
+            }.show(this, 0, height)
+        }
+    }
     private var isHovered = false
 
     init {
@@ -171,17 +192,15 @@ class ChatHistoryItemPanel(
     }
 
     private fun createTitlePanel(): JPanel {
-        return panel {
-            row {
-                cell(createTitleLabel())
-                    .align(AlignX.FILL)
-                    .resizableColumn()
-                cell(deleteButton)
-                    .align(AlignY.CENTER)
-            }
-        }.apply {
+        return BorderLayoutPanel().apply {
             isOpaque = false
             border = JBUI.Borders.empty(2, 0, 2, 0)
+            addToCenter(createTitleLabel())
+            addToRight(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(3), 0)).apply {
+                isOpaque = false
+                add(historyActions)
+                add(deleteButton)
+            })
         }
     }
 
@@ -236,6 +255,8 @@ class ChatHistoryItemPanel(
         return JBLabel(getConversationDisplayTitle()).apply {
             font = JBFont.label().deriveFont(14f).asBold()
             foreground = UIUtil.getLabelForeground()
+            minimumSize = Dimension(0, preferredSize.height)
+            toolTipText = text
         }
     }
 

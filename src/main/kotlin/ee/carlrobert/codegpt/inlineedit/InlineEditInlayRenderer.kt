@@ -1,5 +1,8 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.actionSystem.Shortcut
@@ -433,6 +436,7 @@ class InlineEditInlayRenderer(
                     try {
                         editor.getUserData(InlineEditInlay.INLAY_KEY)
                             ?.markChangesAsAccepted()
+                        ModelFileAccess.requireAllowed(editor.document)
                         editor.document.replaceString(
                             change.startOffset,
                             change.endOffset,
@@ -505,6 +509,7 @@ class InlineEditInlayRenderer(
                     try {
                         editor.getUserData(InlineEditInlay.INLAY_KEY)
                             ?.markChangesAsAccepted()
+                        ModelFileAccess.requireAllowed(editor.document)
                         editor.document.replaceString(
                             change.startOffset,
                             change.endOffset,
