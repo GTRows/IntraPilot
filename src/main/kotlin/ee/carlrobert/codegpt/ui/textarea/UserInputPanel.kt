@@ -34,6 +34,7 @@ import ee.carlrobert.codegpt.settings.configuration.ChatMode
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.models.ModelSettings
+import ee.carlrobert.codegpt.settings.models.SessionModelChoice
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.ModelComboBoxAction
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel
@@ -87,6 +88,7 @@ class UserInputPanel @JvmOverloads constructor(
     private val promptEnhancerVisibilityProvider: (() -> Boolean)? = null,
     private val sessionTimelineVisibilityProvider: (() -> Boolean)? = null,
     private val pinnedContextPreviewProvider: (suspend () -> String)? = null,
+    private val modelSelectionIdProvider: (() -> String?)? = null,
 ) : BorderLayoutPanel() {
 
     companion object {
@@ -103,6 +105,7 @@ class UserInputPanel @JvmOverloads constructor(
         addActionListener { setChatMode(if (isSelected) ChatMode.EDIT else ChatMode.ASK) }
     }
     private var chatMode: ChatMode = ChatMode.ASK
+    private val chatModelChoice = if (featureType == FeatureType.CHAT) SessionModelChoice() else null
     private val disposableCoroutineScope = DisposableCoroutineScope()
     private val promptTextField =
         PromptTextField(
@@ -654,7 +657,7 @@ class UserInputPanel @JvmOverloads constructor(
         }
 
     private fun handleSubmit(text: String) {
-        if (text.isNotEmpty() && submitButton.isEnabled) {
+        if (text.isNotEmpty() && submitButton.isEnabled && !promptTextField.isExpandingProjectCommand) {
             onSubmit(text)
             promptTextField.clear()
         }
@@ -750,7 +753,8 @@ class UserInputPanel @JvmOverloads constructor(
                 currentService,
                 availableProviders,
                 true,
-                featureType
+                featureType,
+                chatModelChoice
             ).createCustomComponent(ActionPlaces.UNKNOWN)
         }.apply {
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
@@ -844,9 +848,16 @@ class UserInputPanel @JvmOverloads constructor(
         schedulePreferredSizeUpdate()
     }
 
-    private fun isImageActionSupported(): Boolean {
-        return ModelSettings.getInstance().getModelSelection(featureType)?.llmModel?.supports(LLMCapability.Vision.Image) == true
+    fun getTabModelSelectionId(): String? = modelSelectionIdProvider?.invoke() ?: chatModelChoice?.selectionId
+
+    fun setTabModelSelectionId(selectionId: String) {
+        chatModelChoice?.selectionId = selectionId
+        refreshModelDependentState()
     }
+
+    private fun isImageActionSupported(): Boolean =
+        ModelSettings.getInstance().getTabModelSelection(featureType, getTabModelSelectionId())
+            ?.llmModel?.supports(LLMCapability.Vision.Image) == true
 
 
     fun refreshModelDependentState() {

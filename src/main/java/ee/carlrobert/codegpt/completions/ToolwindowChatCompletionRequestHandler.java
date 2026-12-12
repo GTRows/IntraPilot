@@ -78,10 +78,13 @@ public class ToolwindowChatCompletionRequestHandler {
   private CancellableRequest startCall(ChatCompletionParameters callParameters) {
     try {
       CompletionProgressNotifier.Companion.update(project, true);
-      var serviceType =
-          ModelSettings.getInstance().getServiceForFeature(FeatureType.CHAT);
-      var modelSelection =
-          ModelSettings.getInstance().getModelSelectionForFeature(FeatureType.CHAT);
+      var selectionId = callParameters.getTabModelSelectionId();
+      var modelSelection = selectionId == null ? null
+          : ModelSettings.getInstance().getTabModelSelection(FeatureType.CHAT, selectionId);
+      if (modelSelection == null) {
+        throw new IllegalStateException("The selected chat model is unavailable");
+      }
+      var serviceType = modelSelection.getProvider();
       var factory = CompletionRequestFactory.getFactory(serviceType);
       var prompt = factory.createChatCompletionPrompt(callParameters);
       return CompletionRequestService.getChatCompletionAsync(

@@ -154,7 +154,8 @@ class CustomServiceForm(
         apiKeyField.text = selectedItem.apiKey ?: ""
         chatCompletionsForm =
             CustomServiceChatCompletionForm(
-                selectedItem.chatCompletionSettings, coroutineScope, this::getSelectedServiceId, this::canLoadModelCatalog
+                selectedItem.chatCompletionSettings, coroutineScope, this::getSelectedServiceId, this::canLoadModelCatalog,
+                isSavedConnection = this::isSavedChatConnection
             )
         codeCompletionsForm =
             CustomServiceCodeCompletionForm(selectedItem.codeCompletionSettings, this::getSelectedServiceId)
@@ -273,7 +274,7 @@ class CustomServiceForm(
                 useDetectedContext = useDetectedContext.isSelected,
                 detectedContext = chatCompletionsForm.detectedContext,
                 chatCompletionSettings = editedItem.chatCompletionSettings.copy(
-                    url = chatCompletionsForm.url,
+                    url = chatCompletionsForm.url.trim(),
                     body = chatCompletionsForm.body,
                     headers = chatCompletionsForm.headers,
                 ),
@@ -659,6 +660,12 @@ class CustomServiceForm(
 
     private fun canLoadModelCatalog(serviceId: String): Boolean = renderedServiceId == serviceId &&
         savedFormState.services.any { it.id == serviceId && it.apiKey == getApiKey() }
+
+    private fun isSavedChatConnection(serviceId: String, url: String, model: String): Boolean =
+        renderedServiceId == serviceId && savedFormState.services.any {
+            it.id == serviceId && it.apiKey == getApiKey() &&
+                it.chatCompletionSettings.url == url && it.chatCompletionSettings.body["model"] == model
+        }
 
     fun getSelectedServiceId(): String? {
         val idx = customProvidersJBList.selectedIndex

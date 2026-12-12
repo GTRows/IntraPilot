@@ -1300,12 +1300,15 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val agentPopup = agentPopupMethod.invoke(
                 agent, agent.createCustomComponent("Test"), context
             ) as DefaultActionGroup
-            for (popup in listOf(settingsPopup, agentPopup, chat.popup())) {
+            for (popup in listOf(settingsPopup, chat.popup())) {
                 val actions = popup.getChildren(null)
                 assertThat(actions.filterIsInstance<ActionGroup>()).isEmpty()
                 assertThat(actions.map { it.templatePresentation.text })
                     .containsExactly("East fixture (shared-model)", "West fixture (shared-model)")
             }
+            // The fixture connections have no approved endpoint.
+            assertThat(agentPopup.getChildren(null).map { it.templatePresentation.text })
+                .containsExactly("Use Default Model")
 
             assertThat(settings.templatePresentation.text).isEqualTo("East fixture (shared-model)")
             val westAction = settingsPopup.getChildren(null)[1]
@@ -1416,9 +1419,32 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         Files.writeString(file, "Synthetic instructions")
         assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString()))
             .isEqualTo("Synthetic instructions")
+        val agentsFile = directory.resolve("AGENTS.md")
+        Files.writeString(agentsFile, "Synthetic AGENTS rules")
+        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString()))
+            .isEqualTo("Synthetic instructions")
+        val agents = ee.carlrobert.codegpt.agent.AgentProjectRuleSource.AGENTS
+        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString(), agents))
+            .isEqualTo("Synthetic AGENTS rules")
+        Files.writeString(agentsFile, "x".repeat(1024 * 1024 + 1))
+        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString(), agents)).isNull()
 
         Files.writeString(file, "x".repeat(1024 * 1024 + 1))
         assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString())).isNull()
+    }
+
+    fun testPlanRendersProposedCodeChangesWithoutAnEditor() {
+        val body = ChatMessageResponseBody(project, true, false, false, false, false, testRootDisposable, true)
+        body.withResponse("Intro\n```kotlin\nval expected = 7\n```")
+        body.withResponse("```kotlin:src/Plan.kt\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```")
+
+        assertThat(settingsComponents(body)
+            .filterIsInstance<ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel>().toList())
+            .isEmpty()
+        val previews = settingsComponents(body).filterIsInstance<javax.swing.JTextArea>().toList()
+        assertThat(previews).isNotEmpty()
+        assertThat(previews.none { it.isEditable }).isTrue()
+        assertThat(body.transcriptText).contains("expected", "old", "new")
     }
 
     private fun runDiagnostics(file: Path): DiagnosticsTool.Result {

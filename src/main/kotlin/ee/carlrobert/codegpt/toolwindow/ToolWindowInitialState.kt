@@ -8,4 +8,6 @@ data class ToolWindowInitialState @JvmOverloads constructor(
     val conversation: Conversation,
     val tags: List<TagDetails> = emptyList(),
     val chatMode: ChatMode? = null,
+    val tabModelSelectionId: String? = null,
+    val initialRequestModelSelectionId: String? = null,
 )

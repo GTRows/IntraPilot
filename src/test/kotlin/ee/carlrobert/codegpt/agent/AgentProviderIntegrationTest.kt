@@ -584,7 +584,10 @@ class AgentProviderIntegrationTest : IntegrationTest() {
             events = events,
             sessionId = "session-${UUID.randomUUID()}",
             pendingMessages = ConcurrentHashMap(),
-            pendingRunContinuations = ConcurrentHashMap()
+            pendingRunContinuations = ConcurrentHashMap(),
+            mode = AgentRunMode.BUILD,
+            modelSelection = ModelSettings.getInstance().getModelSelectionForFeature(FeatureType.AGENT),
+            ruleSource = AgentProjectRuleSource.PROXYAI
         )
 
         var agentId: String? = null

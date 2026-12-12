@@ -11,7 +11,7 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Security](docs/pages/privacy.mdx) for what the plugin sends and stores.
 
-IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
+This release targets Windows x64, IntelliJ IDEA 2025.2.4 through the end of the 252 release line. Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
 ## License
 

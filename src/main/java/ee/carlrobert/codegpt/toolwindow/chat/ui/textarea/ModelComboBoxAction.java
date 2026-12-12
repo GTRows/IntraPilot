@@ -26,6 +26,7 @@ import ee.carlrobert.codegpt.settings.models.ModelCatalog;
 import ee.carlrobert.codegpt.settings.models.ModelSelection;
 import ee.carlrobert.codegpt.settings.models.ModelSettings;
 import ee.carlrobert.codegpt.settings.models.ModelSettingsConfigurable;
+import ee.carlrobert.codegpt.settings.models.SessionModelChoice;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifier;
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifierAdapter;
@@ -48,6 +49,7 @@ public class ModelComboBoxAction extends ComboBoxAction {
   private final List<ServiceType> availableProviders;
   private final boolean showConfigureModels;
   private final FeatureType featureType;
+  private final SessionModelChoice tabChoice;
 
   public ModelComboBoxAction(
       Consumer<ServiceType> onModelChange,
@@ -55,10 +57,21 @@ public class ModelComboBoxAction extends ComboBoxAction {
       List<ServiceType> availableProviders,
       boolean showConfigureModels,
       FeatureType featureType) {
+    this(onModelChange, selectedProvider, availableProviders, showConfigureModels, featureType, null);
+  }
+
+  public ModelComboBoxAction(
+      Consumer<ServiceType> onModelChange,
+      ServiceType selectedProvider,
+      List<ServiceType> availableProviders,
+      boolean showConfigureModels,
+      FeatureType featureType,
+      @Nullable SessionModelChoice tabChoice) {
     this.onModelChange = onModelChange;
     this.availableProviders = availableProviders;
     this.showConfigureModels = showConfigureModels;
     this.featureType = featureType;
+    this.tabChoice = tabChoice;
     setSmallVariant(true);
     updateTemplatePresentation(selectedProvider);
 
@@ -91,6 +104,8 @@ public class ModelComboBoxAction extends ComboBoxAction {
         EditorColorsManager.getInstance().getGlobalScheme().getDefaultForeground());
     button.setBorder(null);
     button.putClientProperty("JButton.backgroundColor", new Color(0, 0, 0, 0));
+    button.putClientProperty("proxyai.refreshPresentation",
+        (Runnable) () -> updateTemplatePresentation(ServiceType.CUSTOM_OPENAI));
     return button;
   }
 
@@ -115,9 +130,24 @@ public class ModelComboBoxAction extends ComboBoxAction {
   @Override
   protected @NotNull DefaultActionGroup createPopupActionGroup(JComponent button) {
     var actionGroup = new DefaultActionGroup();
+    if (tabChoice != null) {
+      actionGroup.add(new DumbAwareAction(CodeGPTBundle.get("ui.model.useDefault")) {
+        @Override
+        public void actionPerformed(@NotNull AnActionEvent event) {
+          tabChoice.setSelectionId(null);
+          handleModelChange(ServiceType.CUSTOM_OPENAI);
+        }
+      });
+    }
     getAvailableModelsForFeature().forEach(model -> actionGroup.add(createModelAction(
         model.getProvider(), model.getDisplayName(), Icons.DefaultSmall, model.getSelectionId(),
-        () -> getModelSettings().setModel(featureType, model.getSelectionId(), model.getProvider()))));
+        () -> {
+          if (tabChoice == null) {
+            getModelSettings().setModel(featureType, model.getSelectionId(), model.getProvider());
+          } else {
+            tabChoice.setSelectionId(model.getSelectionId());
+          }
+        })));
     if (showConfigureModels) {
       actionGroup.addSeparator();
       actionGroup.add(new DumbAwareAction("Configure Models", "", AllIcons.General.Settings) {
@@ -136,7 +166,7 @@ public class ModelComboBoxAction extends ComboBoxAction {
   }
 
   private void updateTemplatePresentation(ServiceType serviceType) {
-    var selected=ModelSettings.getInstance().getModelSelection(featureType);
+    var selected = currentSelection();
     getTemplatePresentation().setIcon(Icons.DefaultSmall);
     getTemplatePresentation().setText(selected == null ? CodeGPTBundle.get("ui.model.selectModel") : selected.getDisplayName());
   }
@@ -197,11 +227,20 @@ public class ModelComboBoxAction extends ComboBoxAction {
   }
 
   private List<ModelSelection> getAvailableModelsForFeature() {
-    return getModelSettings().getAvailableModels(featureType);
+    return tabChoice == null ? getModelSettings().getAvailableModels(featureType)
+        : getModelSettings().getApprovedTabModels(featureType);
+  }
+
+  private ModelSelection currentSelection() {
+    return getModelSettings().getTabModelSelection(
+        featureType, tabChoice == null ? null : tabChoice.getSelectionId());
   }
 
   private boolean isModelSelected(ServiceType serviceType, @Nullable String modelCode) {
-    var current = getModelSettings().getModelSelection(featureType);
+    if (tabChoice != null) {
+      return modelCode != null && modelCode.equals(tabChoice.getSelectionId());
+    }
+    var current = currentSelection();
     return current != null && current.getProvider() == serviceType
         && current.getSelectionId().equals(modelCode);
   }

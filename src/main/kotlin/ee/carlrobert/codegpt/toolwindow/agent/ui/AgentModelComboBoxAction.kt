@@ -18,6 +18,7 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
 import ee.carlrobert.codegpt.Icons
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.settings.GeneralSettingsConfigurable
 import ee.carlrobert.codegpt.settings.models.ModelCatalog
 import ee.carlrobert.codegpt.settings.models.ModelSelection
@@ -104,6 +105,12 @@ class AgentModelComboBoxAction(
         context: DataContext
     ): DefaultActionGroup {
         return DefaultActionGroup().apply {
+            add(object : DumbAwareAction(CodeGPTBundle.get("ui.model.useDefault")) {
+                override fun actionPerformed(event: AnActionEvent) {
+                    agentSession.modelChoice.selectionId = null
+                    handleModelChange(CUSTOM_OPENAI)
+                }
+            })
             if (CUSTOM_OPENAI in availableProviders) {
                 availableModelsForProvider(CUSTOM_OPENAI).forEach { model ->
                     add(createModelAction(model))
@@ -125,7 +132,7 @@ class AgentModelComboBoxAction(
     }
 
     private fun templateState(selectedService: ServiceType): TemplateState {
-        val selection=modelSettings.getModelSelection(FeatureType.AGENT)
+        val selection = currentSelection()
         return TemplateState(Icons.DefaultSmall,selection?.displayName ?: "Select model")
     }
 
@@ -148,11 +155,11 @@ class AgentModelComboBoxAction(
         return object : DumbAwareAction(model.displayName, "", Icons.DefaultSmall) {
             override fun update(event: AnActionEvent) {
                 event.presentation.isEnabled =
-                    modelSettings.getModelSelection(FeatureType.AGENT)?.selectionId != model.selectionId
+                    agentSession.modelChoice.selectionId != model.selectionId
             }
 
             override fun actionPerformed(event: AnActionEvent) {
-                setAgentModel(model.provider, model.selectionId)
+                agentSession.modelChoice.selectionId = model.selectionId
                 handleModelChange(model.provider)
             }
 
@@ -183,7 +190,7 @@ class AgentModelComboBoxAction(
 
 
     private fun availableModelsForFeature(): List<ModelSelection> {
-        return modelSettings.getAvailableModels(FeatureType.AGENT)
+        return modelSettings.getApprovedTabModels(FeatureType.AGENT)
     }
 
     private fun availableModelsForProvider(provider: ServiceType): List<ModelSelection> {
@@ -191,8 +198,7 @@ class AgentModelComboBoxAction(
     }
 
 
-    private fun setAgentModel(serviceType: ServiceType, modelCode: String) {
-        modelSettings.setModel(FeatureType.AGENT, modelCode, serviceType)
-    }
+    private fun currentSelection(): ModelSelection? =
+        modelSettings.getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
 
 }

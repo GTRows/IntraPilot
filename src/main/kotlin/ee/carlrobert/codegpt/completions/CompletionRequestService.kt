@@ -9,8 +9,13 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLModel
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.AgentFactory
+import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
 import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.clients.HttpClientProvider
+import ee.carlrobert.codegpt.agent.clients.InvalidModelSetupEndpoint
+import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
+import ee.carlrobert.codegpt.agent.clients.ModelSetupPrivateAddressRequired
+import ee.carlrobert.codegpt.agent.clients.shouldStreamCustomOpenAI
 import ee.carlrobert.codegpt.completions.factory.ResponsesApiUtil
 import ee.carlrobert.codegpt.settings.models.ModelSelection
 import ee.carlrobert.codegpt.settings.service.FeatureType
@@ -83,12 +88,13 @@ object CompletionRequestService {
             prompt = prompt,
             callParameters = callParameters,
             eventListener = eventListener,
+            stream = shouldStreamCustomOpenAI(modelSelection),
             onToolCallUIUpdate = onToolCallUIUpdate ?: {}
         )
         return CompletionRunnerFactory.create(request).run(request)
     }
 
-    fun testCustomServiceConnectionAsync(
+    internal fun testCustomServiceConnectionAsync(
         settings: CustomServiceChatCompletionSettingsState,
         serviceId: String?,
         modelId: String?,
@@ -107,14 +113,18 @@ object CompletionRequestService {
             var failedStep = "approval"
             try {
                 val id = requireNotNull(serviceId)
-                val connection = ee.carlrobert.codegpt.agent.clients.ConnectionPolicy.approve(id, requireNotNull(settings.url))
-                require(modelId != null && modelId in connection.models)
+                val selectedModel = requireNotNull(modelId)
+                val connection = ConnectionPolicy.approveFromConnectionTest(
+                    id, requireNotNull(settings.url), selectedModel, version
+                )
+                require(selectedModel in connection.models)
                 failedStep = "credentials"
                 connection.credentialVersion?.let {
                     ee.carlrobert.codegpt.credentials.CredentialsStore.requireCredentialVersion(id, it)
                 }
                 failedStep = "request"
                 client = CustomOpenAILLMClient.fromSettingsState(id, settings, configurationVersion = version)
+                ConnectionPolicy.verify(connection)
                 eventListener.onOpen()
                 val responses = client.execute(testPrompt, model, emptyList())
                 val text = CompletionTextExtractor.extract(responses)
@@ -130,7 +140,13 @@ object CompletionRequestService {
                     .take(8)
                     .filterIsInstance<ai.koog.http.client.KoogHttpClientException>()
                     .firstNotNullOfOrNull { it.statusCode }
-                eventListener.onError(CompletionError("Connection test failed", status?.toString() ?: failedStep), exception)
+                val code = when (exception) {
+                    is MissingConnectionApprovalFile -> "approvalMissing"
+                    is InvalidModelSetupEndpoint -> "invalidSetupEndpoint"
+                    is ModelSetupPrivateAddressRequired -> "privateAddressRequired"
+                    else -> status?.toString() ?: failedStep
+                }
+                eventListener.onError(CompletionError("Connection test failed", code), exception)
             } finally {
                 runCatching { client?.close() }
                 scope.cancel()

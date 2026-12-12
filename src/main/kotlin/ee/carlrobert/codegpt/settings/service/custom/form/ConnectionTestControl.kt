@@ -58,6 +58,9 @@ internal class ConnectionTestControl {
         override fun onError(error: CompletionError, ex: Throwable) {
             val statusCode = error.code?.toIntOrNull()?.takeIf { it in 400..599 }
             val key = when {
+                error.code == "approvalMissing" -> "ui.connection.diagnostics.approvalMissing"
+                error.code == "invalidSetupEndpoint" -> "ui.connection.diagnostics.invalidSetupEndpoint"
+                error.code == "privateAddressRequired" -> "ui.connection.diagnostics.privateAddressRequired"
                 error.code == "approval" -> "ui.connection.diagnostics.approval"
                 error.code == "credentials" -> "ui.connection.diagnostics.binding"
                 statusCode == 401 || statusCode == 403 -> "ui.connection.diagnostics.authentication"

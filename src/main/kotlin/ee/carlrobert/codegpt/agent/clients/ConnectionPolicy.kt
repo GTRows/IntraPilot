@@ -4,13 +4,30 @@ import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.intellij.openapi.components.BaseState
+import com.intellij.openapi.components.RoamingType
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.SimplePersistentStateComponent
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+import com.intellij.openapi.components.service
+import com.sun.jna.Native
 import com.sun.jna.Platform
 import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.platform.win32.WinError
+import com.sun.jna.platform.win32.WinNT
+import ee.carlrobert.codegpt.credentials.CredentialsStore
+import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.InetAddress
 import java.net.URI
+import java.net.UnknownHostException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 internal data class ApprovedConnection(
@@ -53,17 +70,135 @@ private fun sameOrigin(first: URI, second: URI): Boolean =
 
 private fun URI.effectiveHttpsPort(): Int = if (port == -1) 443 else port
 
+internal class MissingConnectionApprovalFile : IllegalStateException("No approval file")
+internal class InvalidModelSetupEndpoint : IllegalArgumentException("Invalid model endpoint")
+internal class ModelSetupPrivateAddressRequired : IllegalArgumentException("A private model address is required")
+
+@Service
+@State(name = "IntraPilotModelConnections",
+    storages = [Storage("IntraPilotModelConnections.xml", roamingType = RoamingType.DISABLED)])
+internal class LocalModelConnections : SimplePersistentStateComponent<LocalModelConnectionsState>(LocalModelConnectionsState()) {
+    @Synchronized
+    fun get(id: String): ByteArray? = state.policies[id]?.toByteArray()
+
+    @Synchronized
+    fun remember(id: String, policy: ByteArray, checkCurrentSettings: () -> Unit) {
+        checkCurrentSettings()
+        state.policies = (state.policies + (id to policy.toString(Charsets.UTF_8))).toMutableMap()
+    }
+}
+
+internal class LocalModelConnectionsState : BaseState() {
+    var policies by map<String, String>()
+}
+
 internal object ConnectionPolicy {
     private val mapper = ObjectMapper()
         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     private const val POLICY_FILE = "approved-connections.json"
 
-    fun approve(serviceId: String, url: String): ApprovedConnection =
-        parse(readApprovalFile(POLICY_FILE), serviceId, url)
+    fun approve(serviceId: String, url: String): ApprovedConnection {
+        managedPolicy()?.let { return parse(it, serviceId, url) }
+        val local = service<LocalModelConnections>().get(serviceId) ?: throw MissingConnectionApprovalFile()
+        return parse(local, serviceId, url).also { requireSavedModel(serviceId, url, it.models.single()) }
+    }
 
     fun verify(connection: ApprovedConnection) {
-        require(digest(readApprovalFile(POLICY_FILE)) == connection.policyDigest) { "Model approval changed" }
+        val managed = managedPolicy()
+        val policy = managed ?: service<LocalModelConnections>().get(connection.serviceId)
+            ?: throw MissingConnectionApprovalFile()
+        require(digest(policy) == connection.policyDigest) { "Model approval changed" }
+        if (managed == null) {
+            requireSavedModel(connection.serviceId, connection.uri.toString(), connection.models.single())
+            if (connection.credentialVersion == null) {
+                CredentialsStore.requireCredentialVersion(connection.serviceId, null)
+            }
+        }
+    }
+
+    suspend fun approveFromConnectionTest(
+        serviceId: String,
+        url: String,
+        model: String,
+        configurationVersion: Long,
+        resolveHost: (String) -> List<String> = { host ->
+            InetAddress.getAllByName("$host.").map { it.hostAddress }
+        }
+    ): ApprovedConnection {
+        managedPolicy()?.let { return parse(it, serviceId, url) }
+        val job = currentCoroutineContext()
+        fun requireCurrentSettings() {
+            job.ensureActive()
+            check(configurationVersion == HttpClientProvider.configurationVersion()) { "Model configuration changed" }
+            requireSavedModel(serviceId, url, model)
+        }
+        requireCurrentSettings()
+        val policy = localModelPolicy(serviceId, url, model, {
+            requireCurrentSettings()
+            CredentialsStore.bindingId(CredentialsStore.CredentialKey.CustomServiceApiKeyById(serviceId))
+        }, resolveHost)
+        val approved = parse(policy, serviceId, url)
+        service<LocalModelConnections>().remember(serviceId, policy) {
+            check(managedPolicy() == null) { "A managed model policy was installed" }
+            requireCurrentSettings()
+        }
+        job.ensureActive()
+        return approved
+    }
+
+    internal fun localModelPolicy(
+        serviceId: String,
+        url: String,
+        model: String,
+        credentialVersion: () -> String?,
+        resolveHost: (String) -> List<String>
+    ): ByteArray {
+        require(serviceId.isNotBlank() && serviceId.length <= 512)
+        require(model.isNotBlank() && model.length <= 512 && model.none(Char::isISOControl))
+        val uri = runCatching { parseUri(url) }.getOrElse { throw InvalidModelSetupEndpoint() }
+        if (!uri.rawPath.endsWith("/chat/completions")) throw InvalidModelSetupEndpoint()
+        val host = uri.host
+        val addresses = try {
+            val resolved = if (host.all { it.isDigit() || it == '.' }) listOf(host) else {
+                if ('.' !in host) throw InvalidModelSetupEndpoint()
+                resolveHost(host)
+            }
+            require(resolved.size in 1..32)
+            resolved.onEach { parseAddress(it) }.distinct()
+        } catch (failure: InvalidModelSetupEndpoint) {
+            throw failure
+        } catch (_: IllegalArgumentException) {
+            throw ModelSetupPrivateAddressRequired()
+        } catch (_: UnknownHostException) {
+            throw ModelSetupPrivateAddressRequired()
+        }
+        val entry = mapper.createObjectNode().apply {
+            put("serviceId", serviceId)
+            put("url", uri.toString())
+            putArray("models").add(model)
+            val pins = putArray("addresses")
+            addresses.forEach { pins.add(it) }
+            credentialVersion()?.let { put("credentialVersion", it) } ?: putNull("credentialVersion")
+        }
+        return mapper.writeValueAsBytes(mapper.createObjectNode().apply {
+            put("version", 1)
+            putArray("connections").add(entry)
+        })
+    }
+
+    private fun managedPolicy(): ByteArray? = try {
+        readApprovalFile(POLICY_FILE)
+    } catch (_: MissingConnectionApprovalFile) {
+        null
+    }
+
+    private fun requireSavedModel(serviceId: String, url: String, model: String) {
+        val settings = service<CustomServicesSettings>().state.services
+            .singleOrNull { it.id == serviceId }?.chatCompletionSettings
+        require(settings != null && settings.url == url && settings.body["model"] == model) {
+            "Model configuration changed"
+        }
     }
 
     internal fun requestModel(bytes: ByteArray): String {
@@ -141,11 +276,24 @@ internal object ConnectionPolicy {
             require(!Files.isSymbolicLink(current)) { "Linked model approval path" }
             if (Platform.isWindows()) {
                 val attributes = Kernel32.INSTANCE.GetFileAttributes(current.toString())
+                if (attributes == -1) {
+                    when (Native.getLastError()) {
+                        WinError.ERROR_FILE_NOT_FOUND, WinError.ERROR_PATH_NOT_FOUND -> throw MissingConnectionApprovalFile()
+                    }
+                }
                 require(attributes != -1 && attributes and 0x400 == 0) { "Invalid model approval path" }
+                require(current == path || attributes and WinNT.FILE_ATTRIBUTE_DIRECTORY != 0) {
+                    "Invalid model approval directory"
+                }
             }
         }
 
-        require(Files.isRegularFile(path, NOFOLLOW_LINKS))
+        val attributes = try {
+            Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            throw MissingConnectionApprovalFile()
+        }
+        require(attributes.isRegularFile)
         ee.carlrobert.codegpt.agent.tools.ModelFileAccess.requireSingleLink(path)
         return Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(65_537) }
             .also { require(it.size <= 65_536) }

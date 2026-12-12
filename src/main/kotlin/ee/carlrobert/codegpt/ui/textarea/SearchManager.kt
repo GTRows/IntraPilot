@@ -4,12 +4,12 @@ package ee.carlrobert.codegpt.ui.textarea
 
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import com.intellij.psi.codeStyle.MinusculeMatcher
 import ee.carlrobert.codegpt.integrations.IntegrationContextAction
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupGroupItem
+import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatcher
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatchers
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.ImageActionItem
@@ -205,14 +205,14 @@ class SearchManager(
             .take(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
     }
 
-    private fun createMatcher(searchText: String): MinusculeMatcher {
+    private fun createMatcher(searchText: String): LookupMatcher {
         return LookupMatchers.createMatcher(searchText)
     }
 
     private fun getMatchingDegree(
         result: LookupActionItem,
         searchText: String,
-        matcher: MinusculeMatcher
+        matcher: LookupMatcher
     ): Int {
         return when (result) {
 

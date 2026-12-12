@@ -21,6 +21,12 @@ If you enable collection, Usage keeps daily response counts and server-reported 
 
 ## Approved services
 
+When you explicitly test a saved Model Server connection, IntraPilot resolves
+that organization's host through the system resolver and records the private
+IPv4 addresses for the exact HTTPS route and selected model. This record stays
+in non-roaming IDE settings. Model requests use the recorded addresses without
+performing a new DNS lookup.
+
 Optional context integrations read from separately approved self-hosted Bitbucket, Confluence, GitHub Enterprise Server, or GitLab instances. When you attach an integration result to a request, that context can be sent to your approved model service. The integration credential authenticates only to its integration service and is not part of the model request.
 
 IntraPilot has no public model provider, fallback service, publisher telemetry, or publisher account. The IDE, the model host, and any enabled integration service have their own data and network policies.

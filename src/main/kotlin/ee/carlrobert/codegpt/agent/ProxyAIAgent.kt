@@ -32,8 +32,7 @@ import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.settings.models.ModelSelection
-import ee.carlrobert.codegpt.settings.models.ModelSettings
-import ee.carlrobert.codegpt.settings.service.FeatureType
+import ee.carlrobert.codegpt.agent.clients.shouldStreamCustomOpenAI
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.BashPayload
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
@@ -52,15 +51,16 @@ data class ToolError(val message: String)
 
 object ProxyAIAgent {
 
-    private const val INSTRUCTION_FILE_NAME = "PROXYAI.md"
     private const val MAX_AGENT_ITERATIONS = 250
 
     private val logger = KotlinLogging.logger { }
 
-    internal fun loadProjectInstructions(projectPath: String?): String? {
+    internal fun loadProjectInstructions(
+        projectPath: String?, source: AgentProjectRuleSource = AgentProjectRuleSource.PROXYAI
+    ): String? {
         return runCatching {
             val access = ProjectFileAccess(projectPath)
-            val path = access.resolve(INSTRUCTION_FILE_NAME, creating = true)
+            val path = access.resolve(source.fileName, creating = true)
             val snapshot = access.revision(path)
             access.decode(snapshot.bytes).trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
@@ -74,11 +74,15 @@ object ProxyAIAgent {
         sessionId: String,
         pendingMessages: ConcurrentHashMap<String, ArrayDeque<MessageWithContext>>,
         pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>,
+        mode: AgentRunMode,
+        modelSelection: ModelSelection,
+        ruleSource: AgentProjectRuleSource,
     ): GraphAIAgentService<MessageWithContext, String> {
-        val modelSelection =
-            service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT)
-        val stream = shouldStreamAgentToolLoop(provider)
-        val projectInstructions = loadProjectInstructions(project.basePath)
+        val stream = shouldStreamCustomOpenAI(modelSelection)
+        val projectInstructions = loadProjectInstructions(project.basePath, ruleSource)
+        require(ruleSource != AgentProjectRuleSource.AGENTS || projectInstructions != null) {
+            "The selected root AGENTS.md is missing, empty or invalid"
+        }
         val pendingMessageQueue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
         val hookManager = HookManager(project)
         val agentModel = modelSelection.llmModel
@@ -88,7 +92,8 @@ object ProxyAIAgent {
             events = events,
             sessionId = sessionId,
             parentModelSelection = modelSelection,
-            hookManager = hookManager
+            hookManager = hookManager,
+            mode = mode
         )
         return AIAgentService<MessageWithContext, String>(
             promptExecutor = executor,
@@ -107,7 +112,11 @@ object ProxyAIAgent {
             ),
             agentConfig = AIAgentConfig(
                 prompt = prompt("proxyai-agent") {
-                    system(AgentSystemPrompts.createSystemPrompt(project, provider, modelSelection))
+                    val defaultPrompt = AgentSystemPrompts.createSystemPrompt(project, provider, modelSelection)
+                    system(if (mode == AgentRunMode.PLAN) {
+                        defaultPrompt + "\n\nYou are in read-only Plan mode. Inspect the project and ask questions if " +
+                            "needed. Return an implementation plan with verification steps. Do not implement it."
+                    } else defaultPrompt)
 
                     projectInstructions?.let {
                         message(
@@ -117,6 +126,7 @@ object ProxyAIAgent {
                                     Clock.System.now(),
                                     JsonObject(buildMap<String, JsonPrimitive> {
                                         put("cacheable", JsonPrimitive(true))
+                                        put(AgentProjectRuleSource.METADATA_KEY, JsonPrimitive(ruleSource.fileName))
                                     })
                                 )
                             )
@@ -204,6 +214,7 @@ object ProxyAIAgent {
                 }
 
                 onToolCallStarting { ctx ->
+                    check(mode.allowsTool(ctx.toolName)) { "This tool is unavailable in Plan mode" }
                     val tool = toolRegistry.getToolOrNull(ctx.toolName)
                     if (tool == null) {
                         logger.warn { "Ignoring undefined tool call: ${ctx.toolName}" }
@@ -292,17 +303,14 @@ object ProxyAIAgent {
         }
     }
 
-    private fun shouldStreamAgentToolLoop(provider: ServiceType): Boolean {
-        return ee.carlrobert.codegpt.agent.clients.shouldStreamCustomOpenAI(FeatureType.AGENT)
-    }
-
 
     private fun createToolRegistry(
         project: Project,
         events: AgentEvents,
         sessionId: String,
         parentModelSelection: ModelSelection,
-        hookManager: HookManager
+        hookManager: HookManager,
+        mode: AgentRunMode
     ): ToolRegistry {
         val workingDirectory = project.basePath ?: System.getProperty("user.dir")
         val standardApproval = approvalHandler(events)
@@ -310,16 +318,19 @@ object ProxyAIAgent {
         val genericApproval = genericApprovalHandler(events)
         return ToolRegistry {
             tool(ReadTool(project, sessionId, hookManager))
-            tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
-            tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
-            tool(TodoWriteTool(project, sessionId, hookManager))
+            if (mode == AgentRunMode.BUILD) {
+                tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
+                tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
+                tool(TodoWriteTool(project, sessionId, hookManager))
+            }
             tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))
             tool(ExitTool)
             tool(IntelliJSearchTool(project, sessionId, hookManager))
             tool(DiagnosticsTool(project, sessionId, hookManager))
-            tool(LoadSkillTool(project, sessionId, hookManager, approve = genericApproval))
-
-            tool(TaskTool(project, sessionId, parentModelSelection, events, hookManager))
+            if (mode == AgentRunMode.BUILD) {
+                tool(LoadSkillTool(project, sessionId, hookManager, approve = genericApproval))
+                tool(TaskTool(project, sessionId, parentModelSelection, events, hookManager))
+            }
         }
     }
 

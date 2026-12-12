@@ -52,7 +52,8 @@ class AgentEventHandler(
     private val onHideLoading: () -> Unit,
     private val onRunFinishedCallback: (Boolean) -> Unit = {},
     private val onRunCheckpointUpdatedCallback: (UUID, CheckpointRef?) -> Unit = { _, _ -> },
-    private val onQueuedMessagePromoted: (MessageWithContext) -> Unit = {}
+    private val onQueuedMessagePromoted: (MessageWithContext) -> Unit = {},
+    private val onPlanReadyCallback: (UUID, String) -> Unit = { _, _ -> }
 ) : AgentEvents, Disposable {
 
     companion object {
@@ -233,6 +234,8 @@ class AgentEventHandler(
         }
         handleDone(successful = true)
     }
+
+    override fun onPlanReady(messageId: UUID, answer: String) = onPlanReadyCallback(messageId, answer)
 
     override fun onAgentException(provider: ServiceType, throwable: Throwable) {
         val statusCode = extractStatusCode(throwable)

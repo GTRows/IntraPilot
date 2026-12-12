@@ -47,8 +47,11 @@ class UserMessagePanel @JvmOverloads constructor(
     private val project: Project,
     private val message: Message,
     private val parentDisposable: Disposable,
-    private val useChatFontSize: Boolean = false
+    private val useChatFontSize: Boolean = false,
+    private val textOnlyCode: Boolean = false
 ) : BaseMessagePanel() {
+
+    fun getTranscriptPrompt(): String = message.prompt.orEmpty()
 
     init {
         border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 1, 0)
@@ -144,7 +147,9 @@ class UserMessagePanel @JvmOverloads constructor(
     }
 
     private fun setupResponseBody() {
-        val responseBody = ChatMessageResponseBody(project, true, false, false, false, false, parentDisposable)
+        val responseBody = ChatMessageResponseBody(
+            project, true, false, false, false, false, parentDisposable, textOnlyCode
+        )
         if (useChatFontSize) responseBody.withChatFontSize()
         addContent(responseBody.withResponse(message.prompt))
     }

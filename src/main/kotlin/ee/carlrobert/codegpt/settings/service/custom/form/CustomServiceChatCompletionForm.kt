@@ -9,6 +9,7 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.agent.clients.CatalogModel
+import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
 import ee.carlrobert.codegpt.agent.clients.ModelCatalogNotApproved
 import ee.carlrobert.codegpt.agent.clients.ModelDiscovery
 import ee.carlrobert.codegpt.completions.CompletionRequestService
@@ -39,6 +40,7 @@ class CustomServiceChatCompletionForm internal constructor(
     private val scope: CoroutineScope,
     private val getServiceId: () -> String?,
     private val canLoadCatalog: (String) -> Boolean = { true },
+    private val isSavedConnection: (String, String, String) -> Boolean = { _, _, _ -> true },
     private val listModels: suspend (String, String) -> List<CatalogModel> = ModelDiscovery::listModels
 ) {
 
@@ -194,6 +196,9 @@ class CustomServiceChatCompletionForm internal constructor(
                 }
                 availableModels.isVisible = models.isNotEmpty()
                 catalogStatus.text = if (models.isEmpty()) "No approved models were listed." else ""
+            } catch (_: MissingConnectionApprovalFile) {
+                ensureActive()
+                catalogStatus.text = CodeGPTBundle.get("ui.connection.diagnostics.approvalMissing")
             } catch (_: ModelCatalogNotApproved) {
                 ensureActive()
                 catalogStatus.text = "Model listing is not enabled for this connection."
@@ -236,13 +241,18 @@ class CustomServiceChatCompletionForm internal constructor(
 
     private fun testConnection() {
         val serviceId = getServiceId()
+        val endpoint = urlField.text.trim()
         val modelId = modelField.text.trim()
-        if (serviceId.isNullOrBlank() || modelId.isEmpty() || urlField.text.isBlank()) {
+        if (serviceId.isNullOrBlank() || modelId.isEmpty() || endpoint.isEmpty()) {
             connectionTest.status.text = CodeGPTBundle.get("ui.connection.enterAnEndpointAndModelId")
             return
         }
+        if (!isSavedConnection(serviceId, endpoint, modelId)) {
+            connectionTest.status.text = CodeGPTBundle.get("ui.connection.applyBeforeTesting")
+            return
+        }
         val settings = CustomServiceChatCompletionSettingsState().apply {
-            url = urlField.text.trim()
+            url = endpoint
             headers.clear()
             headers.putAll(tabbedPane.headers)
             body.clear()

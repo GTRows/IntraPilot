@@ -36,6 +36,7 @@ internal sealed interface CompletionRunnerRequest {
         val prompt: Prompt,
         val callParameters: ChatCompletionParameters,
         val eventListener: ChatStreamEventListener,
+        val stream: Boolean,
         val onToolCallUIUpdate: (JPanel) -> Unit = {}
     ) : CompletionRunnerRequest
 }

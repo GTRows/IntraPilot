@@ -246,7 +246,8 @@ internal class AgentSessionTimelineController(
                 val newSession = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
                     conversation = seededConversation,
-                    seededMessageHistory = payload.messageHistory
+                    seededMessageHistory = payload.messageHistory,
+                    ruleSource = agentSession.ruleSource
                 )
                 project.service<AgentToolWindowContentManager>()
                     .createNewAgentTab(newSession, select = true)
@@ -272,7 +273,7 @@ internal class AgentSessionTimelineController(
 
         val seededConversation = AgentCheckpointConversationMapper.toConversation(
             history = history,
-            projectInstructions = loadProjectInstructions(project.basePath)
+            projectInstructions = loadProjectInstructions(project.basePath, agentSession.ruleSource)
         )
         return SeededSessionState(
             conversation = seededConversation,
@@ -406,7 +407,7 @@ internal class AgentSessionTimelineController(
         checkpoints: List<AgentCheckpointData>
     ): List<RunTimelinePoint> {
         val checkpoint = checkpoints.lastOrNull() ?: return emptyList()
-        val projectInstructions = loadProjectInstructions(project.basePath)
+        val projectInstructions = loadProjectInstructions(project.basePath, agentSession.ruleSource)
         val checkpointRef = CheckpointRef(agentId, checkpoint.checkpointId)
         val turns = AgentCheckpointTurnSequencer.toVisibleTurns(
             history = checkpoint.messageHistory,
@@ -777,7 +778,8 @@ internal class AgentSessionTimelineController(
                 val newSession = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
                     conversation = seededConversation,
-                    seededMessageHistory = payload.messageHistory
+                    seededMessageHistory = payload.messageHistory,
+                    ruleSource = agentSession.ruleSource
                 )
                 project.service<AgentToolWindowContentManager>()
                     .createNewAgentTab(newSession, select = true)

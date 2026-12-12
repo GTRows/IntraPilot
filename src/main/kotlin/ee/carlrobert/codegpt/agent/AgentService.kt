@@ -21,6 +21,7 @@ import ee.carlrobert.codegpt.agent.history.CheckpointRef
 import ee.carlrobert.codegpt.settings.GeneralSettings
 import ee.carlrobert.codegpt.settings.GeneralSettingsState.ResponseLanguage
 import ee.carlrobert.codegpt.settings.models.ModelSettings
+import ee.carlrobert.codegpt.settings.models.ModelSelection
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.agent.AgentSession
@@ -40,6 +41,9 @@ internal fun interface AgentRuntimeFactory {
         sessionId: String,
         pendingMessages: ConcurrentHashMap<String, ArrayDeque<MessageWithContext>>,
         pendingRunContinuations: ConcurrentHashMap<String, PendingRunContinuation>,
+        mode: AgentRunMode,
+        modelSelection: ModelSelection,
+        ruleSource: AgentProjectRuleSource,
     ): AIAgentService<MessageWithContext, String, out AIAgent<MessageWithContext, String>>
 }
 
@@ -58,6 +62,7 @@ class AgentService(private val project: Project) {
     )
 
     private data class ModelRuntimeSignature(
+        val configurationVersion: Long,
         val selectionId: String,
         val modelId: String,
         val contextLength: Long?,
@@ -74,7 +79,7 @@ class AgentService(private val project: Project) {
     private val sessionAgents = ConcurrentHashMap<String, AIAgent<MessageWithContext, String>>()
     private val sessionRuntimes = ConcurrentHashMap<String, SessionRuntime>()
     internal var runtimeFactory: AgentRuntimeFactory =
-        AgentRuntimeFactory { p, storage, provider, events, sid, pending, continuations ->
+        AgentRuntimeFactory { p, storage, provider, events, sid, pending, continuations, mode, modelSelection, ruleSource ->
             ProxyAIAgent.createService(
                 project = p,
                 checkpointStorage = storage,
@@ -82,7 +87,10 @@ class AgentService(private val project: Project) {
                 events = events,
                 sessionId = sid,
                 pendingMessages = pending,
-                pendingRunContinuations = continuations
+                pendingRunContinuations = continuations,
+                mode = mode,
+                modelSelection = modelSelection,
+                ruleSource = ruleSource
             )
         }
     private val historyService = project.service<AgentCheckpointHistoryService>()
@@ -156,7 +164,7 @@ class AgentService(private val project: Project) {
             val previous = compactedContexts[sessionId]
             val history = previous ?: getCheckpoint(sessionId)?.messageHistory ?: session.seededMessageHistory
                 ?: return false
-            val selection = service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT)
+            val selection = resolveModel(session)
             val available = (selection.llmModel.contextLength ?: 128_000L) - (selection.llmModel.maxOutputTokens ?: 0L)
             val pinned = session.pinnedContext
             val effectiveHistory = if (pinned == null) history else
@@ -227,7 +235,11 @@ class AgentService(private val project: Project) {
             var completed = false
             try {
                 registered.await()
-                agent.run(message, koogRunId)
+                val answer = agent.run(message, koogRunId)
+                if (session.mode == AgentRunMode.PLAN) {
+                    coroutineContext.ensureActive()
+                    events.onPlanReady(message.id, answer)
+                }
                 completed = true
             } catch (_: CancellationException) {
                 return@launch
@@ -381,7 +393,10 @@ class AgentService(private val project: Project) {
         events: AgentEvents
     ): SessionRuntime {
         val sessionId = session.sessionId
-        val modelSignature = currentModelSignature()
+        val selection = resolveModel(session)
+        session.serviceType = selection.provider
+        session.modelCode = selection.selectionId
+        val modelSignature = currentModelSignature(selection)
         val existing = sessionRuntimes[sessionId]
         if (existing != null &&
             existing.provider == provider &&
@@ -401,7 +416,10 @@ class AgentService(private val project: Project) {
                 events = events,
                 sessionId = sessionId,
                 pendingMessages = pendingMessages,
-                pendingRunContinuations = pendingRunContinuations
+                pendingRunContinuations = pendingRunContinuations,
+                mode = session.mode,
+                modelSelection = selection,
+                ruleSource = session.ruleSource
             ),
             provider = provider,
             modelSignature = modelSignature,
@@ -411,10 +429,14 @@ class AgentService(private val project: Project) {
         return created
     }
 
-    private fun currentModelSignature(): ModelRuntimeSignature {
-        val selection = service<ModelSettings>().getModelSelectionForFeature(FeatureType.AGENT)
+    private fun resolveModel(session: AgentSession): ModelSelection =
+        service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, session.modelChoice.selectionId)
+            ?: error("Choose an available internal model for Agent")
+
+    private fun currentModelSignature(selection: ModelSelection): ModelRuntimeSignature {
         val model = selection.llmModel
         return ModelRuntimeSignature(
+            configurationVersion = ee.carlrobert.codegpt.agent.clients.HttpClientProvider.configurationVersion(),
             selectionId = selection.selectionId,
             modelId = model.id,
             contextLength = model.contextLength,

@@ -17,6 +17,8 @@ import com.intellij.ui.JBColor;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.ui.JBUI;
 import ee.carlrobert.codegpt.CodeGPTBundle;
+import com.intellij.ui.components.ActionLink;
+import ee.carlrobert.codegpt.toolwindow.history.TranscriptSearchDialog;
 import ee.carlrobert.codegpt.CodeGPTKeys;
 import ee.carlrobert.codegpt.EncodingManager;
 import ee.carlrobert.codegpt.ReferencedFile;
@@ -25,7 +27,7 @@ import ee.carlrobert.codegpt.codecompletions.CompletionProgressNotifier;
 import ee.carlrobert.codegpt.completions.ChatCompletionParameters;
 import ee.carlrobert.codegpt.completions.ChatError;
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil;
-import ee.carlrobert.codegpt.completions.CompletionService;
+import ee.carlrobert.codegpt.settings.models.ModelSettings;
 import ee.carlrobert.codegpt.completions.ConversationType;
 import ee.carlrobert.codegpt.completions.ToolApprovalMode;
 import ee.carlrobert.codegpt.completions.ToolwindowChatCompletionRequestHandler;
@@ -213,6 +215,9 @@ public class ChatToolWindowTabPanel implements Disposable {
     if (initialState.getChatMode() != null) {
       userInputPanel.setChatMode(initialState.getChatMode());
     }
+    if (initialState.getTabModelSelectionId() != null) {
+      userInputPanel.setTabModelSelectionId(initialState.getTabModelSelectionId());
+    }
   }
 
   public void addSelection(VirtualFile editorFile, SelectionModel selectionModel) {
@@ -272,10 +277,12 @@ public class ChatToolWindowTabPanel implements Disposable {
   private ChatCompletionParameters getCallParameters(
       Message message,
       ConversationType conversationType,
-      Set<ClassStructure> psiStructure
+      Set<ClassStructure> psiStructure,
+      String modelSelectionId
   ) {
     var builder = ChatCompletionParameters.builder(project, conversation, message)
         .sessionId(chatSession.getId())
+        .tabModelSelectionId(modelSelectionId)
         .conversationType(conversationType);
     if (conversationType == ConversationType.REVIEW_CHANGES) {
       return builder.build();
@@ -409,7 +416,25 @@ public class ChatToolWindowTabPanel implements Disposable {
       ConversationType conversationType,
       Set<ClassStructure> psiStructure
   ) {
-    var callParameters = getCallParameters(message, conversationType, psiStructure);
+    sendMessage(message, conversationType, psiStructure, captureModelSelectionId());
+  }
+
+  private String captureModelSelectionId() {
+    var overrideId = userInputPanel.getTabModelSelectionId();
+    if (overrideId != null) {
+      return overrideId;
+    }
+    var selected = ModelSettings.getInstance().getModelSelection(FeatureType.CHAT);
+    return selected == null ? null : selected.getSelectionId();
+  }
+
+  void sendMessage(
+      Message message,
+      ConversationType conversationType,
+      Set<ClassStructure> psiStructure,
+      String modelSelectionId
+  ) {
+    var callParameters = getCallParameters(message, conversationType, psiStructure, modelSelectionId);
     if (callParameters.getImageDetails() != null) {
       project.getService(ChatToolWindowContentManager.class)
           .tryFindChatToolWindowPanel()
@@ -560,7 +585,9 @@ public class ChatToolWindowTabPanel implements Disposable {
       return;
     }
 
-    if (!CompletionService.isRequestAllowed(FeatureType.CHAT)) {
+    var modelSelectionId = callParameters.getTabModelSelectionId();
+    if (modelSelectionId == null
+        || ModelSettings.getInstance().getTabModelSelection(FeatureType.CHAT, modelSelectionId) == null) {
       hideInputLoading();
       responseContent.displayMissingCredential();
       return;
@@ -624,6 +651,7 @@ public class ChatToolWindowTabPanel implements Disposable {
 
   private Unit handleSubmit(String text) {
     toolWindowScrollablePanel.scrollToBottom();
+    var modelSelectionId = captureModelSelectionId();
 
     var application = ApplicationManager.getApplication();
     application.executeOnPooledThread(() -> {
@@ -641,7 +669,7 @@ public class ChatToolWindowTabPanel implements Disposable {
 
       application.invokeLater(() -> {
         var message = ChatContextSupport.buildMessage(project, text, appliedTags);
-        sendMessage(message, ConversationType.DEFAULT, psiStructure);
+        sendMessage(message, ConversationType.DEFAULT, psiStructure, modelSelectionId);
       });
     });
     return Unit.INSTANCE;
@@ -672,6 +700,12 @@ public class ChatToolWindowTabPanel implements Disposable {
     var topContainer = new JPanel();
     topContainer.setLayout(new BoxLayout(topContainer, BoxLayout.Y_AXIS));
     topContainer.setOpaque(false);
+
+    var find = new ActionLink(CodeGPTBundle.get("ui.history.findInConversation"),
+        (java.awt.event.ActionListener) event ->
+            TranscriptSearchDialog.show(project, toolWindowScrollablePanel));
+    find.setAlignmentX(JComponent.LEFT_ALIGNMENT);
+    topContainer.add(find);
 
     if (queuedMessageContainer.getComponentCount() > 0) {
       queuedMessageContainer.setAlignmentX(JComponent.LEFT_ALIGNMENT);
@@ -758,6 +792,7 @@ public class ChatToolWindowTabPanel implements Disposable {
     userMessagePanel.addReloadAction(() -> reloadMessage(
         ChatCompletionParameters.builder(project, conversation, message)
             .conversationType(ConversationType.DEFAULT)
+            .tabModelSelectionId(captureModelSelectionId())
             .chatMode(userInputPanel.getChatMode())
             .build(),
         userMessagePanel));

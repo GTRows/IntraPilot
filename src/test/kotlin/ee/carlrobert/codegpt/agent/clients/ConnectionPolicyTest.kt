@@ -19,6 +19,40 @@ class ConnectionPolicyTest {
         "models":["synthetic-model"],"addresses":["$address"],"credentialVersion":null$extra}]}
     """.trimIndent().toByteArray()
 
+    @Test fun missingApprovalFileIsReportedWithoutItsLocalPath() {
+        val error = assertThrows(MissingConnectionApprovalFile::class.java) {
+            ConnectionPolicy.readApprovalFile("absent-connection-approval-fixture.json")
+        }
+        assertEquals("No approval file", error.message)
+    }
+
+    @Test fun savedConnectionPinsOnlyTheExactInternalAddressAndModel() {
+        val policy = ConnectionPolicy.localModelPolicy("synthetic-service", url, "synthetic-model", { "synthetic-credential" }) { host ->
+            assertEquals("model.internal.example", host)
+            listOf("10.20.30.40", "10.20.30.40")
+        }
+        val approved = ConnectionPolicy.parse(policy, "synthetic-service", url)
+        assertEquals(setOf("synthetic-model"), approved.models)
+        assertEquals("synthetic-credential", approved.credentialVersion)
+        assertEquals(listOf("10.20.30.40"), approved.resolve("model.internal.example").map { it.hostAddress })
+        assertFalse(approved.matches("https://model.internal.example/v1/other"))
+        assertThrows(IllegalArgumentException::class.java) {
+            approved.validateRequest("POST", url, """{"model":"different"}""".toByteArray())
+        }
+    }
+
+    @Test fun directSetupRefusesPublicAddressesBeforeItCanUseTheModel() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ConnectionPolicy.localModelPolicy("synthetic-service", url, "synthetic-model", { fail("Public destinations must not read credentials"); null }) {
+                listOf("10.20.30.40", "203.0.113.10")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ConnectionPolicy.localModelPolicy("synthetic-service", "http://model.internal.example/v1/chat/completions",
+                "synthetic-model", { null }) { fail("Invalid URLs must not be resolved"); emptyList() }
+        }
+    }
+
     @Test fun modelFailuresKeepStatusWithoutSourceBearingMessagesOrCauses() {
         val original = KoogHttpClientException(clientName = "synthetic-client", statusCode = 500,
             errorBody = "synthetic-private-response", message = "synthetic-private-prompt",

@@ -11,6 +11,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.ui.components.BorderLayoutPanel
+import ee.carlrobert.codegpt.agent.AgentRunMode
+import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState
 import java.awt.CardLayout
@@ -69,6 +72,47 @@ class AgentToolWindowPanel(
 
                 override fun actionPerformed(e: AnActionEvent) {
                     contentManager.createNewAgentTab(temporary = true)
+                }
+
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            })
+            add(object : AnAction(
+                CodeGPTBundle.get("ui.agent.newPlan"),
+                CodeGPTBundle.get("ui.agent.newPlan.description"),
+                AllIcons.Actions.Edit
+            ) {
+                override fun displayTextInToolbar(): Boolean = true
+
+                override fun actionPerformed(e: AnActionEvent) {
+                    val session = AgentSession(
+                        sessionId = UUID.randomUUID().toString(),
+                        conversation = Conversation().apply { isTemporary = true },
+                        displayName = CodeGPTBundle.get("ui.agent.plan"),
+                        mode = AgentRunMode.PLAN
+                    )
+                    contentManager.createNewAgentTab(session).requestFocusForTextArea()
+                }
+
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            })
+            add(object : AnAction(
+                CodeGPTBundle.get("ui.agent.newWithAgentsRules"),
+                CodeGPTBundle.get("ui.agent.newWithAgentsRules.description"),
+                AllIcons.Actions.Edit
+            ) {
+                override fun actionPerformed(e: AnActionEvent) {
+                    val source = AgentProjectRuleSource.AGENTS
+                    val path = ModelFileAccess.projectPath(project, source.fileName)
+                    if (path == null || !java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        com.intellij.openapi.ui.Messages.showWarningDialog(
+                            project,
+                            CodeGPTBundle.get("ui.agent.agentsRulesUnavailable"),
+                            CodeGPTBundle.get("ui.agent.newWithAgentsRules")
+                        )
+                        return
+                    }
+                    val session = AgentSession(UUID.randomUUID().toString(), Conversation(), ruleSource = source)
+                    contentManager.createNewAgentTab(session).requestFocusForTextArea()
                 }
 
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT

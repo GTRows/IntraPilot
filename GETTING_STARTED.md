@@ -2,12 +2,12 @@
 
 <!-- Modified by the IntraPilot contributors. -->
 
-IntraPilot requires IntelliJ IDEA 2026.1 and an approved, organization-hosted OpenAI-compatible Chat Completions endpoint. Ask your administrator for the endpoint, model ID, and any required API key.
+IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the 252 release line on Windows x64 and an approved, organization-hosted OpenAI-compatible Chat Completions endpoint. Ask your administrator for the endpoint, model ID, and any required API key.
 
 1. In IntelliJ IDEA, open **Settings → Plugins**, then select **Install Plugin from Disk** from the gear menu. Select the verified ZIP supplied by your organization and restart IntelliJ IDEA.
 2. Open **Settings → Tools → IntraPilot → Connections → Model Server**. Configure the approved endpoint and model ID in **Chat Completions**. Enter an API key when the endpoint requires one. The IDE stores the key in its local credential store.
-3. Have your administrator provision the connection policy matching the IDE's connection ID, HTTPS route, selected model, and pinned private IPv4 address. The policy is stored as `intrapilot/approved-connections.json` under the IDE configuration directory. The optional credential binding is a reference to the current IDE credential entry.
-4. Click **Test Connection**. Select the approved model roles in **Settings → Tools → IntraPilot → Models**. Open **IntraPilot → Chat** and send a short synthetic prompt before using project context.
+3. Click **Apply**, then **Test Connection**. The test resolves your saved organization's Chat Completions host, checks for private IPv4 addresses, and stores the exact endpoint and model in this IDE profile. An existing organization-managed model policy still takes precedence.
+4. Select the model roles in **Settings → Tools → IntraPilot → Models**. Open **IntraPilot → Chat** and send a short synthetic prompt before using project context. After changing the URL, model, or key, apply the changes and test the connection again.
 
 ## Inline help and Autocomplete
 
@@ -18,3 +18,35 @@ To use automatic suggestions, choose **Standalone line comments (automatic)** un
 ## Model requests and file edits
 
 A request can include prompts, code, file references, and tool results relevant to the task. Those inputs go to the approved model server. Review the IDE preview before approving an Agent file change. See [Privacy and Security](docs/pages/privacy.mdx).
+
+## Project prompt commands
+
+Add UTF-8 Markdown files to `.intrapilot/commands/` at the project root. Use a lowercase filename such as `test-plan.md` and write the prompt as the file body. Use `{{arguments}}` wherever the command should insert user-entered text.
+
+In Chat or Agent, type `/` in an empty draft and choose a **Project command**. If the template includes arguments, enter them when prompted. The command opens as editable draft text. Review it before selecting Send. Agent Skills remain available in the same menu.
+
+## Read-only Agent planning
+
+Select **New Plan** in the Agent toolbar. This temporary session can inspect the
+project and ask questions. To turn the completed plan into implementation
+instructions, select **Use Plan in Agent**. Edit the draft in the new Agent tab
+and select Send. Proposed edits remain subject to the normal diff approval.
+
+## Find in a conversation
+
+Select **Find in Conversation** in a Chat or Agent tab. Search prompts and
+answers already visible in that conversation, then select a result and choose
+**Go to Message**.
+
+## Model choice for a tab
+
+Select an approved model from a Chat or Agent tab's model menu. The selection
+applies to that tab. **Use Default Model** resumes using the role selected
+under IntraPilot settings.
+
+## Project instructions
+
+The standard Agent uses the project-root `PROXYAI.md` when present. Use
+**New Agent with AGENTS.md** in the Agent toolbar to open a separate session
+with the project's root `AGENTS.md` as its instruction source. The source
+is shown in the session controls.

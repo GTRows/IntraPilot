@@ -35,7 +35,8 @@ class ChatCompletionParameters private constructor(
     var toolResults: List<Pair<ChatToolCall, String>>? = null,
     var chatMode: ChatMode = ChatMode.ASK,
     var featureType: FeatureType = FeatureType.CHAT,
-    var requestType: RequestType = RequestType.NORMAL_REQUEST
+    var requestType: RequestType = RequestType.NORMAL_REQUEST,
+    val tabModelSelectionId: String? = null
 ) : CompletionParameters {
 
     fun toBuilder(): Builder {
@@ -53,6 +54,7 @@ class ChatCompletionParameters private constructor(
             chatMode(this@ChatCompletionParameters.chatMode)
             featureType(this@ChatCompletionParameters.featureType)
             requestType(this@ChatCompletionParameters.requestType)
+            tabModelSelectionId(this@ChatCompletionParameters.tabModelSelectionId)
         }
     }
 
@@ -75,6 +77,7 @@ class ChatCompletionParameters private constructor(
         private var chatMode: ChatMode = ChatMode.ASK
         private var featureType: FeatureType = FeatureType.CHAT
         private var requestType: RequestType = RequestType.NORMAL_REQUEST
+        private var tabModelSelectionId: String? = null
 
         fun sessionId(sessionId: UUID?) = apply { this.sessionId = sessionId }
         fun conversationType(conversationType: ConversationType) =
@@ -115,6 +118,8 @@ class ChatCompletionParameters private constructor(
 
         fun requestType(requestType: RequestType) = apply { this.requestType = requestType }
 
+        fun tabModelSelectionId(selectionId: String?) = apply { tabModelSelectionId = selectionId }
+
         fun build(): ChatCompletionParameters {
             return ChatCompletionParameters(
                 project,
@@ -132,7 +137,8 @@ class ChatCompletionParameters private constructor(
                 toolResults,
                 chatMode,
                 featureType,
-                requestType
+                requestType,
+                tabModelSelectionId
             )
         }
     }

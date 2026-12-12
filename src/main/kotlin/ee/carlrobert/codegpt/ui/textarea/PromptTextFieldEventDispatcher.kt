@@ -19,7 +19,7 @@ class PromptTextFieldEventDispatcher(
     private val dispatcherId: UUID,
     private val onBackSpace: () -> Unit,
     private val onSubmit: (KeyEvent) -> Unit
-) : IdeEventQueue.NonLockedEventDispatcher {
+) : IdeEventQueue.EventDispatcher {
 
     override fun dispatch(e: AWTEvent): Boolean {
         if ((e is KeyEvent || e is MouseEvent) && findParent() is PromptTextField) {

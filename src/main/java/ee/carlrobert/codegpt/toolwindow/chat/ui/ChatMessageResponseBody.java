@@ -64,8 +64,11 @@ import javax.swing.DefaultListModel;
 import javax.swing.JComponent;
 import javax.swing.JEditorPane;
 import javax.swing.JPanel;
+import javax.swing.JTextArea;
 import javax.swing.JTextPane;
 import javax.swing.event.HyperlinkListener;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.JTextComponent;
 import kotlin.jvm.Synchronized;
 import org.jetbrains.annotations.NotNull;
 
@@ -78,6 +81,7 @@ public class ChatMessageResponseBody extends JPanel {
   private final Disposable parentDisposable;
   private final SseMessageParser streamOutputParser;
   private final boolean readOnly;
+  private final boolean textOnlyCode;
   private final boolean compact;
   private boolean useChatFontSize;
   private final ResponseBodyProgressPanel progressPanel = new ResponseBodyProgressPanel();
@@ -88,6 +92,7 @@ public class ChatMessageResponseBody extends JPanel {
   private ResponseEditorPanel currentlyProcessedEditorPanel;
   private MermaidResponsePanel currentlyProcessedMermaidPanel;
   private JEditorPane currentlyProcessedTextPane;
+  private JTextArea readOnlyCodePane;
   private ThoughtProcessPanel activeThinkingPanel;
 
   public ChatMessageResponseBody(Project project, boolean compact, Disposable parentDisposable) {
@@ -102,10 +107,24 @@ public class ChatMessageResponseBody extends JPanel {
       boolean withProgress,
       boolean withLoading,
       Disposable parentDisposable) {
+    this(project, readOnly, compact, webSearchIncluded, withProgress, withLoading, parentDisposable,
+        false);
+  }
+
+  public ChatMessageResponseBody(
+      Project project,
+      boolean readOnly,
+      boolean compact,
+      boolean webSearchIncluded,
+      boolean withProgress,
+      boolean withLoading,
+      Disposable parentDisposable,
+      boolean textOnlyCode) {
     this.project = project;
     this.parentDisposable = parentDisposable;
     this.streamOutputParser = new SseMessageParser();
     this.readOnly = readOnly;
+    this.textOnlyCode = textOnlyCode;
     this.compact = compact;
 
     setLayout(new BorderLayout());
@@ -130,6 +149,7 @@ public class ChatMessageResponseBody extends JPanel {
         currentlyProcessedTextPane = null;
         currentlyProcessedEditorPanel = null;
         currentlyProcessedMermaidPanel = null;
+        readOnlyCodePane = null;
       }
       finishCurrentThinking();
     } catch (Exception e) {
@@ -141,6 +161,23 @@ public class ChatMessageResponseBody extends JPanel {
   public ChatMessageResponseBody withChatFontSize() {
     useChatFontSize = true;
     return this;
+  }
+
+  public String getTranscriptText() {
+    var text = new StringBuilder();
+    for (var component : contentPanel.getComponents()) {
+      if (component instanceof JTextComponent pane) {
+        var document = pane.getDocument();
+        try {
+          text.append(document.getText(0, document.getLength())).append('\n');
+        } catch (BadLocationException error) {
+          LOG.debug("Response text changed while creating the search snapshot", error);
+        }
+      } else if (component instanceof ResponseEditorPanel code && code.getEditor() != null) {
+        text.append(code.getEditor().getDocument().getCharsSequence()).append('\n');
+      }
+    }
+    return text.toString();
   }
 
   public void addToolStatusPanel(JComponent component) {
@@ -246,6 +283,7 @@ public class ChatMessageResponseBody extends JPanel {
 
   public void clear() {
     contentPanel.removeAll();
+    readOnlyCodePane = null;
     streamOutputParser.clear();
     activeThinkingPanel = null;
     accumulatedThinking.setLength(0);
@@ -319,6 +357,13 @@ public class ChatMessageResponseBody extends JPanel {
       }
       currentlyProcessedEditorPanel = null;
       currentlyProcessedMermaidPanel = null;
+      readOnlyCodePane = null;
+      return;
+    }
+
+    if (textOnlyCode && (item instanceof Code || item instanceof SearchWaiting
+        || item instanceof ReplaceWaiting || item instanceof SearchReplace)) {
+      processReadOnlyCode(item);
       return;
     }
 
@@ -350,10 +395,36 @@ public class ChatMessageResponseBody extends JPanel {
     }
   }
 
+  private void processReadOnlyCode(Segment item) {
+    if (readOnlyCodePane == null) {
+      hideCaret();
+      currentlyProcessedTextPane = null;
+      readOnlyCodePane = new JTextArea();
+      readOnlyCodePane.setEditable(false);
+      readOnlyCodePane.setLineWrap(true);
+      readOnlyCodePane.setOpaque(false);
+      contentPanel.add(readOnlyCodePane);
+    }
+    if (item instanceof SearchReplace replacement) {
+      readOnlyCodePane.setText(readOnlyPatch(replacement.getSearch(), replacement.getReplace()));
+      readOnlyCodePane = null;
+    } else if (item instanceof ReplaceWaiting replacement) {
+      readOnlyCodePane.setText(readOnlyPatch(replacement.getSearch(), replacement.getReplace()));
+    } else {
+      readOnlyCodePane.setText(item.getContent());
+    }
+    contentPanel.revalidate();
+  }
+
+  private static String readOnlyPatch(String search, String replacement) {
+    return "<<<<<<< SEARCH\n" + search + "\n=======\n" + replacement + "\n>>>>>>> REPLACE";
+  }
+
   private void finishCurrentStreamingSection() {
     currentlyProcessedTextPane = null;
     currentlyProcessedEditorPanel = null;
     currentlyProcessedMermaidPanel = null;
+    readOnlyCodePane = null;
   }
 
   private void processCode(Segment item) {

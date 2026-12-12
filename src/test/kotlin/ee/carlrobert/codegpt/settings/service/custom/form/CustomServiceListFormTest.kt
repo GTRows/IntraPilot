@@ -10,6 +10,11 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.xmlb.XmlSerializer
 import ee.carlrobert.codegpt.agent.clients.CatalogModel
+import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
+import ee.carlrobert.codegpt.agent.clients.HttpClientProvider
+import ee.carlrobert.codegpt.agent.clients.LocalModelConnections
+import ee.carlrobert.codegpt.agent.clients.LocalModelConnectionsState
+import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
 import ee.carlrobert.codegpt.agent.clients.ModelCatalogNotApproved
 import ee.carlrobert.codegpt.completions.CancellableRequest
 import ee.carlrobert.codegpt.completions.CompletionStreamEventListener
@@ -31,6 +36,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -112,6 +118,71 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
         }
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
         assertThat(control.status.text).contains("503").doesNotContain("Synthetic", "credential or URL")
+    }
+
+    fun testMissingApprovalFileExplainsHowToPrepareTheConnection() {
+        val control = ConnectionTestControl()
+        control.start { listener ->
+            listener.onError(
+                ee.carlrobert.codegpt.completions.CompletionError("Connection test failed", "approvalMissing"),
+                IllegalStateException("Synthetic private path")
+            )
+            completedRequest()
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertThat(control.status.text).contains("Apply the model settings", "Test Connection")
+            .doesNotContain("Synthetic private path")
+    }
+
+    fun testUnsavedConnectionDoesNotStartTesting() {
+        val settings = CustomServiceChatCompletionSettingsState().apply {
+            url = "https://model.internal.example/v1/chat/completions"
+            body["model"] = "synthetic-model"
+        }
+        val scope = CoroutineScope(SupervisorJob() + EdtDispatchers.Default)
+        try {
+            val form = CustomServiceChatCompletionForm(settings.mapToData(), scope, { "synthetic-service" },
+                isSavedConnection = { _, _, _ -> false })
+            assertThat(showConnectionStatus(form.form, "Apply the connection settings before testing.").text)
+                .contains("Apply the connection settings")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    fun testSavedModelConnectsWithoutManagedFileAndRevokesAfterModelChange() {
+        val settings = service<CustomServicesSettings>()
+        val previous = settings.state
+        val url = "https://model.internal.example/v1/chat/completions"
+        val connection = CustomServiceSettingsState().apply {
+            chatCompletionSettings.url = url
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        val id = requireNotNull(connection.id)
+        try {
+            settings.loadState(CustomServicesState(connection))
+            org.junit.Assert.assertThrows(MissingConnectionApprovalFile::class.java) {
+                ConnectionPolicy.approve(id, url)
+            }
+            val approved = runBlocking {
+                ConnectionPolicy.approveFromConnectionTest(id, url, "synthetic-model",
+                    HttpClientProvider.configurationVersion()) { host ->
+                    assertThat(host).isEqualTo("model.internal.example")
+                    listOf("10.20.30.40")
+                }
+            }
+            assertThat(approved.resolve("model.internal.example").map { it.hostAddress }).containsExactly("10.20.30.40")
+            assertThat(ConnectionPolicy.approve(id, url).models).containsExactly("synthetic-model")
+            val persisted = XmlSerializer.serialize(service<LocalModelConnections>().state)
+            val restored = XmlSerializer.deserialize(persisted, LocalModelConnectionsState::class.java)
+            val restoredApproval = ConnectionPolicy.parse(requireNotNull(restored.policies[id]).toByteArray(), id, url)
+            assertThat(restoredApproval.policyDigest).isEqualTo(approved.policyDigest)
+            ConnectionPolicy.verify(approved)
+            connection.chatCompletionSettings.body["model"] = "different-model"
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { ConnectionPolicy.verify(approved) }
+        } finally {
+            settings.loadState(previous)
+        }
     }
 
     fun testCanceledConnectionReplyDoesNotReplaceTheCurrentResult() {
@@ -305,11 +376,14 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
         assertThat(status.text).isEmpty()
     }
 
-    private fun showMissingConnectionStatus(panel: JPanel): JLabel {
+    private fun showMissingConnectionStatus(panel: JPanel): JLabel =
+        showConnectionStatus(panel, "Enter an endpoint and model ID.")
+
+    private fun showConnectionStatus(panel: JPanel, expected: String): JLabel {
         val testLabel = ee.carlrobert.codegpt.CodeGPTBundle.get("settingsConfigurable.service.custom.openai.testConnection.label")
         UIUtil.uiTraverser(panel).filter(JButton::class.java).single { it.text == testLabel }.doClick()
         return UIUtil.uiTraverser(panel).filter(JLabel::class.java)
-            .single { it.text == "Enter an endpoint and model ID." }
+            .single { it.text == expected }
     }
 
     private fun completedRequest() = CancellableRequest {}

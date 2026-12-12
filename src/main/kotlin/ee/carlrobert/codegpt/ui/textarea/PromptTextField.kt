@@ -13,7 +13,7 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -33,6 +33,8 @@ import com.intellij.openapi.editor.markup.*
 import com.intellij.openapi.fileTypes.FileTypes
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.InputValidator
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindow
@@ -43,6 +45,7 @@ import com.intellij.util.IncorrectOperationException
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.CodeGPTKeys.IS_PROMPT_TEXT_FIELD_DOCUMENT
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.ui.dnd.FileDragAndDrop
@@ -55,6 +58,7 @@ import java.awt.KeyboardFocusManager
 import java.awt.datatransfer.DataFlavor
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.nio.file.Path
 import java.awt.event.MouseMotionAdapter
 import java.util.*
 import javax.swing.JComponent
@@ -118,8 +122,12 @@ class PromptTextField(
 
     val dispatcherId: UUID = UUID.randomUUID()
     var lookup: LookupImpl? = null
-    private var skillLookup: LookupImpl? = null
-    private var skillLookupJob: Job? = null
+    private var slashLookup: LookupImpl? = null
+    private var slashLookupJob: Job? = null
+    private var commandExpansionJob: Job? = null
+    private var insertingProjectCommandDraft = false
+    internal val isExpandingProjectCommand: Boolean
+        get() = commandExpansionJob?.isActive == true
 
     init {
         isOneLineMode = false
@@ -282,7 +290,7 @@ class PromptTextField(
                 if (generation != null && generation != lookupSearchLoadingGeneration) {
                     return
                 }
-                val currentSearchText = runReadActionBlocking {
+                val currentSearchText = ReadAction.compute<String?, RuntimeException> {
                     searchManager.getSearchTextAfterAt(
                         editor.document.text,
                         editor.caretModel.offset
@@ -465,7 +473,8 @@ class PromptTextField(
     override fun dispose() {
         isFieldDisposed = true
         showSuggestionsJob?.cancel()
-        skillLookupJob?.cancel()
+        slashLookupJob?.cancel()
+        commandExpansionJob?.cancel()
         stopLookupSearchLoading()
         lookupSearchLoadingJob?.cancel()
         clearPlaceholders()
@@ -645,17 +654,18 @@ class PromptTextField(
 
     private fun handleDocumentChange(event: DocumentEvent) {
         prunePlaceholders(event)
+        if (insertingProjectCommandDraft) return
         val text = event.document.text
         val caretOffset = event.offset + event.newLength
 
-        if (featureType == FeatureType.AGENT && Regex("^/[A-Za-z0-9_-]*$").matches(text)) {
-            showSkillCommands(text)
+        if ((featureType == FeatureType.CHAT || featureType == FeatureType.AGENT) && SLASH_COMMAND.matches(text)) {
+            showSlashCommands(text)
             return
         }
-        skillLookupJob?.cancel()
-        skillLookup?.let {
+        slashLookupJob?.cancel()
+        slashLookup?.let {
             if (lookup === it) hideLookupIfShown()
-            skillLookup = null
+            slashLookup = null
         }
         when {
             isAtSymbolTyped(event) -> handleAtSymbolTyped()
@@ -663,32 +673,62 @@ class PromptTextField(
         }
     }
 
-    private fun showSkillCommands(text: String) {
-        skillLookupJob?.cancel()
-        skillLookupJob = coroutineScope.launch {
+    private fun projectCommands(): ProjectPromptCommands? =
+        project.basePath?.let { root ->
+            ProjectPromptCommands(Path.of(root)) { path -> ModelFileAccess.requireAllowed(path.toString()) }
+        }
+
+    private fun showSlashCommands(text: String) {
+        slashLookupJob?.cancel()
+        slashLookupJob = coroutineScope.launch {
             val prefix = text.drop(1)
-            val commands = withContext(Dispatchers.IO) {
-                project.service<SkillDiscoveryService>().slashCommands(prefix)
+            val (commands, skills) = withContext(Dispatchers.IO) {
+                val commands = projectCommands()?.names(prefix).orEmpty()
+                val skills = if (featureType == FeatureType.AGENT) {
+                    project.service<SkillDiscoveryService>().slashCommands(prefix)
+                } else emptyList()
+                commands to skills
             }
             val activeEditor = editor ?: return@launch
             val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
             if (isFieldDisposed || activeEditor.document.text != text ||
+                activeEditor.caretModel.offset != text.length || activeEditor.selectionModel.hasSelection() ||
                 focus == null || !SwingUtilities.isDescendingFrom(focus, this@PromptTextField)
             ) return@launch
 
-            val items = commands.map { skill ->
-                LookupElementBuilder.create(skill.name)
+            val commandItems = commands.map { name ->
+                LookupElementBuilder.create(name)
+                    .withPresentableText("/$name")
+                    .withTypeText(CodeGPTBundle.get("ui.command.project"))
+                    .apply { putUserData(PROJECT_PROMPT_COMMAND_KEY, true) }
+            }
+            val skillItems = skills.map { skill ->
+                LookupElementBuilder.create(skill, skill.name)
                     .withPresentableText("/" + skill.name)
                     .withTailText("  " + skill.title, true)
                     .withTypeText(if (skill.relativePath.endsWith("SKILL.md", true)) "Project Skill" else skill.relativePath)
-            }.toTypedArray<LookupElement>()
-            if (items.isEmpty()) return@launch
+            }
+            val items = (commandItems + skillItems).toTypedArray<LookupElement>()
+            if (items.isEmpty()) {
+                if (slashLookup != null && lookup === slashLookup) hideLookupIfShown()
+                slashLookup = null
+                return@launch
+            }
 
             hideLookupIfShown()
             val popup = lookupManager.createLookup(activeEditor, items, prefix)
             popup.addLookupListener(object : LookupListener {
                 override fun itemSelected(event: LookupEvent) {
-                    val command = "/" + (event.item?.lookupString ?: return)
+                    val item = event.item ?: return
+                    val name = item.lookupString
+                    val command = "/$name"
+                    val stamp = activeEditor.document.modificationStamp
+                    if (item.getUserData(PROJECT_PROMPT_COMMAND_KEY) == true) {
+                        if (!isFieldDisposed && !activeEditor.isDisposed && activeEditor.document.text == command) {
+                            expandProjectCommand(activeEditor, name, stamp)
+                        }
+                        return
+                    }
                     ApplicationManager.getApplication().invokeLater {
                         if (!isFieldDisposed && !activeEditor.isDisposed && activeEditor.document.text == command) {
                             runUndoTransparentWriteAction {
@@ -699,10 +739,47 @@ class PromptTextField(
                     }
                 }
             })
-            skillLookup = popup
+            slashLookup = popup
             lookup = popup
             popup.refreshUi(false, true)
             popup.showLookup()
+        }
+    }
+
+    private fun expandProjectCommand(activeEditor: Editor, name: String, stamp: Long) {
+        val document = activeEditor.document
+        fun canReplace() = !project.isDisposed && !isFieldDisposed && !activeEditor.isDisposed &&
+            document.modificationStamp == stamp
+
+        commandExpansionJob?.cancel()
+        commandExpansionJob = coroutineScope.launch {
+            val command = withContext(Dispatchers.IO) { projectCommands()?.load(name) }
+            if (!canReplace()) return@launch
+            if (command == null) {
+                Messages.showWarningDialog(project, CodeGPTBundle.get("ui.command.unavailable"), "/$name")
+                return@launch
+            }
+            val arguments = if (command.requiresArguments) {
+                Messages.showInputDialog(
+                    project, CodeGPTBundle.get("ui.command.arguments"), "/$name",
+                    Messages.getQuestionIcon(), "", object : InputValidator {
+                        override fun checkInput(inputString: String?): Boolean =
+                            inputString?.let(command::expand) != null
+
+                        override fun canClose(inputString: String?): Boolean = checkInput(inputString)
+                    }
+                ) ?: return@launch
+            } else ""
+            val draft = command.expand(arguments) ?: return@launch
+            if (canReplace()) runUndoTransparentWriteAction {
+                insertingProjectCommandDraft = true
+                try {
+                    document.replaceString(0, document.textLength, draft)
+                    activeEditor.caretModel.moveToOffset(draft.length)
+                } finally {
+                    insertingProjectCommandDraft = false
+                }
+            }
         }
     }
 
@@ -975,7 +1052,7 @@ class PromptTextField(
             return false
         }
         val editor = editor ?: return false
-        val currentSearchText = runReadActionBlocking {
+        val currentSearchText = ReadAction.compute<String?, RuntimeException> {
             searchManager.getSearchTextAfterAt(
                 editor.document.text,
                 editor.caretModel.offset
@@ -1276,7 +1353,7 @@ class PromptTextField(
                 return@withContext
             }
             val editor = editor ?: return@withContext
-            val currentSearchText = runReadActionBlocking {
+            val currentSearchText = ReadAction.compute<String?, RuntimeException> {
                 searchManager.getSearchTextAfterAt(
                     editor.document.text,
                     editor.caretModel.offset
@@ -1345,6 +1422,8 @@ class PromptTextField(
     }
 
     companion object {
+        private val SLASH_COMMAND = Regex("^/[A-Za-z0-9_-]*$")
+        private val PROJECT_PROMPT_COMMAND_KEY = Key.create<Boolean>("IntraPilot.ProjectPromptCommand")
         private val logger = thisLogger()
         private val PROMPT_FIELD_KEY: Key<PromptTextField> =
             Key.create("codegpt.promptTextField.instance")

@@ -10,6 +10,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
 import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
 import ee.carlrobert.codegpt.conversations.Conversation
@@ -60,7 +61,8 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     fun openCheckpointConversation(
         thread: AgentHistoryThreadSummary,
         conversation: Conversation,
-        checkpointRef: CheckpointRef
+        checkpointRef: CheckpointRef,
+        ruleSource: AgentProjectRuleSource
     ): AgentToolWindowTabPanel {
         selectAgentTab()
         findOpenTabByAgentId(thread.agentId)?.let { existing ->
@@ -73,7 +75,8 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
             conversation = conversation,
             displayName = recoveredName,
             agentId = checkpointRef.agentId,
-            resumeCheckpointRef = checkpointRef
+            resumeCheckpointRef = checkpointRef,
+            ruleSource = ruleSource
         )
         return createNewAgentTab(session, select = true)
     }

@@ -12,6 +12,7 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
@@ -384,10 +385,18 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 null
             } ?: return@launch
 
+            val ruleSource = AgentProjectRuleSource.fromFileName(
+                checkpoint.messageHistory.asSequence()
+                    .filterIsInstance<ai.koog.prompt.message.Message.User>()
+                    .mapNotNull {
+                        (it.metaInfo.metadata?.get(AgentProjectRuleSource.METADATA_KEY) as?
+                            kotlinx.serialization.json.JsonPrimitive)?.content
+                    }.firstOrNull()
+            )
             val conversation = try {
                 AgentCheckpointConversationMapper.toConversation(
                     history = historyService.loadDisplayHistory(thread.agentId, checkpoint),
-                    projectInstructions = loadProjectInstructions(project.basePath)
+                    projectInstructions = loadProjectInstructions(project.basePath, ruleSource)
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -401,7 +410,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 if (disposed || project.isDisposed || revision != historyRevision ||
                     thread.agentId in pendingHistoryUpdates) return@runInEdt
                 project.service<AgentToolWindowContentManager>()
-                    .openCheckpointConversation(thread, conversation, thread.latest)
+                    .openCheckpointConversation(thread, conversation, thread.latest, ruleSource)
             }
         }
     }

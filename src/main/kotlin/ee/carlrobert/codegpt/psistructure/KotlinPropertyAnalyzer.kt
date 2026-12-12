@@ -15,7 +15,7 @@ class KotlinPropertyAnalyzer {
     fun resolveInferredType(property: KtProperty): String {
         return try {
             analyze(property) {
-                property.returnType.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
+                property.symbol.returnType.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
             }
         } catch (_: Exception) {
             TYPE_UNKNOWN

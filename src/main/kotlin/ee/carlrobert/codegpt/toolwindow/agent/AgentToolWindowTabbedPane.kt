@@ -374,7 +374,9 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
                 displayName = oldDisplayName,
                 serviceType = oldSession.serviceType,
                 modelCode = oldSession.modelCode,
-            )
+                mode = oldSession.mode,
+                ruleSource = oldSession.ruleSource,
+            ).also { it.modelChoice.selectionId = oldSession.modelChoice.selectionId }
             project.service<AgentToolWindowContentManager>().createNewAgentTab(newSession)
             repaint()
             revalidate()

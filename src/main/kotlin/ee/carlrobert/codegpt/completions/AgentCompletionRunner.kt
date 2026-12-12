@@ -22,7 +22,6 @@ import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
 import ee.carlrobert.codegpt.util.ReasoningFrameTextAdapter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
@@ -42,7 +41,7 @@ internal object AgentCompletionRunner : CompletionRunner {
 
     private fun executeChat(request: CompletionRunnerRequest.Chat): CancellableRequest {
         val messageBuilder = StringBuilder()
-        val stream = shouldStreamAgentToolLoop(request)
+        val stream = request.stream
         val toolRegistry = ToolRegistry {}
 
         val events = object : AgentEvents {
@@ -152,10 +151,6 @@ internal object AgentCompletionRunner : CompletionRunner {
         asyncRequest.attach(job)
 
         return asyncRequest.cancellableRequest
-    }
-
-    private fun shouldStreamAgentToolLoop(request:CompletionRunnerRequest.Chat):Boolean {
-        return service<CustomServicesSettings>().customServiceStateForFeatureType(ee.carlrobert.codegpt.settings.service.FeatureType.CHAT).chatCompletionSettings.shouldStream()
     }
 
 

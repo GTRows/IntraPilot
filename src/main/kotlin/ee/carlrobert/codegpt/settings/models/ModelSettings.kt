@@ -5,6 +5,7 @@ package ee.carlrobert.codegpt.settings.models
 import ai.koog.prompt.llm.LLModel
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.*
+import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ModelChangeNotifier
 import ee.carlrobert.codegpt.settings.service.ServiceType
@@ -112,6 +113,21 @@ class ModelSettings : SimplePersistentStateComponent<ModelSettingsState>(ModelSe
             }
         }
     }
+
+    fun getApprovedTabModels(featureType: FeatureType): List<ModelSelection> =
+        getAvailableModels(featureType).filter(::hasApprovedChatRoute)
+
+    fun getTabModelSelection(featureType: FeatureType, selectionId: String?): ModelSelection? =
+        SessionModelChoice(selectionId).resolve(
+            { getModelSelection(featureType) },
+            { id -> getAvailableModels(featureType).singleOrNull { it.selectionId == id && hasApprovedChatRoute(it) } }
+        )
+
+    private fun hasApprovedChatRoute(selection: ModelSelection): Boolean = runCatching {
+        val id = requireNotNull(selection.serviceId)
+        val connection = service<CustomServicesSettings>().state.services.single { it.id == id }
+        selection.modelId in ConnectionPolicy.approve(id, requireNotNull(connection.chatCompletionSettings.url)).models
+    }.getOrDefault(false)
 
     fun getStoredModelForFeature(featureType: FeatureType): String? {
         return getModelDetailsState(featureType)?.model

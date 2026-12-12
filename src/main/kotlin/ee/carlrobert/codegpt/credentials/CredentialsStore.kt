@@ -41,7 +41,7 @@ object CredentialsStore {
         failedBindings.remove(keyModel.value)
     }
 
-    internal fun requireCredentialVersion(serviceId: String, version: String) {
+    internal fun requireCredentialVersion(serviceId: String, version: String?) {
         val credential = read(CredentialKey.CustomServiceApiKeyById(serviceId))
         check(credential?.userName == version) { "The credential binding has not been approved" }
     }

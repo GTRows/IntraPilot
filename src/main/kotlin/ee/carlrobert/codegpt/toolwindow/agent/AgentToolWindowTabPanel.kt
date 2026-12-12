@@ -50,6 +50,7 @@ import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatMessageResponseBody
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatToolWindowScrollablePanel
+import ee.carlrobert.codegpt.toolwindow.history.TranscriptSearchDialog
 import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel
 import ee.carlrobert.codegpt.toolwindow.ui.ResponseMessagePanel
 import ee.carlrobert.codegpt.toolwindow.ui.UserMessagePanel
@@ -122,6 +123,13 @@ class AgentToolWindowTabPanel(
     private val branchLink = ActionLink(CodeGPTBundle.get("ui.agent.branch")) { showSessionStartTimelineDialog() }.apply {
         toolTipText = CodeGPTBundle.get("ui.agent.openASeparateAgentTabFromATimelinePoint")
     }
+    private var planRequestId: UUID? = null
+    private var completedPlan: String? = null
+    private val planHandoffLink = ActionLink(CodeGPTBundle.get("ui.agent.usePlanInBuild")) {
+        val plan = completedPlan ?: return@ActionLink
+        val build = project.service<AgentToolWindowContentManager>().createNewAgentTab()
+        build.userInputPanel.setTextAndFocus(plan)
+    }.apply { isEnabled = false }
 
     private val userInputPanel = UserInputPanel(
         project,
@@ -142,7 +150,8 @@ class AgentToolWindowTabPanel(
         sessionIdProvider = { sessionId },
         conversationIdProvider = { conversation.id },
         modelSelectorComponentFactory = ::createAgentModelSelector,
-        pinnedContextPreviewProvider = ::readPinnedContext
+        pinnedContextPreviewProvider = ::readPinnedContext,
+        modelSelectionIdProvider = { agentSession.modelChoice.selectionId }
     )
     private var rollbackPanel: RollbackPanel
     private val todoListPanel = TodoListPanel()
@@ -209,6 +218,14 @@ class AgentToolWindowTabPanel(
             runInEdt {
                 promoteQueuedMessageToActiveRun(message)
             }
+        },
+        onPlanReadyCallback = { id, answer ->
+            runInEdt {
+                if (!project.isDisposed && planRequestId == id) {
+                    completedPlan = answer.stripThinkingBlocks().trim().takeIf { it.isNotEmpty() }
+                    planHandoffLink.isEnabled = completedPlan != null
+                }
+            }
         }
     )
 
@@ -269,13 +286,23 @@ class AgentToolWindowTabPanel(
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
             add(compactLink)
-            add(branchLink)
+            if (agentSession.mode == AgentRunMode.PLAN) {
+                add(planHandoffLink)
+            } else {
+                add(branchLink)
+            }
             add(pinnedContextLink)
+            if (agentSession.ruleSource == AgentProjectRuleSource.AGENTS) {
+                add(JBLabel(CodeGPTBundle.get("ui.agent.projectRuleSource", agentSession.ruleSource.fileName)))
+            }
+            add(ActionLink(CodeGPTBundle.get("ui.history.findInConversation")) {
+                TranscriptSearchDialog.show(project, scrollablePanel)
+            })
             add(compactStatus)
         })
 
         rollbackPanel.alignmentX = LEFT_ALIGNMENT
-        topContainer.add(rollbackPanel)
+        if (agentSession.mode == AgentRunMode.BUILD) topContainer.add(rollbackPanel)
 
         todoListPanel.alignmentX = LEFT_ALIGNMENT
         topContainer.add(todoListPanel)
@@ -318,7 +345,7 @@ class AgentToolWindowTabPanel(
         compactStatus.text = ""
         clearLandingView()
 
-        val selectedModel = service<ModelSettings>().getModelSelection(FeatureType.AGENT)
+        val selectedModel = service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
         if (selectedModel == null) {OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"),NotificationType.ERROR);return}
         selectedModel.let {
             agentSession.serviceType = it.provider
@@ -348,17 +375,19 @@ class AgentToolWindowTabPanel(
         val userPanel = UserMessagePanel(
             project,
             MessageBuilder(project, message.text).withTags(message.tags).build(),
-            this
+            this,
+            textOnlyCode = agentSession.mode == AgentRunMode.PLAN
         )
         val responsePanel = ResponseMessagePanel()
         val responseBody = ChatMessageResponseBody(
             project,
-            false,
+            agentSession.mode == AgentRunMode.PLAN,
             false,
             false,
             false,
             true,
-            this
+            this,
+            agentSession.mode == AgentRunMode.PLAN
         )
 
         responsePanel.setResponseContent(responseBody)
@@ -388,6 +417,11 @@ class AgentToolWindowTabPanel(
     }
 
     private fun handleCancel() {
+        if (agentSession.mode == AgentRunMode.PLAN) {
+            planRequestId = null
+            completedPlan = null
+            planHandoffLink.isEnabled = false
+        }
         val agentService = project.service<AgentService>()
         agentService.cancelCurrentRun(sessionId)
         eventHandler.finishThinking()
@@ -494,18 +528,22 @@ class AgentToolWindowTabPanel(
                     val message = messages[index]
                     val prompt = message.prompt.orEmpty()
                     val wrapper = scrollablePanel.addMessage(message.id)
-                    val userPanel = UserMessagePanel(project, message, this@AgentToolWindowTabPanel)
+                    val userPanel = UserMessagePanel(
+                        project, message, this@AgentToolWindowTabPanel,
+                        textOnlyCode = agentSession.mode == AgentRunMode.PLAN
+                    )
                     addPromptActions(userPanel, message.id, prompt)
                     wrapper.add(userPanel)
 
                     val responseBody = ChatMessageResponseBody(
                         project,
+                        agentSession.mode == AgentRunMode.PLAN,
                         false,
                         false,
                         false,
                         false,
-                        false,
-                        this@AgentToolWindowTabPanel
+                        this@AgentToolWindowTabPanel,
+                        agentSession.mode == AgentRunMode.PLAN
                     )
 
                     val renderedInOrder = if (canRenderInOrder) {
@@ -542,7 +580,7 @@ class AgentToolWindowTabPanel(
         val checkpoint = historyService.loadCheckpoint(resumeRef)
             ?: historyService.loadResumeCheckpoint(resumeRef)
             ?: return null
-        val projectInstructions = loadProjectInstructions(project.basePath)
+        val projectInstructions = loadProjectInstructions(project.basePath, agentSession.ruleSource)
         return AgentCheckpointTurnSequencer.toVisibleTurns(
             history = historyService.loadDisplayHistory(resumeRef.agentId, checkpoint),
             projectInstructions = projectInstructions,
@@ -767,12 +805,16 @@ class AgentToolWindowTabPanel(
         val userPanel = UserMessagePanel(
             project,
             MessageBuilder(project, message.text).withTags(message.tags).build(),
-            this
+            this,
+            textOnlyCode = agentSession.mode == AgentRunMode.PLAN
         )
         addPromptActions(userPanel, message.id, message.text)
         messagePanel.add(userPanel)
 
-        val responseBody = ChatMessageResponseBody(project, false, false, false, false, true, this)
+        val responseBody = ChatMessageResponseBody(
+            project, agentSession.mode == AgentRunMode.PLAN, false, false, false, true, this,
+            agentSession.mode == AgentRunMode.PLAN
+        )
         val responsePanel = ResponseMessagePanel()
         responsePanel.setResponseContent(responseBody)
         messagePanel.add(responsePanel)
@@ -837,6 +879,11 @@ class AgentToolWindowTabPanel(
         )
         runCardsByMessageId[runMessageId] = state
         activeRunMessageId = runMessageId
+        if (agentSession.mode == AgentRunMode.PLAN) {
+            planRequestId = runMessageId
+            completedPlan = null
+            planHandoffLink.isEnabled = false
+        }
     }
 
     private fun registerRecoveredRunCard(message: Message, responsePanel: ResponseMessagePanel, index: Int) {
@@ -998,6 +1045,7 @@ class AgentToolWindowTabPanel(
 
     private fun addPromptActions(panel: UserMessagePanel, messageId: UUID, prompt: String) {
         panel.addCopyAction { CopyAction.copyToClipboard(prompt) }
+        if (agentSession.mode == AgentRunMode.PLAN) return
         fun action(title: String, description: String, icon: javax.swing.Icon, code: String, invoke: () -> Unit) {
             panel.addHeaderAction(object : AnAction(title, description, icon) {
                 override fun actionPerformed(event: AnActionEvent) = invoke()
@@ -1037,7 +1085,7 @@ class AgentToolWindowTabPanel(
             previous.count { it.recoveredIndex != null }
         }
         backgroundScope.launch {
-            val instructions = loadProjectInstructions(project.basePath)
+            val instructions = loadProjectInstructions(project.basePath, agentSession.ruleSource)
             val history = if (checkpoint != null) {
                 readPromptHistory(checkpoint) ?: return@launch
             } else {
@@ -1052,6 +1100,7 @@ class AgentToolWindowTabPanel(
                 val session = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
                     conversation = branchedConversation.apply { isTemporary = conversation.isTemporary },
+                    ruleSource = agentSession.ruleSource,
                     seededMessageHistory = history
                 )
                 val panel = project.service<AgentToolWindowContentManager>().createNewAgentTab(session)
@@ -1123,6 +1172,7 @@ class AgentToolWindowTabPanel(
     }
 
     private fun showSessionStartTimelineDialog() {
+        if (agentSession.mode == AgentRunMode.PLAN) return
         timelineController.showSessionStartTimelineDialog()
     }
 
@@ -1187,6 +1237,8 @@ class AgentToolWindowTabPanel(
     }
 
     override fun dispose() {
+        planRequestId = null
+        completedPlan = null
         loadingLabel.clearStage()
         recoveredConversationJob?.cancel()
         val pendingCompact = compactJob

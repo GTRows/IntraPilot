@@ -2,11 +2,9 @@
 
 package ee.carlrobert.codegpt.toolwindow
 
-import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
-import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
 import ee.carlrobert.codegpt.CodeGPTBundle
@@ -16,9 +14,10 @@ import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowPanel
 import ee.carlrobert.codegpt.toolwindow.history.ChatHistoryToolWindow
 import javax.swing.JComponent
 
-class ProxyAIToolWindowFactory : ToolWindowFactory, DumbAware {
+internal object ProxyAIToolWindowFactoryImpl {
 
-    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+    @JvmStatic
+    fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         toolWindow.stripeTitle = "IntraPilot"
         toolWindow.title = "IntraPilot"
         toolWindow.setTitleActions(listOf(OpenSettingsAction()))

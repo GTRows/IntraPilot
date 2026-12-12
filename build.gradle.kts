@@ -5,6 +5,7 @@ import org.jetbrains.changelog.Changelog
 import org.jetbrains.changelog.markdownToHTML
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import java.io.FileInputStream
 import java.util.*
 
@@ -44,6 +45,12 @@ plugins {
 
 group = properties("pluginGroup").get()
 version = properties("pluginVersion").get() + "-" + properties("pluginSinceBuild").get()
+
+kotlin {
+    if (properties("pluginSinceBuild").get().startsWith("252.")) {
+        compilerOptions.apiVersion.set(KotlinVersion.KOTLIN_2_2)
+    }
+}
 
 repositories {
     mavenCentral()

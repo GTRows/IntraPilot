@@ -153,7 +153,8 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
 
     var tabPanel = createAndSelectNewTabPanel(initialState);
     tabPanel.restoreDraftState(initialState);
-    tabPanel.sendMessage(message, ConversationType.DEFAULT, psiStructure);
+    tabPanel.sendMessage(message, ConversationType.DEFAULT, psiStructure,
+        initialState.getInitialRequestModelSelectionId());
   }
 
   public void clearImageNotifications(Project project) {

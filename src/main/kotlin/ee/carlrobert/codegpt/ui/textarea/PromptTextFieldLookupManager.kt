@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.ui.textarea
 import com.intellij.codeInsight.lookup.*
 import com.intellij.codeInsight.lookup.impl.LookupImpl
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
@@ -29,7 +29,7 @@ class PromptTextFieldLookupManager(
         editor: Editor,
         lookupElements: Array<LookupElement>,
         searchText: String,
-    ): LookupImpl = runReadActionBlocking {
+    ): LookupImpl = ReadAction.compute<LookupImpl, RuntimeException> {
         LookupManager.getInstance(project).createLookup(
             editor,
             lookupElements,

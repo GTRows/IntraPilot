@@ -15,6 +15,7 @@ import ee.carlrobert.codegpt.conversations.ConversationService
 import ee.carlrobert.codegpt.psistructure.PsiStructureProvider
 import ee.carlrobert.codegpt.psistructure.models.ClassStructure
 import ee.carlrobert.codegpt.settings.service.FeatureType
+import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureState
@@ -94,12 +95,17 @@ class ChatLandingPanel(
             return
         }
 
+        val tabSelectionId = userInputPanel.getTabModelSelectionId()
+        val requestSelectionId = tabSelectionId
+            ?: ModelSettings.getInstance().getModelSelection(FeatureType.CHAT)?.selectionId
         val application = ApplicationManager.getApplication()
         application.executeOnPooledThread {
             val selectedTags = userInputPanel.getSelectedTags()
             val conversation = ConversationService.getInstance().startConversation(project)
             val initialState =
-                ToolWindowInitialState(conversation, selectedTags, userInputPanel.getChatMode())
+                ToolWindowInitialState(
+                    conversation, selectedTags, userInputPanel.getChatMode(), tabSelectionId, requestSelectionId
+                )
             val message = ChatContextSupport.buildMessage(project, text, selectedTags)
             val psiStructure = currentPsiStructure()
 

@@ -34,7 +34,7 @@ internal fun Map<String, Any>.configuredOutputLimits(): List<Long> =
 @Service
 @State(
     name = "CodeGPT_CustomServicesSettings",
-    storages = [Storage("CodeGPT_CustomServicesSettings.xml")]
+    storages = [Storage("CodeGPT_CustomServicesSettings.xml", roamingType = RoamingType.DISABLED)]
 )
 class CustomServicesSettings :
     SimplePersistentStateComponent<CustomServicesState>(CustomServicesState()) {

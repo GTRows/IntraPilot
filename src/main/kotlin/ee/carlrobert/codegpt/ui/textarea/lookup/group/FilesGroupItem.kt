@@ -12,7 +12,6 @@ import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.psi.codeStyle.MinusculeMatcher
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
@@ -24,6 +23,7 @@ import ee.carlrobert.codegpt.ui.textarea.isHiddenFileOrInHiddenDirectory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.ui.textarea.lookup.DynamicLookupGroupItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupActionItem
+import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatcher
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatchers
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem
@@ -91,7 +91,7 @@ class FilesGroupItem(
         private const val MAX_OPEN_FILE_SUGGESTIONS = 15
     }
 
-    private fun createMatcher(searchText: String): MinusculeMatcher {
+    private fun createMatcher(searchText: String): LookupMatcher {
         return LookupMatchers.createMatcher(searchText)
     }
 
@@ -230,7 +230,7 @@ class FilesGroupItem(
     private fun matchingDegree(
         file: VirtualFile,
         projectFileIndex: ProjectFileIndex,
-        matcher: MinusculeMatcher
+        matcher: LookupMatcher
     ): Int {
         if (!isVisibleProjectFile(file, projectFileIndex)) {
             return Int.MIN_VALUE

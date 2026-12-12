@@ -50,7 +50,7 @@ abstract class AbstractLookupItem : LookupItem {
         }
 
         val matcher = LookupMatchers.createMatcher(normalizedSearchText)
-        if (!matcher.match(displayName).isNullOrEmpty()) {
+        if (!matcher.matchingFragments(displayName).isNullOrEmpty()) {
             presentation.isItemTextBold = true
         }
     }
