@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-12
+
+### Changed
+
+- Interactive model connections use IntelliJ IDEA server certificate settings. Headless connections retain strict certificate validation.
+- Verify the requested hostname independently of the IDE trust decision. Automatic acceptance of untrusted certificates in the IDE still weakens protection against impersonation.
+
 ## [0.1.2] - 2026-12-12
 
 ### Fixed

@@ -3,6 +3,7 @@
 package ee.carlrobert.codegpt.agent.clients
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.util.net.ssl.CertificateManager
@@ -34,6 +35,7 @@ import org.apache.hc.client5.http.impl.DefaultSchemePortResolver
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder
 import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder
+import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy
 import java.net.InetAddress
 import java.security.KeyStore
 import java.security.cert.CertPathValidator
@@ -122,7 +124,10 @@ object HttpClientProvider {
                                 return host
                             }
                         })
-                        .setTlsStrategy(ClientTlsStrategyBuilder.create().setSslContext(tlsContext).buildAsync())
+                        .setTlsStrategy(ClientTlsStrategyBuilder.create()
+                            .setSslContext(tlsContext)
+                            .setHostVerificationPolicy(HostnameVerificationPolicy.BOTH)
+                            .buildAsync())
                         .build())
                 }
             }
@@ -228,10 +233,13 @@ object HttpClientProvider {
         }
     }
 
-    private fun modelTlsContext(): SSLContext {
-        // Use trusted IDE and system certificates without prompting or auto-trusting unknown peers.
-        val issuers = CertificateManager.getInstance().trustManager.acceptedIssuers
-        return localTlsContext(issuers.toList())
+    internal fun modelTlsContext(
+        headless: Boolean = ApplicationManager.getApplication().isHeadlessEnvironment
+    ): SSLContext {
+        val certificates = CertificateManager.getInstance()
+        // The IDE can auto-accept unknown certificates in headless mode regardless of user settings.
+        if (headless) return localTlsContext(certificates.trustManager.acceptedIssuers.toList())
+        return certificates.sslContext
     }
 
     private fun localTlsContext(ideIssuers: List<X509Certificate> = emptyList()): SSLContext {

@@ -4,16 +4,18 @@
 
 IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the 252 release line on Windows x64 and an approved, organization-hosted OpenAI-compatible Chat Completions endpoint. Ask your administrator for the endpoint, model ID, and any required API key.
 
-1. In IntelliJ IDEA, open **Settings â†’ Plugins**, then select **Install Plugin from Disk** from the gear menu. Select the verified ZIP supplied by your organization and restart IntelliJ IDEA.
-2. Open **Settings â†’ Tools â†’ IntraPilot â†’ Connections â†’ Model Server**. Configure the approved endpoint and model ID in **Chat Completions**. Enter an API key when the endpoint requires one. The IDE stores the key in its local credential store.
+1. In IntelliJ IDEA, open **Settings → Plugins**, then select **Install Plugin from Disk** from the gear menu. Select the verified ZIP supplied by your organization and restart IntelliJ IDEA.
+2. Open **Settings → Tools → IntraPilot → Connections → Model Server**. Configure the approved endpoint and model ID in **Chat Completions**. Enter an API key when the endpoint requires one. The IDE stores the key in its local credential store.
 3. Click **Apply**, then **Test Connection**. The test sends a short synthetic Chat Completions request. Only a valid assistant reply creates a new local registration for the exact endpoint, model and private IPv4 addresses. An existing managed policy takes precedence. If certificate validation fails, check the server chain and trusted certificates in IntelliJ IDEA with your organization.
-4. Select the model roles in **Settings â†’ Tools â†’ IntraPilot â†’ Models**. Open **IntraPilot â†’ Chat** and send a short synthetic prompt before using project context. After changing the URL, model, or key, apply the changes and test the connection again.
+4. Select the model roles in **Settings → Tools → IntraPilot → Models**. Open **IntraPilot → Chat** and send a short synthetic prompt before using project context. After changing the URL, model, or key, apply the changes and test the connection again.
+
+Interactive model connections use IntelliJ IDEA server certificate settings. If you enable automatic acceptance of untrusted certificates in the IDE, a forged certificate for the same hostname could be accepted. Use a trusted organizational certificate authority and keep automatic acceptance disabled where possible.
 
 ## Inline help and Autocomplete
 
 By default, select code in the editor and click **IntraPilot** in the selection toolbar to open inline help. Enter your instructions and submit when ready. This uses the approved model selected for **Inline Edit**.
 
-To use automatic suggestions, choose **Standalone line comments (automatic)** under **Chat and Editor â†’ Code Completion â†’ Inline help trigger**. In the connection's **Code Completions** tab, configure the approved endpoint and `model` request field, and enable code completions. For a Chat Completions endpoint, select **Chat-based FIM**. Save the connection, then select the model under **Models â†’ Autocomplete**.
+To use automatic suggestions, choose **Standalone line comments (automatic)** under **Chat and Editor → Code Completion → Inline help trigger**. In the connection's **Code Completions** tab, configure the approved endpoint and `model` request field, and enable code completions. For a Chat Completions endpoint, select **Chat-based FIM**. Save the connection, then select the model under **Models → Autocomplete**.
 
 ## Model requests and file edits
 

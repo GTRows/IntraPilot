@@ -7,6 +7,7 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBTextField
+import com.intellij.util.net.ssl.CertificateManager
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.xmlb.XmlSerializer
 import ee.carlrobert.codegpt.agent.clients.CatalogModel
@@ -175,6 +176,17 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
         } finally {
             settings.loadState(previous)
         }
+    }
+
+    fun testInteractiveModelUsesIdeCertificateContextWithoutChangingTrustPreference() {
+        val manager = CertificateManager.getInstance()
+        val original = manager.state.ACCEPT_AUTOMATICALLY
+        assertSame(manager.sslContext, HttpClientProvider.modelTlsContext(headless = false))
+        assertEquals(original, manager.state.ACCEPT_AUTOMATICALLY)
+    }
+
+    fun testHeadlessModelAvoidsUnconditionalIdeCertificateAcceptance() {
+        assertNotSame(CertificateManager.getInstance().sslContext, HttpClientProvider.modelTlsContext(headless = true))
     }
 
     fun testSavedModelConnectsWithoutManagedFileAndRevokesAfterModelChange() {
