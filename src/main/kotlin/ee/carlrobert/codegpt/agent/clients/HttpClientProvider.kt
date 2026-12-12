@@ -5,6 +5,7 @@ package ee.carlrobert.codegpt.agent.clients
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.util.net.ssl.CertificateManager
 import ee.carlrobert.codegpt.credentials.CredentialsStore
 import ee.carlrobert.codegpt.settings.advanced.AdvancedSettings
 import io.ktor.client.HttpClient
@@ -64,17 +65,21 @@ object HttpClientProvider {
         return createApprovedHttpClient(connection, configurationVersion, catalogOnly = true)
     }
 
+    internal fun createTestHttpClient(test: ModelConnectionTest, version: Long): HttpClient =
+        createApprovedHttpClient(test.connection, version, catalogOnly = false, verifyPolicy = test.verify)
+
     private fun createApprovedHttpClient(
         connection: ApprovedConnection,
         configurationVersion: Long,
-        catalogOnly: Boolean
+        catalogOnly: Boolean,
+        verifyPolicy: () -> Unit = { ConnectionPolicy.verify(connection) }
     ): HttpClient {
         service<InternalModelConnectionLifetime>()
         check(configurationVersion == configurationEpoch.get()) { "Model configuration changed" }
-        val lease = ConnectionLease(connection, configurationVersion, catalogOnly)
+        val lease = ConnectionLease(connection, configurationVersion, catalogOnly, verifyPolicy)
         return try {
             lease.verify()
-            createPinnedClient(connection.uri.host, connection::resolve, lease::verify) {
+            createPinnedClient(connection.uri.host, connection::resolve, lease::verify, modelTlsContext()) {
                 install(ConnectionGuard) { this.lease = lease }
             }
         } catch (failure: Throwable) {
@@ -87,6 +92,7 @@ object HttpClientProvider {
         approvedHost: String,
         resolvePinned: (String) -> Array<InetAddress>,
         verify: () -> Unit,
+        tlsContext: SSLContext = localTlsContext(),
         configure: HttpClientConfig<Apache5EngineConfig>.() -> Unit = {}
     ): HttpClient {
         val settings = AdvancedSettings.getCurrentState()
@@ -116,7 +122,7 @@ object HttpClientProvider {
                                 return host
                             }
                         })
-                        .setTlsStrategy(ClientTlsStrategyBuilder.create().setSslContext(localTlsContext()).buildAsync())
+                        .setTlsStrategy(ClientTlsStrategyBuilder.create().setSslContext(tlsContext).buildAsync())
                         .build())
                 }
             }
@@ -141,7 +147,8 @@ object HttpClientProvider {
     private class ConnectionLease(
         val connection: ApprovedConnection,
         private val epoch: Long,
-        val catalogOnly: Boolean
+        val catalogOnly: Boolean,
+        val verifyPolicy: () -> Unit
     ) {
         private val clients = CopyOnWriteArraySet<HttpClient>()
         @Volatile private var revoked = false
@@ -166,7 +173,7 @@ object HttpClientProvider {
 
         fun verify() {
             check(!revoked && epoch == configurationEpoch.get()) { "Model connection was revoked" }
-            ConnectionPolicy.verify(connection)
+            verifyPolicy()
             connection.credentialVersion?.let {
                 CredentialsStore.requireCredentialVersion(connection.serviceId, it)
             }
@@ -211,7 +218,7 @@ object HttpClientProvider {
                     if (plugin.catalogOnly) "application/json" else "application/json, text/event-stream")
                 approval.credentialVersion?.let { version ->
                     context.headers.append(HttpHeaders.Authorization,
-                        "Bearer " + CredentialsStore.getApprovedCredential(approval.serviceId, version))
+                        modelAuthorization(CredentialsStore.getApprovedCredential(approval.serviceId, version)))
                 }
                 plugin.verify()
                 context.executionContext.ensureActive()
@@ -221,11 +228,17 @@ object HttpClientProvider {
         }
     }
 
-    private fun localTlsContext(): SSLContext {
+    private fun modelTlsContext(): SSLContext {
+        // Use trusted IDE and system certificates without prompting or auto-trusting unknown peers.
+        val issuers = CertificateManager.getInstance().trustManager.acceptedIssuers
+        return localTlsContext(issuers.toList())
+    }
+
+    private fun localTlsContext(ideIssuers: List<X509Certificate> = emptyList()): SSLContext {
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         factory.init(null as KeyStore?)
         val anchors = factory.trustManagers.filterIsInstance<X509TrustManager>()
-            .flatMap { it.acceptedIssuers.toList() }.map { TrustAnchor(it, null) }.toSet()
+            .flatMap { it.acceptedIssuers.toList() }.plus(ideIssuers).map { TrustAnchor(it, null) }.toSet()
         require(anchors.isNotEmpty())
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = anchors.map { it.trustedCert }.toTypedArray()
@@ -239,6 +252,7 @@ object HttpClientProvider {
                     require("1.3.6.1.5.5.7.3.1" in it || "2.5.29.37.0" in it)
                 }
                 leaf.keyUsage?.let { require(it[0] || it.size > 2 && it[2]) }
+                if (leaf in ideIssuers) return
                 val supplied = if (anchors.any { it.trustedCert == chain.last() }) chain.dropLast(1) else chain.toList()
                 require(supplied.isNotEmpty())
                 val path = CertificateFactory.getInstance("X.509").generateCertPath(supplied)
@@ -249,6 +263,13 @@ object HttpClientProvider {
         }
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
     }
+}
+
+internal fun modelAuthorization(value: String): String {
+    val key = value.trim()
+    val token = if (key.startsWith("Bearer ", ignoreCase = true)) key.substring(7).trim() else key
+    require(token.isNotBlank() && token.none { it.isWhitespace() || it.isISOControl() })
+    return "Bearer $token"
 }
 
 @OptIn(io.ktor.utils.io.InternalAPI::class)

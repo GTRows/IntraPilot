@@ -4,23 +4,26 @@ package ee.carlrobert.codegpt.completions
 
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.prompt.dsl.Prompt
-import ai.koog.prompt.dsl.prompt
-import ai.koog.prompt.llm.LLMCapability
-import ai.koog.prompt.llm.LLModel
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.AgentFactory
 import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
-import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.clients.HttpClientProvider
 import ee.carlrobert.codegpt.agent.clients.InvalidModelSetupEndpoint
 import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
 import ee.carlrobert.codegpt.agent.clients.ModelSetupPrivateAddressRequired
 import ee.carlrobert.codegpt.agent.clients.shouldStreamCustomOpenAI
-import ee.carlrobert.codegpt.completions.factory.ResponsesApiUtil
 import ee.carlrobert.codegpt.settings.models.ModelSelection
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletionSettingsState
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
+import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,53 +105,45 @@ object CompletionRequestService {
     ): CancellableRequest {
         val version = HttpClientProvider.configurationVersion()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val model = internalConnectionTestModel(modelId.orEmpty(), settings.url)
-        val testPrompt = prompt("custom-service-test-connection") {
-            user("Test connection")
-        }
-
         val job = scope.launch {
-            var client: CustomOpenAILLMClient? = null
-            val messageBuilder = StringBuilder()
             var failedStep = "approval"
             try {
                 val id = requireNotNull(serviceId)
                 val selectedModel = requireNotNull(modelId)
-                val connection = ConnectionPolicy.approveFromConnectionTest(
+                val test = ConnectionPolicy.approveFromConnectionTest(
                     id, requireNotNull(settings.url), selectedModel, version
                 )
+                val connection = test.connection
                 require(selectedModel in connection.models)
                 failedStep = "credentials"
                 connection.credentialVersion?.let {
                     ee.carlrobert.codegpt.credentials.CredentialsStore.requireCredentialVersion(id, it)
                 }
-                failedStep = "request"
-                client = CustomOpenAILLMClient.fromSettingsState(id, settings, configurationVersion = version)
-                ConnectionPolicy.verify(connection)
-                eventListener.onOpen()
-                val responses = client.execute(testPrompt, model, emptyList())
-                val text = CompletionTextExtractor.extract(responses)
-                if (text.isNotBlank()) {
-                    messageBuilder.append(text)
-                    eventListener.onMessage(text)
+                failedStep = "client"
+                val client = HttpClientProvider.createTestHttpClient(test, version)
+                try {
+                    eventListener.onOpen()
+                    failedStep = "request"
+                    client.preparePost(connection.uri.toString()) {
+                        setBody(TextContent(connectionProbeBody(selectedModel), ContentType.Application.Json))
+                    }.execute { response ->
+                        if (response.status.value !in 200..299) throw ProbeHttpFailure(response.status.value)
+                        failedStep = "response"
+                        val bytes = response.bodyAsChannel().readRemaining(PROBE_LIMIT + 1L).readByteArray()
+                        check(validConnectionResponse(bytes))
+                    }
+                } finally {
+                    HttpClientProvider.closeFamily(client)
                 }
-                eventListener.onComplete(StringBuilder(messageBuilder))
+                failedStep = "approval"
+                test.complete()
+                eventListener.onComplete(StringBuilder("OK"))
             } catch (_: CancellationException) {
-                eventListener.onCancelled(StringBuilder(messageBuilder))
-            } catch (exception: Throwable) {
-                val status = generateSequence(exception) { it.cause?.takeIf { cause -> cause !== it } }
-                    .take(8)
-                    .filterIsInstance<ai.koog.http.client.KoogHttpClientException>()
-                    .firstNotNullOfOrNull { it.statusCode }
-                val code = when (exception) {
-                    is MissingConnectionApprovalFile -> "approvalMissing"
-                    is InvalidModelSetupEndpoint -> "invalidSetupEndpoint"
-                    is ModelSetupPrivateAddressRequired -> "privateAddressRequired"
-                    else -> status?.toString() ?: failedStep
-                }
-                eventListener.onError(CompletionError("Connection test failed", code), exception)
+                eventListener.onCancelled(StringBuilder())
+            } catch (exception: Exception) {
+                val code = connectionFailureCode(exception, failedStep)
+                eventListener.onError(CompletionError("Connection test failed", code), IllegalStateException(code))
             } finally {
-                runCatching { client?.close() }
                 scope.cancel()
             }
         }
@@ -157,14 +152,41 @@ object CompletionRequestService {
     }
 }
 
-internal fun internalConnectionTestModel(modelId: String, endpoint: String?): LLModel = LLModel(
-    id = modelId,
-    provider = CustomOpenAILLMClient.CustomOpenAI,
-    capabilities = listOf(
-        LLMCapability.Completion,
-        if (ResponsesApiUtil.isResponsesApiUrl(endpoint)) LLMCapability.OpenAIEndpoint.Responses
-        else LLMCapability.OpenAIEndpoint.Completions,
-    ),
-    contextLength = 128_000,
-    maxOutputTokens = 4_096
-)
+private const val PROBE_LIMIT = 1024 * 1024
+private class ProbeHttpFailure(val status: Int) : Exception()
+
+internal fun connectionProbeBody(modelId: String): String = buildJsonObject {
+    put("model", modelId)
+    putJsonArray("messages") {
+        addJsonObject {
+            put("role", "user")
+            put("content", "Reply with OK.")
+        }
+    }
+}.toString()
+
+internal fun validConnectionResponse(bytes: ByteArray): Boolean {
+    if (bytes.size !in 1..PROBE_LIMIT) return false
+    val body = Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
+    if (body["error"]?.let { it != JsonNull } == true) return false
+    val message = body["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+    val content = message?.get("content") as? JsonPrimitive
+    return message?.get("role") == JsonPrimitive("assistant") && content?.isString == true && content.content.isNotBlank()
+}
+
+internal fun connectionFailureCode(error: Throwable, step: String): String {
+    val causes = generateSequence(error) { it.cause }.take(12).toList()
+    return when {
+        error is MissingConnectionApprovalFile -> "approvalMissing"
+        error is InvalidModelSetupEndpoint -> "invalidSetupEndpoint"
+        error is ModelSetupPrivateAddressRequired -> "privateAddressRequired"
+        error is ProbeHttpFailure -> error.status.toString()
+        causes.any { it is java.security.cert.CertPathValidatorException || it is java.security.cert.CertificateException } -> "certificate"
+        causes.any { it is javax.net.ssl.SSLException } -> "tls"
+        causes.any { it is java.net.UnknownHostException } -> "dns"
+        causes.any { it is java.net.SocketTimeoutException || it is io.ktor.client.plugins.HttpRequestTimeoutException ||
+            it is io.ktor.client.network.sockets.ConnectTimeoutException || it is io.ktor.client.network.sockets.SocketTimeoutException } -> "timeout"
+        causes.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException } -> "connect"
+        else -> step
+    }
+}

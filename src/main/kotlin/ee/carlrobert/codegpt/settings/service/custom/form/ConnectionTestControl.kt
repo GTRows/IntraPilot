@@ -56,13 +56,16 @@ internal class ConnectionTestControl {
         override fun onMessage(message: String) = Unit
 
         override fun onError(error: CompletionError, ex: Throwable) {
-            val statusCode = error.code?.toIntOrNull()?.takeIf { it in 400..599 }
+            val statusCode = error.code?.toIntOrNull()?.takeIf { it in 300..599 }
             val key = when {
                 error.code == "approvalMissing" -> "ui.connection.diagnostics.approvalMissing"
                 error.code == "invalidSetupEndpoint" -> "ui.connection.diagnostics.invalidSetupEndpoint"
                 error.code == "privateAddressRequired" -> "ui.connection.diagnostics.privateAddressRequired"
                 error.code == "approval" -> "ui.connection.diagnostics.approval"
                 error.code == "credentials" -> "ui.connection.diagnostics.binding"
+                error.code in setOf("certificate", "tls", "dns", "timeout", "connect", "client", "response") ->
+                    "ui.connection.diagnostics.${error.code}"
+                statusCode != null && statusCode in 300..399 -> "ui.connection.diagnostics.redirect"
                 statusCode == 401 || statusCode == 403 -> "ui.connection.diagnostics.authentication"
                 statusCode != null -> "ui.connection.diagnostics.http"
                 else -> "ui.connection.diagnostics.request"

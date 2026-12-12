@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
+### Fixed
+
+- Include trusted IntelliJ IDEA certificates when validating internal model connections.
+- Test the configured Chat Completions route with a minimal request and report the failure category without displaying secrets.
+- Save new local model registrations only after a valid reply.
+
+## [0.1.1] - 2026-12-12
+
+- Support direct setup of private model servers in profiles without a managed policy.
+
+## [0.1.0]
+
 ### Added
 
 - Connect Chat, Agent, and editor autocomplete to approved organization-hosted models.
@@ -893,7 +907,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Three new providers - **Ollama**, **Google** and **CodeGPT** 🚀🚀🚀
+- Three new providers - **Ollama**, **Google** and **CodeGPT** ðŸš€ðŸš€ðŸš€
 - OpenAI GPT-4o model (#547)
 - New provider configuration user interface (#538)
 - Support Phi-3 Mini, CodeGemma and CodeQwen1.5 models (#516, #524, #525, #527)

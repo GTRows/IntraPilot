@@ -99,12 +99,17 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
         assertThat(control.status.text).contains("empty model response")
     }
 
-    fun testConnectionProbeSupportsTextCompletionOnTheApprovedAdapter() {
-        val model = ee.carlrobert.codegpt.completions.internalConnectionTestModel(
-            "synthetic-model", "https://internal.example/v1/chat/completions"
-        )
-        assertThat(model.supports(ai.koog.prompt.llm.LLMCapability.Completion)).isTrue()
-        assertThat(model.supports(ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Completions)).isTrue()
+    fun testCertificateDiagnosticDoesNotExposePrivateDetails() {
+        val control = ConnectionTestControl()
+        control.start { listener ->
+            listener.onError(
+                ee.carlrobert.codegpt.completions.CompletionError("Private response", "certificate"),
+                IllegalStateException("Private host")
+            )
+            completedRequest()
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertThat(control.status.text).contains("Certificate").doesNotContain("Private")
     }
 
     fun testConnectionFailureReportsOnlyKnownHttpStatus() {
@@ -150,6 +155,28 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
         }
     }
 
+    fun testCanceledProbeCannotRegisterAModel() {
+        val settings = service<CustomServicesSettings>()
+        val previous = settings.state
+        val url = "https://model.internal.example/v1/chat/completions"
+        val connection = CustomServiceSettingsState().apply {
+            chatCompletionSettings.url = url
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        val id = requireNotNull(connection.id)
+        try {
+            settings.loadState(CustomServicesState(connection))
+            val test = runBlocking {
+                ConnectionPolicy.approveFromConnectionTest(id, url, "synthetic-model",
+                    HttpClientProvider.configurationVersion()) { listOf("10.20.30.40") }
+            }
+            org.junit.Assert.assertThrows(java.util.concurrent.CancellationException::class.java) { test.complete() }
+            org.junit.Assert.assertThrows(MissingConnectionApprovalFile::class.java) { ConnectionPolicy.approve(id, url) }
+        } finally {
+            settings.loadState(previous)
+        }
+    }
+
     fun testSavedModelConnectsWithoutManagedFileAndRevokesAfterModelChange() {
         val settings = service<CustomServicesSettings>()
         val previous = settings.state
@@ -165,11 +192,19 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
                 ConnectionPolicy.approve(id, url)
             }
             val approved = runBlocking {
-                ConnectionPolicy.approveFromConnectionTest(id, url, "synthetic-model",
+                val test = ConnectionPolicy.approveFromConnectionTest(id, url, "synthetic-model",
                     HttpClientProvider.configurationVersion()) { host ->
                     assertThat(host).isEqualTo("model.internal.example")
                     listOf("10.20.30.40")
                 }
+                test.verify()
+                val client = HttpClientProvider.createTestHttpClient(test, HttpClientProvider.configurationVersion())
+                HttpClientProvider.closeFamily(client)
+                org.junit.Assert.assertThrows(MissingConnectionApprovalFile::class.java) {
+                    ConnectionPolicy.approve(id, url)
+                }
+                test.complete()
+                test.connection
             }
             assertThat(approved.resolve("model.internal.example").map { it.hostAddress }).containsExactly("10.20.30.40")
             assertThat(ConnectionPolicy.approve(id, url).models).containsExactly("synthetic-model")

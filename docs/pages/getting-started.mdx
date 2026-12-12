@@ -9,9 +9,9 @@ description: Install IntraPilot and connect it to an approved internal model.
 
 IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the 252 release line on Windows x64 and an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
-1. Open **Settings → Plugins**. From the gear menu, select **Install Plugin from Disk** and choose the verified ZIP supplied by your organization. Restart IntelliJ IDEA.
-2. Open **Settings → Tools → IntraPilot → Connections → Model Server**. Configure the approved endpoint and model ID. Enter an API key if the server requires one.
-3. Click **Apply**, then **Test Connection**. The test checks the saved HTTPS URL and records the exact model and private network addresses in the local IDE profile. An existing organization-managed policy takes precedence.
-4. Choose the approved model in **Models**, then open **IntraPilot → Chat** and send a short synthetic prompt.
+1. Open **Settings â†’ Plugins**. From the gear menu, select **Install Plugin from Disk** and choose the verified ZIP supplied by your organization. Restart IntelliJ IDEA.
+2. Open **Settings â†’ Tools â†’ IntraPilot â†’ Connections â†’ Model Server**. Configure the approved endpoint and model ID. Enter an API key if the server requires one.
+3. Click **Apply**, then **Test Connection**. The test sends a short synthetic Chat Completions request. Only a valid assistant reply creates a new local registration for the exact endpoint, model and private IPv4 addresses. An existing managed policy takes precedence. If certificate validation fails, check the server chain and trusted certificates in IntelliJ IDEA with your organization.
+4. Choose the approved model in **Models**, then open **IntraPilot â†’ Chat** and send a short synthetic prompt.
 
 See [Getting Started in the source repository](https://github.com/GTRows/IntraPilot/blob/development/GETTING_STARTED.md) for Autocomplete configuration. Read [Privacy and Security](/privacy) for data handling details.

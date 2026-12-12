@@ -92,6 +92,12 @@ internal class LocalModelConnectionsState : BaseState() {
     var policies by map<String, String>()
 }
 
+internal class ModelConnectionTest(
+    val connection: ApprovedConnection,
+    val verify: () -> Unit,
+    val complete: () -> Unit
+)
+
 internal object ConnectionPolicy {
     private val mapper = ObjectMapper()
         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -125,12 +131,25 @@ internal object ConnectionPolicy {
         resolveHost: (String) -> List<String> = { host ->
             InetAddress.getAllByName("$host.").map { it.hostAddress }
         }
-    ): ApprovedConnection {
-        managedPolicy()?.let { return parse(it, serviceId, url) }
+    ): ModelConnectionTest {
         val job = currentCoroutineContext()
-        fun requireCurrentSettings() {
+        fun requireActive() {
             job.ensureActive()
             check(configurationVersion == HttpClientProvider.configurationVersion()) { "Model configuration changed" }
+        }
+        managedPolicy()?.let {
+            val connection = parse(it, serviceId, url)
+            fun checkManaged() {
+                requireActive()
+                require(managedPolicy()?.let(::digest) == connection.policyDigest)
+                connection.credentialVersion?.let { version -> CredentialsStore.requireCredentialVersion(serviceId, version) }
+            }
+            return ModelConnectionTest(connection, ::checkManaged, ::checkManaged)
+        }
+        val store = service<LocalModelConnections>()
+        val previous = store.get(serviceId)
+        fun requireCurrentSettings() {
+            requireActive()
             requireSavedModel(serviceId, url, model)
         }
         requireCurrentSettings()
@@ -139,12 +158,16 @@ internal object ConnectionPolicy {
             CredentialsStore.bindingId(CredentialsStore.CredentialKey.CustomServiceApiKeyById(serviceId))
         }, resolveHost)
         val approved = parse(policy, serviceId, url)
-        service<LocalModelConnections>().remember(serviceId, policy) {
+        fun checkPending() {
             check(managedPolicy() == null) { "A managed model policy was installed" }
+            check(previous.contentEquals(store.get(serviceId))) { "Model approval changed" }
+            CredentialsStore.requireCredentialVersion(serviceId, approved.credentialVersion)
             requireCurrentSettings()
         }
-        job.ensureActive()
-        return approved
+        checkPending()
+        return ModelConnectionTest(approved, ::checkPending) {
+            store.remember(serviceId, policy, ::checkPending)
+        }
     }
 
     internal fun localModelPolicy(
@@ -171,7 +194,7 @@ internal object ConnectionPolicy {
         } catch (_: IllegalArgumentException) {
             throw ModelSetupPrivateAddressRequired()
         } catch (_: UnknownHostException) {
-            throw ModelSetupPrivateAddressRequired()
+            throw UnknownHostException()
         }
         val entry = mapper.createObjectNode().apply {
             put("serviceId", serviceId)

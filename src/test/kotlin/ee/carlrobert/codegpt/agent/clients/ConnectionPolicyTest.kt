@@ -1,5 +1,8 @@
 package ee.carlrobert.codegpt.agent.clients
 
+import ee.carlrobert.codegpt.completions.connectionFailureCode
+import ee.carlrobert.codegpt.completions.connectionProbeBody
+import ee.carlrobert.codegpt.completions.validConnectionResponse
 import io.ktor.client.plugins.sse.SSEClientContent
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.utils.EmptyContent
@@ -18,6 +21,34 @@ class ConnectionPolicyTest {
         {"version":1,"connections":[{"serviceId":"synthetic-service","url":"$url",
         "models":["synthetic-model"],"addresses":["$address"],"credentialVersion":null$extra}]}
     """.trimIndent().toByteArray()
+
+    @Test fun minimalGatewayProbePreservesNamespacedModelAndRejectsErrorEnvelopes() {
+        val body = connectionProbeBody("org/test-model")
+        assertEquals("""{"model":"org/test-model","messages":[{"role":"user","content":"Reply with OK."}]}""", body)
+        assertEquals("org/test-model", ConnectionPolicy.requestModel(body.toByteArray()))
+        val reply = """{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop","logprobs":null,"index":0}],"usage":{"total_tokens":5},"extra_fields":{"routing_info":{"provider":"synthetic"}}}"""
+        assertTrue(validConnectionResponse(reply.toByteArray()))
+        assertFalse(validConnectionResponse(reply.replace("OK", " ").toByteArray()))
+        assertFalse(validConnectionResponse(reply.replace("assistant", "user").toByteArray()))
+        assertFalse(validConnectionResponse(reply.replace(""""usage":""", """"error":""").toByteArray()))
+        assertFalse(validConnectionResponse(ByteArray(1024 * 1024 + 1)))
+    }
+
+    @Test fun modelAuthorizationUsesExactlyOneBearerPrefix() {
+        assertEquals("Bearer synthetic", modelAuthorization("synthetic"))
+        assertEquals("Bearer synthetic", modelAuthorization(" Bearer synthetic "))
+        assertThrows(IllegalArgumentException::class.java) { modelAuthorization("synthetic\r\nX-Test: x") }
+    }
+
+    @Test fun connectionErrorsAreClassifiedWithoutPrivateExceptionText() {
+        val tls = javax.net.ssl.SSLHandshakeException("private")
+        assertEquals("tls", connectionFailureCode(tls, "request"))
+        tls.initCause(java.security.cert.CertificateException("private"))
+        assertEquals("certificate", connectionFailureCode(IllegalStateException(tls), "request"))
+        assertEquals("timeout", connectionFailureCode(java.net.SocketTimeoutException("private"), "request"))
+        assertEquals("dns", connectionFailureCode(java.net.UnknownHostException("private"), "approval"))
+        assertEquals("connect", connectionFailureCode(java.net.ConnectException("private"), "request"))
+    }
 
     @Test fun missingApprovalFileIsReportedWithoutItsLocalPath() {
         val error = assertThrows(MissingConnectionApprovalFile::class.java) {
