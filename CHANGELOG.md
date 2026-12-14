@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-14
+
+### Fixed
+
+- Accept lowercase task statuses from the model in both regular and temporary Agents.
+- Restore syntax highlighting in Agent change previews, tool history and undo comparisons for recognized file types.
+- Navigate from an approved edit to its first changed line and column. Show Windows file names correctly.
+- Release temporary editors after file decisions and keep pending questions visible while file approvals wait.
+- Use consistent inline review buttons and show shortcut labels only for mapped single-stroke shortcuts.
+
 ## [0.1.5] - 2026-12-14
 
 ### Fixed

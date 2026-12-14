@@ -67,7 +67,7 @@ object ToolCallDescriptorFactory {
             ToolKind.SKILL -> createSkillDescriptor(args, result, projectId)
             ToolKind.ASK_QUESTION -> createAskDescriptor(args, result, projectId)
             ToolKind.EXIT -> createExitDescriptor(args, result, projectId)
-            ToolKind.DIAGNOSTICS -> createDiagnosticsDescriptor(args, result, projectId)
+            ToolKind.DIAGNOSTICS -> createDiagnosticsDescriptor(project, args, result, projectId)
             ToolKind.OTHER -> createOtherDescriptor(toolName, args, result, projectId)
         }
     }
@@ -222,10 +222,7 @@ object ToolCallDescriptorFactory {
     ): ToolCallDescriptor {
         val filePath = (args as? ReadTool.Args)?.filePath.orEmpty()
         val fileName = extractBaseName(filePath)
-        val linkPath = if (result is ReadTool.Result.Success) {
-            project.basePath?.let { Path.of(it).resolve(result.filePath).normalize().toString().replace('\\', '/') }
-                ?: filePath
-        } else filePath
+        val linkPath = projectLink(project, (result as? ReadTool.Result.Success)?.filePath ?: filePath)
 
         val lineBadge = when (result) {
             is ReadTool.Result.Success -> {
@@ -278,7 +275,7 @@ object ToolCallDescriptorFactory {
                     badges.add(Badge("[${writeArgs.content.lines().size} lines]", JBColor.GREEN))
                     if (result.isNewFile) {
                         actions.add(ToolAction("View Written Text", AllIcons.Actions.Diff) {
-                            DiffViewAction.showDiff("", writeArgs.content, "New file: $fileName", project)
+                            DiffViewAction.showDiff(writeArgs.filePath, "", writeArgs.content, "New file: $fileName", project)
                         })
                     }
                 }
@@ -298,7 +295,7 @@ object ToolCallDescriptorFactory {
             tooltip = "Write file: ${writeArgs?.filePath ?: ""}",
             secondaryBadges = badges,
             fileLink = FileLink(
-                path = writeArgs?.filePath ?: "",
+                path = projectLink(project, (result as? WriteTool.Result.Success)?.filePath ?: writeArgs?.filePath.orEmpty()),
                 displayName = fileName,
                 enabled = result != null
             ),
@@ -335,6 +332,7 @@ object ToolCallDescriptorFactory {
                 actions.add(
                     ToolAction("View Replacement", AllIcons.Actions.Diff) {
                         DiffViewAction.showDiff(
+                            editArgs.filePath,
                             editArgs.oldString,
                             editArgs.newString,
                             "Replacement in $displayName",
@@ -363,7 +361,7 @@ object ToolCallDescriptorFactory {
             tooltip = "Edit file: ${editArgs.filePath}",
             secondaryBadges = badges,
             fileLink = FileLink(
-                path = editArgs.filePath,
+                path = projectLink(project, (result as? EditTool.Result.Success)?.filePath ?: editArgs.filePath),
                 displayName = displayName,
                 enabled = editArgs.filePath.isNotBlank(),
                 line = firstLocation?.line,
@@ -435,7 +433,7 @@ object ToolCallDescriptorFactory {
         val searchArgs = args as? IntelliJSearchTool.Args
 
         val pattern=searchArgs?.pattern.orEmpty()
-        val scopeOrPath=searchArgs?.path?.substringAfterLast('/') ?: searchArgs?.scope.orEmpty()
+        val scopeOrPath=searchArgs?.path?.let(::extractBaseName) ?: searchArgs?.scope.orEmpty()
         val titleMain=if(pattern.isBlank())scopeOrPath.ifBlank {"Pending query"} else buildSearchDisplay(truncatePattern(pattern),scopeOrPath)
 
         return ToolCallDescriptor(
@@ -689,6 +687,7 @@ object ToolCallDescriptorFactory {
 
 
     private fun createDiagnosticsDescriptor(
+        project: Project,
         args: Any,
         result: Any?,
         projectId: String?
@@ -727,7 +726,7 @@ object ToolCallDescriptorFactory {
             titleMain = fileName,
             tooltip = "Diagnostics: $filePath ($filterLabel)",
             fileLink = FileLink(
-                path = filePath,
+                path = projectLink(project, filePath),
                 displayName = fileName,
                 enabled = filePath.isNotBlank()
             ),
@@ -757,8 +756,18 @@ object ToolCallDescriptorFactory {
         )
     }
 
-    private fun extractBaseName(filePath: String): String {
-        return filePath.substringAfterLast('/')
+    private fun extractBaseName(filePath: String): String =
+        filePath.substringAfterLast('/').substringAfterLast('\\')
+
+    private fun projectLink(project: Project, filePath: String): String {
+        if (filePath.isBlank()) return ""
+        val root = project.basePath?.let { Path.of(it) } ?: return ""
+        val target = try {
+            root.resolve(filePath).normalize()
+        } catch (_: java.nio.file.InvalidPathException) {
+            return ""
+        }
+        return if (target != root && target.startsWith(root)) target.toString().replace('\\', '/') else ""
     }
 
     private fun truncatePattern(pattern: String): String {

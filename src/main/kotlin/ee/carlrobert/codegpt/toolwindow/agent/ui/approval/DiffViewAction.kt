@@ -1,8 +1,13 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.fileTypes.FileTypes
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFileManager
 import ee.carlrobert.codegpt.util.ApplicationUtil
@@ -28,18 +33,29 @@ object DiffViewAction {
         }
     }
 
-    fun showDiff(before: String, after: String, title: String, project: Project?) {
+    fun showDiff(filePath: String, before: String, after: String, title: String, project: Project?) {
         val proj = project ?: ApplicationUtil.findCurrentProject() ?: return
-        val contentFactory = DiffContentFactory.getInstance()
-        val left = contentFactory.create(before)
-        val right = contentFactory.create(after)
-        val diffRequest = SimpleDiffRequest(
-            title,
-            left,
-            right,
-            "Before",
-            "After"
+        DiffManager.getInstance().showDiff(proj, snapshotRequest(proj, filePath, before, after, title))
+    }
+
+    internal fun snapshotRequest(
+        project: Project,
+        filePath: String,
+        before: String,
+        after: String,
+        title: String,
+        leftTitle: String = "Before",
+        rightTitle: String = "After"
+    ): SimpleDiffRequest {
+        val name = filePath.substringAfterLast('/').substringAfterLast('\\')
+        val type = FileTypeManager.getInstance().getFileTypeByFileName(name)
+            .takeUnless { it == FileTypes.UNKNOWN || it.isBinary } ?: FileTypes.PLAIN_TEXT
+        val factory = DiffContentFactory.getInstance()
+        fun snapshot(text: String) = factory.create(
+            project,
+            EditorFactory.getInstance().createDocument(text).apply { setReadOnly(true) },
+            type
         )
-        DiffManager.getInstance().showDiff(proj, diffRequest)
+        return SimpleDiffRequest(title, snapshot(before), snapshot(after), leftTitle, rightTitle)
     }
 }

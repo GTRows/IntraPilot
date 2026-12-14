@@ -6,6 +6,7 @@ import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffContext
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.invokeAndWaitIfNeeded
 import com.intellij.openapi.diagnostic.thisLogger
@@ -23,6 +24,7 @@ import com.intellij.util.application
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTKeys
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ToolWindowEditorFileDetails
 import ee.carlrobert.codegpt.toolwindow.chat.editor.diff.DiffSyncManager
@@ -64,16 +66,14 @@ object EditorFactory {
         }
     }
 
-    fun createApprovalDiffEditor(project: Project, before: String, after: String): EditorEx = invokeAndWaitIfNeeded {
-        val factory = DiffContentFactory.getInstance()
-        val leftDoc = EditorFactory.getInstance().createDocument(before).apply { setReadOnly(true) }
-        val rightDoc = EditorFactory.getInstance().createDocument(after).apply { setReadOnly(true) }
-        val request = SimpleDiffRequest("Code Diff",
-            listOf(factory.create(project, leftDoc, com.intellij.openapi.fileTypes.FileTypes.PLAIN_TEXT),
-                factory.create(project, rightDoc, com.intellij.openapi.fileTypes.FileTypes.PLAIN_TEXT)),
-            listOf("Original", "Modified"))
+    fun createApprovalDiffEditor(
+        project: Project, filePath: String, before: String, after: String, owner: Disposable
+    ): EditorEx = invokeAndWaitIfNeeded {
+        val request = DiffViewAction.snapshotRequest(
+            project, filePath, before, after, "Code Diff", "Original", "Modified"
+        )
         val viewer = UnifiedDiffViewer(MyDiffContext(project), request)
-        com.intellij.openapi.util.Disposer.register(project, viewer)
+        com.intellij.openapi.util.Disposer.register(owner, viewer)
         ResponseEditorPanel.RESPONSE_EDITOR_DIFF_VIEWER_KEY.set(viewer.editor, viewer)
         viewer.rediff(true)
         viewer.editor

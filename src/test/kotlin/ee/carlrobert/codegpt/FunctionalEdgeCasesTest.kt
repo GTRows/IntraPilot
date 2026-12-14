@@ -47,6 +47,20 @@ import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.xmlb.XmlSerializer
+import com.intellij.diff.contents.DocumentContent
+import com.intellij.diff.util.DiffUtil
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileTypes.FileTypes
+import com.intellij.psi.JavaTokenType
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
+import ee.carlrobert.codegpt.agent.tools.WriteTool
+import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
+import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
+import ee.carlrobert.codegpt.toolwindow.chat.editor.factory.EditorFactory as ChatEditorFactory
 import com.intellij.psi.PsiJavaFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
@@ -628,8 +642,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     fun testExplicitSelectionAttachmentUsesItsOwnSnapshot() {
         val root = useSearchContentRoot()
-        val first = addSearchFile(root, "First.txt", "FIRST_WITNESS")
-        val second = addSearchFile(root, "Second.txt", "SECOND_WITNESS")
+        val first = addSearchFile(root, "SelectionFirst.txt", "FIRST_WITNESS")
+        val second = addSearchFile(root, "SelectionSecond.txt", "SECOND_WITNESS")
         myFixture.openFileInEditor(first)
         val originalSelection = myFixture.editor.selectionModel
         originalSelection.setSelection(0, "FIRST_WITNESS".length)
@@ -927,16 +941,24 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             root, "$directory/$name/SKILL.md",
             "---\nname: $name\ndescription: A local test skill.\n---\nUse the current project."
         )
-        writeSkill(".proxyai/skills", "known-project-skill")
-        writeSkill(".intrapilot/skills", "special-project-skill")
-        writeSkill(".agents/skills", "agent-project-skill")
-        assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
-            "agent-project-skill", "find-callers", "known-project-skill", "project-overview",
-            "review-changes", "special-project-skill"
+        val created = listOf(
+            writeSkill(".proxyai/skills", "known-project-skill"),
+            writeSkill(".intrapilot/skills", "special-project-skill"),
+            writeSkill(".agents/skills", "agent-project-skill")
         )
-        assertThat(catalog.slashCommands("sp").single().relativePath)
-            .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
-        assertThat(catalog.listSkills().map { it.name }).containsExactly("known-project-skill")
+        try {
+            assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
+                "agent-project-skill", "find-callers", "known-project-skill", "project-overview",
+                "review-changes", "special-project-skill"
+            )
+            assertThat(catalog.slashCommands("sp").single().relativePath)
+                .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
+            assertThat(catalog.listSkills().map { it.name }).containsExactly("known-project-skill")
+        } finally {
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                created.forEach { it.delete(this) }
+            }
+        }
     }
 
     fun testModelChatFileLookupRejectsPathsBeforeResolving() {
@@ -1539,6 +1561,199 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally {
             if (saved != null) models.state.modelSelections[FeatureType.AGENT.name] = saved
         }
+    }
+
+    fun testApprovedEditCardNavigatesToFirstChangedLineAndColumn() {
+        val relative = "nested/Location.java"
+        val file = addSearchFile(useSearchContentRoot(), relative, "class Location {\n    int size = 1;\n}\n")
+        val edit = EditTool(project, "location-fixture", HookManager(project))
+        val args = EditTool.Args(relative, "size = 1", "size = 2", "Update size")
+        val result = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { edit.executeApproved(args, edit.prepareApproval(args)) }
+        })
+        assertThat(result).isInstanceOf(EditTool.Result.Success::class.java)
+        val card = ToolCallDescriptorFactory.create(project, EditTool.NAME, args, result)
+        val link = requireNotNull(card.fileLink)
+        assertEquals(2, link.line)
+        assertEquals(8, link.column)
+        assertEquals(file.path, link.path)
+        val view = ToolCallView(card)
+        settingsComponents(view).filterIsInstance<ActionLink>().single { it.text == file.name }.doClick()
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        val active = requireNotNull(com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedTextEditor)
+        assertEquals(file, FileDocumentManager.getInstance().getFile(active.document))
+        assertEquals(active.document.text.indexOf("size"), active.caretModel.offset)
+    }
+
+    fun testAgentFileCardsKeepWindowsBasenamesAndResolveProjectPaths() {
+        val relative = "nested/Target.java"
+        val file = addSearchFile(useSearchContentRoot(), relative, "class Target {}")
+        val windows = file.path.replace('/', '\\')
+        val write = ToolCallDescriptorFactory.create(
+            project, WriteTool.NAME, WriteTool.Args(relative, "class Target {}"),
+            WriteTool.Result.Success(file.path, 15, true, "Created")
+        )
+        val diagnostics = ToolCallDescriptorFactory.create(
+            project, DiagnosticsTool.NAME, DiagnosticsTool.Args(relative),
+            DiagnosticsTool.Result(relative, ee.carlrobert.codegpt.diagnostics.DiagnosticsFilter.ALL)
+        )
+        val read = ToolCallDescriptorFactory.create(project, ReadTool.NAME, ReadTool.Args(windows))
+        assertEquals("Target.java", read.titleMain)
+        assertEquals(file.path, write.fileLink?.path)
+        assertEquals(file.path, diagnostics.fileLink?.path)
+        val outside = ToolCallDescriptorFactory.create(project, ReadTool.NAME, ReadTool.Args("../Other.java"))
+        assertTrue(outside.fileLink?.path.isNullOrBlank())
+    }
+
+    fun testAgentQuestionRemainsVisibleWhenAFileApprovalArrives() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("question-preview", Conversation()))
+        val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+            .get(panel) as AgentEventHandler
+        val question = AskUserQuestionTool.Question("Select a format", "Format", listOf(
+            AskUserQuestionTool.Option("Text", "Plain text"),
+            AskUserQuestionTool.Option("Code", "Source code")
+        ), false)
+        val request = ToolApprovalRequest(ToolApprovalType.WRITE, "Write", "Add file",
+            WritePayload("Queued.java", "class Queued {}", ""))
+        fun link(label: String) = settingsComponents(panel).filterIsInstance<ActionLink>().singleOrNull { it.text == label }
+        try {
+            runBlocking {
+                val asking = launch(start = CoroutineStart.UNDISPATCHED) {
+                    events.askUserQuestions(AskUserQuestionTool.AskUserQuestionsModel(listOf(question)))
+                }
+                val writing = launch(start = CoroutineStart.UNDISPATCHED) { events.approveToolCall(request) }
+                try {
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    assertNull(link("Accept"))
+                    requireNotNull(link(CodeGPTBundle.get("ui.approval.submit"))).doClick()
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    requireNotNull(link("Reject")).doClick()
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    assertNull(link("Accept"))
+                } finally {
+                    asking.cancelAndJoin()
+                    writing.cancelAndJoin()
+                }
+            }
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testInlineReviewButtonsHaveActionLabelsWhenNoShortcutIsMapped() {
+        val chips = ee.carlrobert.codegpt.ui.components.InlineEditChips
+        var decision = ""
+        val accept = chips.keyY { decision = "accepted" }
+        val reject = chips.keyN { decision = "rejected" }
+        assertEquals(CodeGPTBundle.get("ui.approval.accept"), accept.toolTipText)
+        assertEquals(CodeGPTBundle.get("ui.approval.reject"), reject.toolTipText)
+        for ((button, expected) in listOf(accept to "accepted", reject to "rejected")) {
+            button.dispatchEvent(java.awt.event.MouseEvent(button, java.awt.event.MouseEvent.MOUSE_CLICKED,
+                System.currentTimeMillis(), 0, 1, 1, 1, false))
+            assertEquals(expected, decision)
+        }
+    }
+
+    fun testAgentEditApprovalReleasesViewerAfterDecision() = checkPreviewReleased(true)
+
+    fun testAgentWriteApprovalReleasesEditorAfterDecision() = checkPreviewReleased(false)
+
+    private fun checkPreviewReleased(edit: Boolean) {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("preview-fixture", Conversation()))
+        val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+            .get(panel) as AgentEventHandler
+        val request = if (edit) {
+            ToolApprovalRequest(ToolApprovalType.EDIT, "Edit", "Change value",
+                EditPayload("Example.java", "1", "2", false, "int n = 2;", "int n = 1;"))
+        } else {
+            ToolApprovalRequest(ToolApprovalType.WRITE, "Write", "Add file",
+                WritePayload("Example.java", "class Example {}", ""))
+        }
+        val factory = EditorFactory.getInstance()
+        val original = factory.allEditors.toSet()
+        try {
+            runBlocking {
+                val pending = launch(start = CoroutineStart.UNDISPATCHED) { events.approveToolCall(request) }
+                try {
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    val preview = factory.allEditors.single { it !in original && it.document.text.contains(if (edit) "int n" else "class Example") }
+                    val accept = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text == "Accept" }
+                    accept.doClick()
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    assertTrue("Approval preview must be released immediately", preview.isDisposed)
+                } finally {
+                    pending.cancelAndJoin()
+                }
+            }
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testAgentDiffHighlightsReadOnlySnapshotsByFileName() {
+        val before = "class Sample {\n    int value = 1;\n}\n"
+        val after = before.replace("1", "42")
+        val request = DiffViewAction.snapshotRequest(project, "src\\Sample.java", before, after, "Edit File")
+        assertEquals(2, request.contents.size)
+        request.contents.forEachIndexed { index, item ->
+            val side = item as DocumentContent
+            assertEquals(listOf(before, after)[index], side.document.text)
+            assertFalse(side.document.isWritable)
+            assertNull(FileDocumentManager.getInstance().getFile(side.document))
+            val highlighter = requireNotNull(DiffUtil.initEditorHighlighter(project, side, side.document.charsSequence))
+            val keyword = highlighter.createIterator(0)
+            val literal = highlighter.createIterator(side.document.text.indexOf("= ") + 2)
+            assertEquals(JavaTokenType.CLASS_KEYWORD, keyword.tokenType)
+            assertEquals(JavaTokenType.INTEGER_LITERAL, literal.tokenType)
+            assertThat(keyword.textAttributes).isNotEqualTo(literal.textAttributes)
+        }
+        for (path in listOf("src/new.unknownfixture", "src/image.png")) {
+            val write = DiffViewAction.snapshotRequest(project, path, "", after, "Write File")
+            assertTrue(write.contents.all { it.contentType == FileTypes.PLAIN_TEXT })
+        }
+    }
+
+    fun testAgentInlineDiffShowsChangedLinesWithJavaHighlighting() {
+        val before = "class Sample {\n    int value = 1;\n}\n"
+        val after = before.replace("1", "42")
+        val editor = ChatEditorFactory.createApprovalDiffEditor(project, "src/Sample.java", before, after, testRootDisposable)
+        val viewer = requireNotNull(ResponseEditorPanel.RESPONSE_EDITOR_DIFF_VIEWER_KEY.get(editor))
+        try {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertFalse(viewer.diffChanges.isNullOrEmpty())
+            val text = editor.document.text
+            assertTrue(text.contains("value = 1;"))
+            assertTrue(text.contains("value = 42;"))
+            val keyword = editor.highlighter.createIterator(text.indexOf("class"))
+            val number = editor.highlighter.createIterator(text.indexOf("42"))
+            assertThat(keyword.textAttributes).isNotEqualTo(number.textAttributes)
+        } finally {
+            Disposer.dispose(viewer)
+        }
+    }
+
+    fun testTodoStatusAliasesInRegularAndTemporaryAgents() {
+        val payload = """
+            {"todos":[
+                {"content":"Inspect sample","activeForm":"Inspecting sample","status":"in_progress"},
+                {"content":"Check result","activeForm":"Checking result","status":"pending"},
+                {"content":"Open sample","activeForm":"Opening sample","status":"completed"}
+            ]}
+        """.trimIndent()
+        val json = koogJsonSerializer.decodeJSONElementFromString(payload) as ai.koog.serialization.JSONObject
+        for (session in listOf("todo-fixture", "temporary-todo-fixture")) {
+            val tool = TodoWriteTool(project, session, HookManager(project))
+            val args = tool.decodeArgs(json, koogJsonSerializer)
+            assertTrue(args.title.isEmpty())
+            assertEquals(listOf("IN_PROGRESS", "PENDING", "COMPLETED"), args.todos.map { it.status.name })
+            assertEquals(args, ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, json))
+            assertEquals(args, ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, payload))
+            val result = runBlocking { tool.execute(args) }
+            assertTrue(result.contains("Inspecting sample"))
+            assertTrue(result.contains("Check result"))
+            assertTrue(result.contains("Open sample"))
+        }
+        assertNull(ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, payload.replace("in_progress", "invalid")))
     }
 
     fun testTodoCanUpdateWithoutRenamingTheTab() {

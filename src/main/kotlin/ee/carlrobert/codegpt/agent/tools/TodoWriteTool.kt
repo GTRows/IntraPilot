@@ -7,8 +7,10 @@ import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.ToolRunContext
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.toolwindow.agent.AgentTabTitleNotifier
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonNames
 
 class TodoWriteTool(
     project: Project,
@@ -29,8 +31,8 @@ Use this tool proactively in these scenarios:
 3. User explicitly requests todo list - When the user directly asks you to use the todo list
 4. User provides multiple tasks - When users provide a list of things to be done (numbered or comma-separated)
 5. After receiving new instructions - Immediately capture user requirements as todos
-6. When you start working on a task - Mark it as in_progress BEFORE beginning work. Ideally you should only have one todo as in_progress at a time
-7. After completing a task - Mark it as completed and add any new follow-up tasks discovered during implementation
+6. When you start working on a task - Mark it as IN_PROGRESS BEFORE beginning work. Ideally you should only have one todo as IN_PROGRESS at a time
+7. After completing a task - Mark it as COMPLETED and add any new follow-up tasks discovered during implementation
 
 ## When NOT to Use This Tool
 
@@ -67,17 +69,18 @@ NOTE that you should not use this tool if there is only one trivial task to do. 
     data class TodoItem(
         @property:LLMDescription("The task description in imperative form (e.g., 'Run tests')")
         val content: String,
-        @property:LLMDescription("Current status of the task: pending (not started), in_progress (currently working), or completed (finished)")
+        @property:LLMDescription("Current status of the task: PENDING (not started), IN_PROGRESS (currently working), or COMPLETED (finished)")
         val status: TodoStatus,
         @property:LLMDescription("The task description in present continuous form (e.g., 'Running tests')")
         val activeForm: String
     )
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     enum class TodoStatus {
-        PENDING,
-        IN_PROGRESS,
-        COMPLETED
+        @JsonNames("pending") PENDING,
+        @JsonNames("in_progress") IN_PROGRESS,
+        @JsonNames("completed") COMPLETED
     }
 
     override suspend fun doExecute(args: Args): String {

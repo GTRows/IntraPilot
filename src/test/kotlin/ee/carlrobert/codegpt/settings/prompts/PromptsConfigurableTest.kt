@@ -36,6 +36,9 @@ import javax.swing.tree.TreePath
 
 class PromptsConfigurableTest : BasePlatformTestCase() {
 
+    private val defaultLanguageInstruction =
+        "Reply in English unless the user explicitly asks for another language. Preserve code identifiers verbatim."
+
     private val settings: PromptsSettings
         get() = service()
 
@@ -52,7 +55,7 @@ class PromptsConfigurableTest : BasePlatformTestCase() {
 
         form.apply()
         assertThat(form.isModified).isFalse()
-        assertThat(requestSystemPrompt(ConversationType.REVIEW_CHANGES)).isEqualTo(draft)
+        assertThat(requestSystemPrompt(ConversationType.REVIEW_CHANGES)).isEqualTo("$defaultLanguageInstruction\n\n$draft")
 
         edit(panel, "Discard this prompt draft.")
         val discardedEditor = visibleEditor(panel)
@@ -117,7 +120,7 @@ class PromptsConfigurableTest : BasePlatformTestCase() {
         click(panel, "Disable persona")
         form.apply()
         assertThat(settings.state.personas.selectedPersona.disabled).isTrue()
-        assertThat(requestSystemPrompt(ConversationType.DEFAULT)).isNull()
+        assertThat(requestSystemPrompt(ConversationType.DEFAULT)).isEqualTo(defaultLanguageInstruction)
     }
 
     fun testPromptJsonRoundTripPreservesInstructionsAndPreferences() {

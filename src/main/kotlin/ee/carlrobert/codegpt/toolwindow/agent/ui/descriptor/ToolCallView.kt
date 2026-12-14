@@ -144,7 +144,7 @@ private class ToolCallHeaderPanel(
                 fileLink.path
             }
             setExternalLinkIcon()
-            isEnabled = fileLink.enabled
+            isEnabled = fileLink.enabled && fileLink.path.isNotBlank()
         }
 
         this.fileLink = link
@@ -248,7 +248,7 @@ private class ToolCallHeaderPanel(
 
     fun updateCompletionStatus(result: Any?) {
         descriptor.fileLink?.let { fileLink ->
-            if (!fileLink.enabled && result != null) {
+            if (!fileLink.enabled && fileLink.path.isNotBlank() && result != null) {
                 this.fileLink?.isEnabled = true
             }
         }
@@ -293,9 +293,8 @@ private class ToolCallHeaderPanel(
     }
 
     private fun getProject(): Project? {
-        return descriptor.projectId?.let { projectId ->
-            ProjectManager.getInstance().openProjects.find { it.locationHash == projectId }
-        } ?: ProjectManager.getInstance().openProjects.firstOrNull()
+        val projectId = descriptor.projectId ?: return null
+        return ProjectManager.getInstance().openProjects.find { !it.isDisposed && it.locationHash == projectId }
     }
 }
 

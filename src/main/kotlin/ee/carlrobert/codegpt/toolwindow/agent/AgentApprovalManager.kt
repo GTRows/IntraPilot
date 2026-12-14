@@ -2,7 +2,6 @@
 
 package ee.carlrobert.codegpt.toolwindow.agent
 
-import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
 import com.intellij.diff.chains.SimpleDiffRequestChain
 import com.intellij.diff.editor.ChainDiffVirtualFile
@@ -17,9 +16,7 @@ import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ex.CustomComponentAction
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileTypes.FileTypes
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -33,6 +30,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.Icons
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
 import ee.carlrobert.codegpt.agent.tools.EditTool
@@ -70,28 +68,25 @@ class AgentApprovalManager(
     }
 
     fun openWriteApprovalDiff(payload: WritePayload, decision: CompletableDeferred<Boolean>) {
-        openCapturedApprovalDiff("Write File", payload.beforeContent, payload.content, decision)
+        openCapturedApprovalDiff("Write File", payload.filePath, payload.beforeContent, payload.content, decision)
     }
 
     fun openEditApprovalDiff(payload: EditPayload, decision: CompletableDeferred<Boolean>) {
-        openCapturedApprovalDiff("Edit File", payload.beforeContent, payload.proposedContent, decision)
+        openCapturedApprovalDiff("Edit File", payload.filePath, payload.beforeContent, payload.proposedContent, decision)
     }
 
     private fun openCapturedApprovalDiff(
         title: String,
+        filePath: String,
         before: String,
         after: String,
         decision: CompletableDeferred<Boolean>
     ) {
         runInEdt {
             if (project.isDisposed || decision.isCompleted) return@runInEdt
-            val factory = DiffContentFactory.getInstance()
-            val leftDoc = EditorFactory.getInstance().createDocument(before).apply { setReadOnly(true) }
-            val rightDoc = EditorFactory.getInstance().createDocument(after).apply { setReadOnly(true) }
-            val request = SimpleDiffRequest(title,
-                listOf(factory.create(project, leftDoc, FileTypes.PLAIN_TEXT),
-                    factory.create(project, rightDoc, FileTypes.PLAIN_TEXT)),
-                listOf("Current", "Proposed"))
+            val request = DiffViewAction.snapshotRequest(
+                project, filePath, before, after, title, "Current", "Proposed"
+            )
             attachApprovalActionsAndShowDiff(request, decision)
         }
     }

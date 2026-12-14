@@ -137,7 +137,10 @@ class SkillsTest : BasePlatformTestCase() {
 
         assertThat(result).isInstanceOf(LoadSkillTool.Result.Error::class.java)
         val message = (result as LoadSkillTool.Result.Error).message
-        assertThat(message).isEqualTo("Skill 'missing-skill' not found. Available skills: style-guide (Style Guide)")
+        val available = project.service<SkillDiscoveryService>().listAvailableSkills()
+            .map { "${it.name} (${it.title})" }.sorted()
+        assertThat(available).contains("style-guide (Style Guide)", "find-callers (Find method callers)")
+        assertThat(message).isEqualTo("Skill 'missing-skill' not found. Available skills: ${available.joinToString(", ")}")
     }
 
     fun testChildSkillReturnDoesNotQueueContentInTheParentSession() {
@@ -216,7 +219,9 @@ class SkillsTest : BasePlatformTestCase() {
         }
 
         assertThat(capturedTitle).isEqualTo("Load skill humanizer into context")
-        assertThat(capturedDetails).isEqualTo("Remove signs of AI-generated writing.")
+        assertThat(capturedDetails).isEqualTo(
+            "Source: .proxyai/skills/humanizer/SKILL.md\nRemove signs of AI-generated writing."
+        )
     }
 
     fun testSkillDiscoveryParsesMultilineFrontmatterDescription() {

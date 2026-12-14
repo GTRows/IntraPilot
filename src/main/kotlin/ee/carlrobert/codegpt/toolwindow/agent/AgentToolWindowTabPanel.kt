@@ -2,9 +2,7 @@
 
 package ee.carlrobert.codegpt.toolwindow.agent
 
-import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
-import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.AnAction
@@ -26,6 +24,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import ee.carlrobert.codegpt.agent.*
 import ee.carlrobert.codegpt.agent.ProxyAIAgent.loadProjectInstructions
@@ -446,10 +445,9 @@ class AgentToolWindowTabPanel(
         eventHandler.setCurrentRollbackRunId(null)
         rollbackPanel.refreshOperations()
 
-        approvalContainer.removeAll()
+        eventHandler.clearApprovalContainer()
         clearQueuedMessages()
         todoListPanel.clearTodos()
-        approvalContainer.isVisible = false
         loadingLabel.clearStage()
         userInputPanel.setStopEnabled(false)
 
@@ -1167,12 +1165,9 @@ class AgentToolWindowTabPanel(
             }
 
             override fun createCenterPanel(): JComponent = JTabbedPane().apply {
-                val content = DiffContentFactory.getInstance()
                 changes.forEach { change ->
-                    val request = SimpleDiffRequest(
-                        change.path,
-                        content.create(change.afterText),
-                        content.create(change.beforeText),
+                    val request = DiffViewAction.snapshotRequest(
+                        project, change.path, change.afterText, change.beforeText, change.path,
                         "Applied by Agent",
                         "After Undo"
                     )
@@ -1241,8 +1236,6 @@ class AgentToolWindowTabPanel(
         }
         loadingLabel.clearStage()
         clearQueuedMessages()
-        approvalContainer.removeAll()
-        approvalContainer.isVisible = false
         eventHandler.resetForNewSubmission()
         eventHandler.setCurrentRollbackRunId(null)
         userInputPanel.setStopEnabled(false)

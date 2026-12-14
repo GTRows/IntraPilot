@@ -183,26 +183,29 @@ class EditTool(
             val access = ProjectFileAccess(project.basePath)
             require(!project.service<ProxyAISettingsService>().isPathIgnored(mutation.path.toString())) { "File is ignored" }
             val oldString = ProjectFileAccess.normalizeText(args.oldString)
-            var count = 0
-            var offset = 0
-            do {
-                val index = mutation.before.indexOf(oldString, offset)
-                if (index < 0) break
+            val firstOffset = mutation.before.indexOf(oldString)
+            require(firstOffset >= 0) { "String not found in file" }
+            var count = 1
+            var offset = firstOffset
+            while (args.replaceAll) {
+                offset = mutation.before.indexOf(oldString, offset + oldString.length)
+                if (offset < 0) break
                 count++
-                offset = index + oldString.length
-            } while (args.replaceAll)
-            ProjectFileAccess.onEdt {
+            }
+            val document = requireNotNull(mutation.document)
+            val first = ProjectFileAccess.onEdt {
                 WriteCommandAction.runWriteCommandAction(project) {
                     require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
-                    val document = requireNotNull(mutation.document)
                     job.ensureActive()
                     document.setText(mutation.after)
                     FileDocumentManager.getInstance().saveDocument(document)
                     project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                 }
+                val line = document.getLineNumber(firstOffset)
+                EditLocation(line + 1, firstOffset - document.getLineStartOffset(line), "")
             }
             Result.Success(mutation.path.toString(), count, "Successfully made $count replacement(s)",
-                args.oldString.take(200), args.newString.take(200))
+                args.oldString.take(200), args.newString.take(200), listOf(first))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

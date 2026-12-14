@@ -4,8 +4,6 @@ package ee.carlrobert.codegpt.inlineedit
 
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.actionSystem.KeyboardShortcut
-import com.intellij.openapi.actionSystem.Shortcut
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.Logger
@@ -17,9 +15,7 @@ import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory
-import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTKeys
@@ -28,24 +24,14 @@ import ee.carlrobert.codegpt.ui.components.InlineEditChips
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
-import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Graphics
-import java.awt.Graphics2D
 import java.awt.Insets
-import java.awt.RenderingHints
-import java.awt.event.InputEvent
-import java.awt.event.KeyEvent
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JTextPane
-import javax.swing.KeyStroke
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
 import kotlin.math.abs
-import kotlin.math.max
 
 class InlineEditInlayRenderer(
     private val editor: EditorEx,
@@ -224,59 +210,8 @@ class InlineEditInlayRenderer(
                 cursor = Cursor.getDefaultCursor()
             }
 
-            fun badge(textLabel: String, bg: Color, onClick: () -> Unit): JComponent {
-                return object : JComponent() {
-                    init {
-                        cursor = Cursor(Cursor.HAND_CURSOR)
-                        addMouseListener(object : MouseAdapter() {
-                            override fun mouseClicked(e: MouseEvent?) {
-                                onClick()
-                            }
-                        })
-                    }
-
-                    override fun getPreferredSize(): Dimension {
-                        val fm = getFontMetrics(font)
-                        val w = max(34, fm.stringWidth(textLabel) + 14)
-                        return Dimension(w, 18)
-                    }
-
-                    override fun paintComponent(g: Graphics) {
-                        val g2 = g as Graphics2D
-                        g2.setRenderingHint(
-                            RenderingHints.KEY_ANTIALIASING,
-                            RenderingHints.VALUE_ANTIALIAS_ON
-                        )
-                        g2.color = Color(bg.red, bg.green, bg.blue, 200)
-                        g2.fillRoundRect(0, 0, width - 1, height - 1, 8, 8)
-                        g2.color = Color.WHITE
-                        val fm = g2.fontMetrics
-                        val tx = (width - fm.stringWidth(textLabel)) / 2
-                        val ty = (height - fm.height) / 2 + fm.ascent
-                        g2.drawString(textLabel, tx, ty)
-                    }
-                }
-            }
-
-            val acceptLabel = formatShortcutLabel(
-                actionId = "CodeGPT.AcceptCurrentInlineEdit",
-                fallback = if (SystemInfo.isMac) "⌘Y" else "Ctrl+Y"
-            )
-            val rejectLabel = formatShortcutLabel(
-                actionId = "CodeGPT.RejectCurrentInlineEdit",
-                fallback = if (SystemInfo.isMac) "⌘N" else "Ctrl+N"
-            )
-
-            onAccept?.let { header.add(badge(acceptLabel, Color(0, 153, 0), it)) }
-            onReject?.let {
-                header.add(
-                    badge(
-                        rejectLabel,
-                        JBColor(Color(0xD0, 0x36, 0x36), Color(0xD0, 0x36, 0x36)),
-                        it
-                    )
-                )
-            }
+            onAccept?.let { header.add(InlineEditChips.keyY(it)) }
+            onReject?.let { header.add(InlineEditChips.keyN(it)) }
             outer.add(header, BorderLayout.NORTH)
         }
 
@@ -292,50 +227,6 @@ class InlineEditInlayRenderer(
         content.add(textPane, BorderLayout.CENTER)
         outer.add(content, BorderLayout.CENTER)
         return outer
-    }
-
-    private fun formatShortcutLabel(actionId: String, fallback: String): String {
-        return try {
-            val keymap = KeymapManager.getInstance().activeKeymap
-            val shortcuts = keymap.getShortcuts(actionId)
-            val preferred = when (actionId) {
-                "CodeGPT.AcceptCurrentInlineEdit" -> preferredShortcut(shortcuts, KeyEvent.VK_Y)
-                "CodeGPT.RejectCurrentInlineEdit" -> preferredShortcut(shortcuts, KeyEvent.VK_N)
-                else -> shortcuts.firstOrNull()
-            }
-            val ks = (preferred as? KeyboardShortcut)?.firstKeyStroke
-            if (ks != null) keyStrokeToLabel(ks) else fallback
-        } catch (_: Exception) {
-            fallback
-        }
-    }
-
-    private fun preferredShortcut(shortcuts: Array<Shortcut>, keyCode: Int): Shortcut? {
-        val macKs = KeyStroke.getKeyStroke(keyCode, InputEvent.META_DOWN_MASK)
-        val winKs = KeyStroke.getKeyStroke(keyCode, InputEvent.CTRL_DOWN_MASK)
-        return shortcuts.firstOrNull { (it as? KeyboardShortcut)?.firstKeyStroke == macKs }
-            ?: shortcuts.firstOrNull { (it as? KeyboardShortcut)?.firstKeyStroke == winKs }
-            ?: shortcuts.firstOrNull()
-    }
-
-    private fun keyStrokeToLabel(ks: KeyStroke): String {
-        return if (SystemInfo.isMac) {
-            buildString {
-                if (ks.modifiers and InputEvent.META_DOWN_MASK != 0) append('⌘')
-                if (ks.modifiers and InputEvent.SHIFT_DOWN_MASK != 0) append('⇧')
-                if (ks.modifiers and InputEvent.ALT_DOWN_MASK != 0) append('⌥')
-                if (ks.modifiers and InputEvent.CTRL_DOWN_MASK != 0) append('⌃')
-                append(KeyEvent.getKeyText(ks.keyCode).uppercase())
-            }
-        } else {
-            val parts = mutableListOf<String>()
-            if (ks.modifiers and InputEvent.CTRL_DOWN_MASK != 0) parts.add("Ctrl")
-            if (ks.modifiers and InputEvent.SHIFT_DOWN_MASK != 0) parts.add("Shift")
-            if (ks.modifiers and InputEvent.ALT_DOWN_MASK != 0) parts.add("Alt")
-            if (ks.modifiers and InputEvent.META_DOWN_MASK != 0) parts.add("Meta")
-            parts.add(KeyEvent.getKeyText(ks.keyCode).uppercase())
-            parts.joinToString("+")
-        }
     }
 
     private fun applySyntaxColors(text: String, pane: JTextPane) {

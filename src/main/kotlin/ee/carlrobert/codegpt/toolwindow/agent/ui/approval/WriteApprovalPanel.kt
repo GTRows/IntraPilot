@@ -3,7 +3,10 @@
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 import com.intellij.ide.actions.OpenFileAction
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.dsl.builder.Align
@@ -22,7 +25,7 @@ class WriteApprovalPanel(
     private val request: ToolApprovalRequest,
     private val onApprove: (autoApproveSession: Boolean) -> Unit,
     private val onReject: () -> Unit
-) : BorderLayoutPanel() {
+) : BorderLayoutPanel(), Disposable {
     init {
         isOpaque = false
         border = BorderFactory.createCompoundBorder(
@@ -70,7 +73,7 @@ class WriteApprovalPanel(
             row {
                 if (payload != null) {
                     link("View Diff") {
-                        DiffViewAction.showDiff(payload.beforeContent, payload.content, request.title, project)
+                        DiffViewAction.showDiff(payload.filePath, payload.beforeContent, payload.content, request.title, project)
                     }
                 }
                 link("Accept") { approve(false) }
@@ -87,6 +90,9 @@ class WriteApprovalPanel(
         val language = filePath?.substringAfterLast('.', missingDelimiterValue = "text") ?: "text"
         val segment = Code(content = content, language = language, filePath = null)
         val editor = ChatEditorFactory.createEditor(project, segment)
+        Disposer.register(this, Disposable {
+            if (!editor.isDisposed) EditorFactory.getInstance().releaseEditor(editor)
+        })
         editor.document.setReadOnly(true)
         ChatEditorFactory.configureEditor(editor, headerComponent = null, approvalPreview = true)
         return editor.component.apply {
@@ -95,6 +101,8 @@ class WriteApprovalPanel(
             preferredSize = java.awt.Dimension(0, JBUI.scale(140))
         }
     }
+
+    override fun dispose() {}
 
     private fun approve(auto: Boolean) {
         onApprove(false)

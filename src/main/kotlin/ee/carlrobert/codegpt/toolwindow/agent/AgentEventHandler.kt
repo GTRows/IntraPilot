@@ -11,6 +11,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.agent.*
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
@@ -162,8 +163,10 @@ class AgentEventHandler(
         onShowLoading(text)
     }
 
-    private fun clearApprovalContainer() {
+    internal fun clearApprovalContainer() {
+        val previews = approvalContainer.components.filterIsInstance<Disposable>()
         approvalContainer.removeAll()
+        previews.forEach { Disposer.dispose(it) }
         approvalContainer.isVisible = false
         approvalContainer.revalidate()
         approvalContainer.repaint()
@@ -648,7 +651,7 @@ class AgentEventHandler(
     }
 
     private fun maybeShowNextApproval() {
-        if (currentApproval != null) return
+        if (currentApproval != null || currentQuestion != null) return
         while (approvalQueue.firstOrNull()?.deferred?.isCompleted == true) approvalQueue.pollFirst()
         val next = approvalQueue.pollFirst() ?: run {
             clearApprovalContainer()
@@ -875,6 +878,7 @@ class AgentEventHandler(
     }
 
     override fun dispose() {
+        clearApprovalContainer()
         serviceScope.dispose()
         agentApprovalManager.dispose()
         mainToolCards.clear()

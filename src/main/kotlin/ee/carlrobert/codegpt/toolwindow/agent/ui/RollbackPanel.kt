@@ -3,9 +3,6 @@
 package ee.carlrobert.codegpt.toolwindow.agent.ui
 
 import ee.carlrobert.codegpt.CodeGPTBundle
-import com.intellij.diff.DiffContentFactory
-import com.intellij.diff.DiffManager
-import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.icons.AllIcons
 import com.intellij.ide.actions.OpenFileAction
 import com.intellij.openapi.Disposable
@@ -21,6 +18,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.agent.rollback.*
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.ChangeColors
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.diffBadgeText
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.drawCenteredText
@@ -493,12 +491,10 @@ class RollbackPanel(
     }
 
     private fun openDiff(diffData: RollbackDiffData) {
-        val contentFactory = DiffContentFactory.getInstance()
-        val before = contentFactory.create(diffData.beforeText)
-        val after = contentFactory.create(diffData.afterText)
-        val title = "Agent change: ${displayFileName(diffData.path)}"
-        val request = SimpleDiffRequest(title, before, after, "Before", "After")
-        DiffManager.getInstance().showDiff(project, request)
+        DiffViewAction.showDiff(
+            diffData.path, diffData.beforeText, diffData.afterText,
+            "Agent change: ${displayFileName(diffData.path)}", project
+        )
     }
 
     override fun dispose() {

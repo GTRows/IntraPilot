@@ -97,9 +97,6 @@ class EditApprovalPanel(
                     label(" | ").applyToComponent {
                         foreground = JBUI.CurrentTheme.Label.disabledForeground()
                     }
-                    label(" | ").applyToComponent {
-                        foreground = JBUI.CurrentTheme.Label.disabledForeground()
-                    }
                     link("Reject") { reject() }
                 }
             }.apply {
@@ -110,27 +107,22 @@ class EditApprovalPanel(
     }
 
     private fun createInlineDiffComponent(): JComponent? {
-        val payload = request.payload ?: return null
-
-        val (current, proposed) = when (payload) {
-            is EditPayload -> {
-                payload.beforeContent to payload.proposedContent
-            }
-
-            else -> return null
-        }
+        val payload = request.payload as? EditPayload ?: return null
+        val current = payload.beforeContent
+        val proposed = payload.proposedContent
 
         val (insRaw, delRaw, changed) = lineDiffStats(current, proposed)
         diffCounts = Triple(insRaw, delRaw, changed)
 
-        return buildDiffEditor(current, proposed)
+        return buildDiffEditor(payload.filePath, current, proposed)
     }
 
     private fun buildDiffEditor(
+        filePath: String,
         current: String,
         proposed: String
     ): JComponent {
-        val editor = ChatEditorFactory.createApprovalDiffEditor(project, current, proposed)
+        val editor = ChatEditorFactory.createApprovalDiffEditor(project, filePath, current, proposed, this)
         ChatEditorFactory.configureEditor(editor, headerComponent = null, approvalPreview = true)
         val comp = editor.component
         comp.border =

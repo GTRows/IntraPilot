@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.inlineedit
 
 import com.intellij.ide.IdeEventQueue
@@ -11,10 +13,6 @@ import java.awt.AWTEvent
 import java.awt.event.KeyEvent
 import javax.swing.KeyStroke
 
-/**
- * Editor-scoped key dispatcher to reliably intercept Cmd/Ctrl+Y and Cmd/Ctrl+N
- * for Inline Edit while the session is active and the editor has focus.
- */
 class InlineEditKeyEventDispatcher(
     private val project: Project,
     private val editor: EditorEx,
@@ -47,7 +45,9 @@ class InlineEditKeyEventDispatcher(
         val km = KeymapManager.getInstance().activeKeymap
         fun firstKeyStrokes(actionId: String): Set<KeyStroke> =
             km.getShortcuts(actionId)
-                .mapNotNull { (it as? KeyboardShortcut)?.firstKeyStroke }
+                .filterIsInstance<KeyboardShortcut>()
+                .filter { it.secondKeyStroke == null }
+                .map { it.firstKeyStroke }
                 .toSet()
 
         val accept = firstKeyStrokes("CodeGPT.AcceptCurrentInlineEdit")
