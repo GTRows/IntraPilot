@@ -19,6 +19,15 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.tools.LoadSkillTool
 import ee.carlrobert.codegpt.agent.tools.TaskTool
+import ee.carlrobert.codegpt.agent.tools.runChildTask
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
+import ee.carlrobert.codegpt.settings.agents.ChatPermissions
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ProxyAISettingsStore
 import ee.carlrobert.codegpt.settings.hooks.HookConfig
@@ -37,6 +46,83 @@ import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class SkillsTest : BasePlatformTestCase() {
+
+    fun testChatGrantsAreScopedAndProjectDenyWins() {
+        val permissions = ChatPermissions(project)
+        val other = ChatPermissions(project)
+        val skill = ToolApprovalRequest(ToolApprovalType.GENERIC, "Load", "Fixture",
+            operation = AgentOperation.SKILL, scope = "first")
+        assertThat(permissions.decide(skill)).isEqualTo(AgentChoice.ASK)
+        permissions.remember(skill)
+        assertThat(permissions.decide(skill)).isEqualTo(AgentChoice.ALLOW)
+        assertThat(other.decide(skill.copy())).isEqualTo(AgentChoice.ASK)
+        assertThat(permissions.decide(skill.copy(scope = "changed"))).isEqualTo(AgentChoice.ASK)
+        val blocked = skill.copy().apply { policy = ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.DENY }
+        assertThat(permissions.decide(blocked)).isEqualTo(AgentChoice.DENY)
+        val review = skill.copy(operation = AgentOperation.REVIEW)
+        assertThat(permissions.decide(review)).isEqualTo(AgentChoice.ASK)
+        assertThat(review.sessionOption).isFalse()
+        permissions.clear()
+        assertThat(permissions.decide(skill)).isEqualTo(AgentChoice.ASK)
+    }
+
+    fun testUserPreferencesControlToolAccessWithoutGrantingReviewActions() {
+        val preferences = AgentPreferences(project)
+        val original = AgentOperation.entries.associateWith(preferences::choice)
+        val permissions = ChatPermissions(project)
+        val request = ToolApprovalRequest(ToolApprovalType.GENERIC, "Read", "Example",
+            operation = AgentOperation.READ, target = "Example.java")
+        try {
+            preferences.save(original + (AgentOperation.READ to AgentChoice.ASK))
+            assertThat(permissions.decide(request)).isEqualTo(AgentChoice.ASK)
+            permissions.remember(request)
+            assertThat(permissions.decide(request)).isEqualTo(AgentChoice.ALLOW)
+            preferences.save(original + (AgentOperation.READ to AgentChoice.DENY))
+            assertThat(permissions.decide(request)).isEqualTo(AgentChoice.DENY)
+            assertThat(AgentPreferences(project).choice(AgentOperation.READ)).isEqualTo(AgentChoice.DENY)
+            assertThatThrownBy { preferences.save(mapOf(AgentOperation.REVIEW to AgentChoice.ALLOW)) }
+                .isInstanceOf(IllegalArgumentException::class.java)
+            preferences.save(original + (AgentOperation.EDIT to AgentChoice.ALLOW))
+            assertThat(permissions.decide(request.copy(operation = AgentOperation.EDIT))).isEqualTo(AgentChoice.ALLOW)
+            assertThat(permissions.decide(request.copy(operation = AgentOperation.EDIT, target = ".agents/skills/x/SKILL.md")))
+                .isEqualTo(AgentChoice.ASK)
+        } finally {
+            preferences.save(original)
+        }
+    }
+
+    fun testStopOneChildKeepsParentAndSiblingAlive() {
+        runBlocking {
+            withTimeout(5000) {
+                val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val stops = mutableMapOf<String, () -> Unit>()
+                val events = object : AgentEvents {
+                    override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+                    override fun onSubAgentControl(parentId: String, stop: (() -> Unit)?, tokens: () -> Long) {
+                        if (stop != null) stops[parentId] = stop else stops.remove(parentId)
+                    }
+                }
+                val first = async {
+                    runChildTask(events, "first", java.util.concurrent.atomic.AtomicLong(), { "cancelled" }) {
+                        started.complete(Unit)
+                        try { awaitCancellation() } finally { stopped.complete(Unit) }
+                    }
+                }
+                val second = async {
+                    runChildTask(events, "second", java.util.concurrent.atomic.AtomicLong(), { "cancelled" }) {
+                        stopped.await()
+                        "completed"
+                    }
+                }
+                started.await()
+                stops.getValue("first").invoke()
+                assertThat(first.await()).isEqualTo("cancelled")
+                assertThat(second.await()).isEqualTo("completed")
+                assertThat(stops).isEmpty()
+            }
+        }
+    }
 
     fun testProjectSettingsSaveOnlyToNativeFileAndKeepLegacyData() {
         val root = com.intellij.openapi.util.io.FileUtil.createTempDirectory("settings-migration", null, true).toPath()
@@ -447,6 +533,359 @@ class SkillsTest : BasePlatformTestCase() {
             runBlocking { child.close() }
             ToolRunContext.cleanupSession(session)
         }
+    }
+
+    fun testExploreSixChildRootsThenOuterRootStopsRepeatedReadsWithPartialEvidence() {
+        val workspace = File(requireNotNull(project.basePath), "workspace").apply { mkdirs() }
+        val children = (1..6).map { File(workspace, "module-$it").apply { mkdirs() } }
+        for (root in children + workspace) {
+            val manifest = File(root, "pom.xml").apply {
+                writeText("<project><artifactId>" + root.name + "</artifactId></project>")
+            }
+            val entry = File(root, "src/main/java/Main.java").apply {
+                parentFile.mkdirs()
+                writeText("class Main {}")
+            }
+            val session = "explore-" + root.name
+            val estimate = java.util.concurrent.atomic.AtomicLong()
+            val executor = object : PromptExecutor() {
+                var turns = 0
+                override suspend fun execute(
+                    prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>
+                ): List<Message.Response> {
+                    fun read(id: String, file: File, extra: String = "") = Message.Tool.Call(
+                        id, "Read", """{"file_path":""" + JsonPrimitive(file.path) + extra + "}", ResponseMetaInfo.Empty
+                    )
+                    return when (++turns) {
+                        1 -> listOf(read("manifest", manifest), read("same", manifest, ""","offset":1"""),
+                            read("entry", entry))
+                        2 -> {
+                            val results = prompt.messages.filterIsInstance<Message.Tool.Result>().associate { it.id to it.content }
+                            assertThat(results.keys).containsExactlyInAnyOrder("manifest", "entry")
+                            assertThat(results["manifest"]).contains(root.name)
+                            assertThat(results["entry"]).contains("class Main")
+                            if (root == workspace) listOf(read("retry", manifest))
+                            else listOf(Message.Assistant("Complete", ResponseMetaInfo.Empty))
+                        }
+                        else -> error("Repeated read should have stopped")
+                    }
+                }
+
+                override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                    error("Unexpected streaming request")
+                override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                    error("Unexpected moderation request")
+                override fun close() = Unit
+            }
+            val install: GraphAIAgent.FeatureContext.() -> Unit = {}
+            val child = AgentFactory::class.java.declaredMethods.single { it.name == "createExploreAgent" }
+                .apply { isAccessible = true }
+                .invoke(AgentFactory, project, session, null, install, null, setOf(SubagentTool.READ),
+                    executor, fixtureModel(), estimate, HookManager(project)) as GraphAIAgent<String, String>
+            try {
+                val output = runBlocking { withTimeout(10_000) { child.run("Read only the manifest and entry point.") } }
+                if (root == workspace) {
+                    assertThat(output).startsWith("Incomplete:").contains("pom.xml", "artifactId", "Main.java")
+                } else assertThat(output).isEqualTo("Complete")
+                assertThat(executor.turns).isEqualTo(2)
+                assertThat(estimate.get()).isBetween(1L, 10_000L)
+            } finally {
+                runBlocking { child.close() }
+                ToolRunContext.cleanupSession(session)
+            }
+        }
+    }
+
+    fun testReadOnlyNormalizesExactIntegralRanges() {
+        fun read(value: String): String {
+            val call = Message.Tool.Call("range", "Read",
+                """{"file_path":"Example.java","offset":$value,"limit":"100.0"}""", ResponseMetaInfo.Empty)
+            return prepareToolCall(call).content
+        }
+        for (value in listOf("196", "196.0", "\"196.0\"", "\"196\"")) {
+            assertThat(read(value)).isEqualTo("""{"file_path":"Example.java","offset":196,"limit":100}""")
+        }
+        for (value in listOf("1.5", "\"0.05\"", "0", "-1", "true", "2147483648", "\"NaN\"")) {
+            assertThat(read(value)).isEqualTo("{}")
+        }
+    }
+
+    fun testExploreMixedValidationPreservesReadAndStopsInvalidOnlyRounds() {
+        val file = File(requireNotNull(project.basePath), "Example.java").apply {
+            writeText((1..300).joinToString("\n") { "line-$it" })
+        }
+        val session = "checked-tool-calls"
+        val executor = object : PromptExecutor() {
+            var requests = 0
+            override suspend fun execute(
+                prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>
+            ): List<Message.Response> {
+                fun call(id: String, name: String, args: String) =
+                    Message.Tool.Call(id, name, args, ResponseMetaInfo.Empty)
+                fun todo() = call("todo-$requests", "TodoWrite",
+                    """{"todos":[{"title":"PRIVATE_MARKER","content":"x","activeForm":"doing"}]}""")
+                return when (++requests) {
+                    1 -> listOf(
+                        todo(),
+                        call("read", "Read", """{"file_path":"Example.java","offset":"196.0","limit":"100.0"}"""),
+                        call("scope", "IntelliJSearch", """{"pattern":"PRIVATE_MARKER","scope":"invalid"}""")
+                    )
+                    2 -> {
+                        val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                        assertThat(results.map { it.id }).containsExactly("todo-1", "read", "scope")
+                        assertThat(results[0].content).contains("status", "No tasks changed")
+                        assertThat(results[1].content).contains("line-196", "line-295").doesNotContain("line-195", "line-296")
+                        assertThat(results[2].content).contains("scope")
+                        assertThat(prompt.messages.joinToString { it.content }).doesNotContain("PRIVATE_MARKER")
+                        listOf(todo())
+                    }
+                    3 -> listOf(todo())
+                    else -> error("Invalid-only turns must stop")
+                }
+            }
+            override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                error("Unexpected streaming request")
+            override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                error("Unexpected moderation request")
+            override fun close() = Unit
+        }
+        val install: GraphAIAgent.FeatureContext.() -> Unit = {}
+        val child = AgentFactory::class.java.declaredMethods.single { it.name == "createExploreAgent" }
+            .apply { isAccessible = true }
+            .invoke(AgentFactory, project, session, null, install, null,
+                setOf(SubagentTool.READ, SubagentTool.TODO_WRITE, SubagentTool.INTELLIJ_SEARCH),
+                executor, fixtureModel(), null, HookManager(project)) as GraphAIAgent<String, String>
+        try {
+            val output = runBlocking { withTimeout(10_000) { child.run("Inspect the example.") } }
+            assertThat(output).startsWith("Incomplete: repeated invalid").contains("line-196")
+            assertThat(executor.requests).isEqualTo(3)
+        } finally {
+            runBlocking { child.close() }
+            ToolRunContext.cleanupSession(session)
+        }
+    }
+
+    fun testExploreOverlappingSearchesAndBoundedResults() {
+        val budget = ExploreBudget()
+        val args = ai.koog.serialization.JSONObject(emptyMap())
+        fun search(query: String, matches: String) = ai.koog.agents.core.environment.ReceivedToolResult(
+            query, "IntelliJSearch", args, "Search", "Pattern: $query\nTotal matches: $matches",
+            ai.koog.agents.core.environment.ToolResultKind.Success, args
+        )
+        for (query in listOf("pom", "pom.xml", "xml")) {
+            assertThat(budget.beforeRequest(1000, 8192)).isNull()
+            budget.collect(listOf(search(query, "1\nmodule/pom.xml")))
+        }
+        assertThat(budget.beforeRequest(1000, 8192)?.single()?.content)
+            .startsWith("Incomplete:").contains("module/pom.xml")
+        val different = ExploreBudget()
+        val large = (1..8).map { search("match-$it", "1\n" + "a".repeat(6000)) }
+        val bounded = different.collect(large)
+        assertThat(bounded.map { it.id }).isEqualTo(large.map { it.id })
+        assertThat(bounded.sumOf { it.content.length }).isLessThanOrEqualTo(24_000)
+        assertThat(bounded.first().content).contains("Explore excerpt")
+        repeat(3) { different.collect(listOf(search("other-$it", "0"))) }
+        assertThat(different.beforeRequest(10, 8192)).isNull()
+    }
+
+    fun testExploreLimitsBoundFreshBatchesRoundsAndRepeatedContext() {
+        fun read(line: Int) = Message.Tool.Call(
+            "id-$line", "Read", """{"file_path":"Main.java","offset":$line,"limit":1}""", ResponseMetaInfo.Empty
+        )
+        val calls = ExploreBudget()
+        repeat(3) { round ->
+            assertThat(calls.select((1..8).map { read(round * 8 + it) }, 100)).hasSize(8)
+        }
+        assertThat(calls.select(listOf(read(25)), 12).single().content).startsWith("Incomplete:")
+        val rounds = ExploreBudget()
+        repeat(12) { assertThat(rounds.select(listOf(read(it + 1)), 10).single()).isInstanceOf(Message.Tool.Call::class.java) }
+        assertThat(rounds.select(listOf(read(13)), 10).single().content).contains("tool budget")
+        assertThat(ExploreBudget().select((1..9).map(::read), 100).single().content).contains("batch")
+        val budget = ExploreBudget()
+        repeat(6) { assertThat(budget.beforeRequest(20_000, 64_000)).isNull() }
+        assertThat(budget.beforeRequest(1, 64_000)?.single()?.content).contains("cumulative")
+        assertThat(ExploreBudget().beforeRequest(4097, 4096)?.single()?.content).contains("context")
+    }
+
+    private val reviewTools = setOf("read", "intellijsearch", "diagnostics", "exit")
+
+    private fun runReview(
+        general: Boolean = false,
+        names: Set<String> = reviewTools,
+        run: suspend (GraphAIAgent<String, String>) -> String = { it.run("Review the entry point.") },
+        respond: suspend (Int, Prompt, List<ToolDescriptor>) -> List<Message.Response>
+    ): String {
+        val session = "review-" + java.util.UUID.randomUUID()
+        val executor = object : PromptExecutor() {
+            var turns = 0
+            override suspend fun execute(
+                prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>
+            ): List<Message.Response> = respond(++turns, prompt, tools)
+            override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                error("Unexpected streaming request")
+            override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                error("Unexpected moderation request")
+            override fun close() = Unit
+        }
+        val install: GraphAIAgent.FeatureContext.() -> Unit = {}
+        val method = if (general) "createGeneralPurposeAgent" else "createManualAgentWithExecutor"
+        val factory = AgentFactory::class.java.declaredMethods.single { it.name == method }
+            .apply { isAccessible = true }
+        val child = if (general) {
+            factory.invoke(AgentFactory, project, session, null, install, null,
+                SubagentTool.parse(names), executor, fixtureModel(), null, HookManager(project))
+        } else {
+            factory.invoke(AgentFactory, project, session, "Impact review", "Check the entry point.",
+                names, null, install, executor, fixtureModel(), null, HookManager(project))
+        } as GraphAIAgent<String, String>
+        try {
+            return runBlocking { withTimeout(10_000) { run(child) } }
+        } finally {
+            runBlocking { child.close() }
+            ToolRunContext.cleanupSession(session)
+        }
+    }
+
+    private fun reviewRead(turn: Int) = Message.Tool.Call(
+        "read-$turn", "Read", """{"file_path":"Entry.java"}""", ResponseMetaInfo.Empty
+    )
+
+    private fun assertDuplicateReviewStops(general: Boolean) {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        var requests = 0
+        val output = runReview(general) { turn, _, tools ->
+            requests++
+            assertThat(tools.map { it.name }).contains("Read", "IntelliJSearch", "Diagnostics")
+                .doesNotContain("Edit", "Write")
+            if (turn <= 2) listOf(reviewRead(turn))
+            else listOf(Message.Assistant("Repeated work continued", ResponseMetaInfo.Empty))
+        }
+        assertThat(requests).isEqualTo(2)
+        assertThat(output).startsWith("Incomplete:").contains("Entry.java", "class Entry")
+    }
+
+    fun testManualReadOnlyReviewStopsDuplicates() = assertDuplicateReviewStops(false)
+
+    fun testGeneralReadOnlyReviewStopsDuplicates() = assertDuplicateReviewStops(true)
+
+    fun testReadOnlyReviewFinishesWithFreshFindings() {
+        val root = requireNotNull(project.basePath)
+        File(root, "Entry.java").writeText("class Entry extends Base {}")
+        File(root, "Base.java").writeText("class Base {}")
+        for (general in listOf(false, true)) {
+            val output = runReview(general) { turn, prompt, _ ->
+                when (turn) {
+                    1 -> listOf(reviewRead(turn))
+                    2 -> listOf(Message.Tool.Call("base", "Read", """{"file_path":"Base.java"}""", ResponseMetaInfo.Empty))
+                    3 -> {
+                        val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                        assertThat(results.map { it.id }).containsExactly("read-1", "base")
+                        assertThat(results[0].content).contains("extends Base")
+                        assertThat(results[1].content).contains("class Base")
+                        listOf(Message.Assistant("Entry extends Base", ResponseMetaInfo.Empty))
+                    }
+                    else -> error("Unexpected additional turn")
+                }
+            }
+            assertThat(output).isEqualTo("Entry extends Base")
+        }
+    }
+
+    fun testReadOnlyReviewStopsInvalidDiagnosticsWithPriorEvidence() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        for (general in listOf(false, true)) {
+            val output = runReview(general) { turn, prompt, _ ->
+                assertThat(prompt.messages.joinToString { it.content }).doesNotContain("PRIVATE_MARKER")
+                when (turn) {
+                    1 -> listOf(reviewRead(turn))
+                    2, 3 -> {
+                        if (turn == 3) {
+                            assertThat(prompt.messages.filterIsInstance<Message.Tool.Result>().last().content)
+                                .contains("Diagnostics requires", "errors_only")
+                        }
+                        listOf(Message.Tool.Call("bad-$turn", "Diagnostics",
+                            """{"file_path":"PRIVATE_MARKER","filter":"unsupported"}""", ResponseMetaInfo.Empty))
+                    }
+                    else -> error("Invalid calls should have stopped")
+                }
+            }
+            assertThat(output).startsWith("Incomplete: repeated invalid").contains("class Entry")
+                .doesNotContain("PRIVATE_MARKER")
+        }
+    }
+
+    fun testReadOnlyDiagnosticsDistinguishesFiltersAndKeepsEvidence() {
+        val budget = ExploreBudget()
+        fun diagnostics(id: String, extra: String) = Message.Tool.Call(
+            id, "Diagnostics", """{"file_path":"Entry.java"$extra}""", ResponseMetaInfo.Empty
+        )
+        val first = diagnostics("first", "")
+        val same = diagnostics("duplicate", ""","filter":"errors_only"""")
+        val all = diagnostics("all", ""","filter":"all"""")
+        assertThat(budget.select(listOf(first, same, all), 10)).containsExactly(first, all)
+        val args = ai.koog.serialization.JSONObject(emptyMap())
+        budget.collect(listOf(ai.koog.agents.core.environment.ReceivedToolResult(
+            "first", "Diagnostics", args, "Diagnostics", "Line 2 missing symbol",
+            ai.koog.agents.core.environment.ToolResultKind.Success, args
+        )))
+        assertThat(budget.select(listOf(same), 10).single().content)
+            .startsWith("Incomplete:").contains("Entry.java", "Line 2 missing symbol")
+    }
+
+    fun testWriteCapableHelpersKeepRepeatedReads() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        for (general in listOf(false, true)) {
+            for (write in listOf("Edit", "Write")) {
+                val output = runReview(general, reviewTools + write.lowercase()) { turn, prompt, tools ->
+                    assertThat(tools.map { it.name }).contains(write)
+                    if (turn <= 2) listOf(reviewRead(turn))
+                    else {
+                        assertThat(prompt.messages.filterIsInstance<Message.Tool.Result>().map { it.id })
+                            .containsExactly("read-1", "read-2")
+                        listOf(Message.Assistant("Rechecked", ResponseMetaInfo.Empty))
+                    }
+                }
+                assertThat(output).isEqualTo("Rechecked")
+            }
+        }
+    }
+
+    fun testCancelManualReviewDuringFollowUp() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val output = runReview(run = { child ->
+            kotlinx.coroutines.coroutineScope {
+                val job = async { child.run("Inspect the entry point.") }
+                started.await()
+                job.cancel()
+                job.join()
+                assertThat(job.isCancelled).isTrue()
+                assertThat(stopped.isCompleted).isTrue()
+                "Cancelled"
+            }
+        }) { turn, _, _ ->
+            if (turn == 1) listOf(reviewRead(turn))
+            else try {
+                started.complete(Unit)
+                awaitCancellation()
+            } finally {
+                stopped.complete(Unit)
+            }
+        }
+        assertThat(output).isEqualTo("Cancelled")
+    }
+
+    fun testManualReadOnlyReviewHasFiniteFreshRounds() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText((1..20).joinToString("\n") { "entry-$it" })
+        val output = runReview { turn, prompt, _ ->
+            check(turn <= 13)
+            assertThat(prompt.messages.filterIsInstance<Message.Tool.Result>()).hasSize(turn - 1)
+            listOf(Message.Tool.Call("page-$turn", "Read",
+                """{"file_path":"Entry.java","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
+        }
+        assertThat(output).startsWith("Incomplete: tool budget reached")
+            .contains("entry-1", "entry-12").doesNotContain("entry-13")
     }
 
     private fun fixtureModel() = LLModel(

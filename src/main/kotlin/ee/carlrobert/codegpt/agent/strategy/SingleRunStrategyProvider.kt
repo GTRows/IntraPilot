@@ -32,6 +32,8 @@ import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
 import ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.normalizeToolArgumentsJson
+import ee.carlrobert.codegpt.agent.prepareToolCall
+import ee.carlrobert.codegpt.agent.executeCheckedTools
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
@@ -119,7 +121,9 @@ internal class SingleRunStrategyProvider(
                 }
             }
 
-            val nodeExecuteTool by nodeExecuteMultipleTools(parallelTools = true)
+            val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
+                environment.executeCheckedTools(calls)
+            }
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
                 llm.writeSession {
@@ -231,7 +235,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     stream: Boolean,
     clarificationAttempts: AtomicInteger
 ): List<Message.Response> {
-    val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config))
+    val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
     val limited = limitAgentClarifications(modelResponses, clarificationAttempts)
     val exitResponse = resolveAgentExit(limited)
     val response = exitResponse?.let(::listOf) ?: limited

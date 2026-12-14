@@ -21,6 +21,7 @@ class SimpleAgentApprovalPanel(
     details: String?,
     private val onApprove: (autoApproveSession: Boolean) -> Unit,
     private val onReject: () -> Unit,
+    private val sessionLabel: String? = null,
 ) : BorderLayoutPanel() {
 
     init {
@@ -78,12 +79,19 @@ class SimpleAgentApprovalPanel(
         actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
         actions.add(ActionLink(CodeGPTBundle.get("ui.approval.reject")) { reject() })
         content.add(actions)
+        sessionLabel?.let { label ->
+            content.add(JBPanel<JBPanel<*>>().apply {
+                isOpaque = false
+                layout = FlowLayout(FlowLayout.LEFT, 0, 2)
+                add(ActionLink(label) { approve(true) })
+            })
+        }
 
         add(content, BorderLayout.CENTER)
     }
 
     private fun approve(auto: Boolean) {
-        onApprove(false)
+        onApprove(auto)
         removeSelf()
     }
 

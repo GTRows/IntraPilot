@@ -82,6 +82,9 @@ class WriteApprovalPanel(
                 }
                 link("Reject") { reject() }
             }.topGap(TopGap.SMALL)
+            request.sessionLabel?.let { text ->
+                row { link(text) { approve(true) } }
+            }
         })
     }
 
@@ -105,7 +108,7 @@ class WriteApprovalPanel(
     override fun dispose() {}
 
     private fun approve(auto: Boolean) {
-        onApprove(false)
+        onApprove(auto)
         removeSelf()
     }
 

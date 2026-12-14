@@ -81,7 +81,7 @@ object ProxyAIAgent {
         val stream = shouldStreamCustomOpenAI(modelSelection)
         val projectInstructions = loadProjectInstructions(project.basePath, ruleSource)
         val pendingMessageQueue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
-        val hookManager = HookManager(project)
+        val hookManager = HookManager(project, events)
         val agentModel = modelSelection.llmModel
         val executor = AgentFactory.createExecutor(provider, events, selection = modelSelection)
         val linkReader = if (ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
@@ -325,7 +325,10 @@ object ProxyAIAgent {
                 tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
                 tool(TodoWriteTool(project, sessionId, hookManager))
                 if (ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()) {
-                    tool(ee.carlrobert.codegpt.agent.tools.PullRequestTool(project, sessionId, hookManager, genericApproval))
+                    tool(ee.carlrobert.codegpt.agent.tools.PullRequestTool(project, sessionId, hookManager) { title, details ->
+                        events.approveToolCall(ToolApprovalRequest(ToolApprovalType.GENERIC, title, details,
+                            operation = ee.carlrobert.codegpt.settings.agents.AgentOperation.REVIEW))
+                    })
                 }
             }
             tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))

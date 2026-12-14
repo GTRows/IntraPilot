@@ -20,6 +20,7 @@ class TodoWriteTool(
     workingDirectory = project.basePath ?: System.getProperty("user.dir"),
     name = NAME,
     description = """
+Each item must include content, activeForm and an explicit status (PENDING, IN_PROGRESS or COMPLETED). Update the list when moving to another task.
 Use this tool to create and manage a structured task list for your current coding session. This helps you track progress, organize complex tasks, and demonstrate thoroughness to the user.
 It also helps the user understand the progress of the task and overall progress of their requests.
 
@@ -61,7 +62,7 @@ NOTE that you should not use this tool if there is only one trivial task to do. 
     data class Args(
         @property:LLMDescription("Optional task title (4 words max) in imperative form (e.g., 'Fix user authentication bug')")
         val title: String = "",
-        @property:LLMDescription("The updated todo list")
+        @property:LLMDescription("The updated todo list. Every item requires content, activeForm and status.")
         val todos: List<TodoItem>
     )
 

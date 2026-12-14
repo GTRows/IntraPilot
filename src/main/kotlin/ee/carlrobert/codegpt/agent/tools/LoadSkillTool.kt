@@ -9,6 +9,9 @@ import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.settings.skills.SkillDescriptor
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,7 +21,7 @@ import kotlinx.serialization.Serializable
 class LoadSkillTool(
     private val project: Project,
     private val sessionId: String,
-    hookManager: HookManager,
+    private val hookManager: HookManager,
     private val enqueueInMainConversation: Boolean = true,
     private val approve: suspend (name: String, details: String) -> Boolean,
 ) : BaseTool<LoadSkillTool.Args, LoadSkillTool.Result>(
@@ -88,7 +91,15 @@ class LoadSkillTool(
             return Result.Error("Skill '$requested' not found. Available skills: ${available.joinToString(", ")}")
         }
 
-        if (!approve("Load skill ${skill.name} into context", "Source: ${skill.relativePath}\n${skill.description}")) {
+        val title = "Load skill ${skill.name} into context"
+        val details = "Source: ${skill.relativePath}\n${skill.description}"
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(buildLoadedSkillMessage(skill).toByteArray()).let { java.util.HexFormat.of().formatHex(it) }
+        val allowed = hookManager.agentEvents?.checkToolAccess(
+            ToolApprovalRequest(ToolApprovalType.GENERIC, title, details, operation = AgentOperation.SKILL,
+                target = skill.name, scope = skill.relativePath + ":" + fingerprint)
+        ) ?: approve(title, details)
+        if (!allowed) {
             return Result.Error("User rejected loading skill '${skill.name}'")
         }
         currentCoroutineContext().ensureActive()

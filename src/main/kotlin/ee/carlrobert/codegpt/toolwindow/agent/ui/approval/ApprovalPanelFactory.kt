@@ -27,7 +27,8 @@ object DefaultApprovalPanelFactory : ApprovalPanelFactory {
             request.title,
             request.details,
             onApprove,
-            onReject
+            onReject,
+            request.sessionLabel
         )
     }
 }

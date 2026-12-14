@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-14
+
+### Changed
+
+- Follow subagent activity and stop an individual task without cancelling the parent conversation.
+- Set project tool preferences and reuse supported approvals within a chat. Pull requests and comments still require individual confirmation.
+- Type / to discover commands and filter Agent skills in the prompt field.
+- See Usage refresh after each completed response when local tracking is enabled. Missing token reports are identified separately.
+- Keep partial findings when read-only helpers reach their limits or repeat the same work. This also applies to custom and general-purpose read-only profiles.
+- Handle whole-number decimal line ranges and invalid task, search and diagnostics arguments more reliably.
+
 ## [0.1.8] - 2026-12-14
 
 ### Changed

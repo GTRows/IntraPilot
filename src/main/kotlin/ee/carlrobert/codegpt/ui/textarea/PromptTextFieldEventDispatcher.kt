@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea
 
 import com.intellij.ide.IdeEventQueue
@@ -15,9 +17,10 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.util.*
 
-class PromptTextFieldEventDispatcher(
+internal class PromptTextFieldEventDispatcher(
     private val dispatcherId: UUID,
     private val onBackSpace: () -> Unit,
+    private val slashMenu: SlashCommandMenu?,
     private val onSubmit: (KeyEvent) -> Unit
 ) : IdeEventQueue.EventDispatcher {
 
@@ -25,6 +28,7 @@ class PromptTextFieldEventDispatcher(
         if ((e is KeyEvent || e is MouseEvent) && findParent() is PromptTextField) {
             if (e is KeyEvent) {
                 if (e.id == KeyEvent.KEY_PRESSED) {
+                    if (slashMenu?.handleKey(e) == true) return true
                     when (e.keyCode) {
                         KeyEvent.VK_BACK_SPACE -> {
                             if (!handleBackspace(e)) {

@@ -8,7 +8,6 @@ import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.session.AIAgentLLMWriteSession
 import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
 import ai.koog.agents.core.dsl.extension.onMultipleAssistantMessages
 import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
 import ai.koog.agents.core.environment.ReceivedToolResult
@@ -135,6 +134,25 @@ object AgentFactory {
         val executor = createExecutor(provider, selection = modelSelection)
         val agentModel = modelSelection?.llmModel ?: service<ModelSettings>().getAgentModel()
 
+        return createManualAgentWithExecutor(
+            project, sessionId, title, behavior, toolNames, approveToolCall, installHandler,
+            executor, agentModel, tokenCounter, hookManager
+        )
+    }
+
+    private fun createManualAgentWithExecutor(
+        project: Project,
+        sessionId: String,
+        title: String,
+        behavior: String,
+        toolNames: Set<String>,
+        approveToolCall: (suspend (name: String, details: String) -> Boolean)?,
+        installHandler: GraphAIAgent.FeatureContext.() -> Unit,
+        executor: PromptExecutor,
+        agentModel: LLModel,
+        tokenCounter: AtomicLong?,
+        hookManager: HookManager
+    ): AIAgent<String, String> {
         val selected = SubagentTool.parse(toolNames)
         val registry = createToolRegistry(
             project,
@@ -147,14 +165,14 @@ object AgentFactory {
 
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, selected),
             agentConfig = AIAgentConfig(
                 prompt = prompt("manual-agent") {
                     system(
                         """
                         You are a user-defined subagent named "$title".
 
-                        ${getEnvironmentInfo(project)}${behaviorSection(behavior)}${
+                        ${getEnvironmentInfo(project)}${behaviorSection(behavior)}${reviewGuidance(selected)}${
                             skillsSection(
                                 project
                             )
@@ -271,14 +289,14 @@ object AgentFactory {
         val selectedTools = toolOverrides ?: SubagentTool.entries.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("general-agent") {
                     system(
                         """
                         You are a general-purpose coding subagent operating inside a JetBrains IDE. You are invoked by a main agent to execute concrete steps. Work efficiently, call tools decisively, and keep messages concise and action-oriented.
 
-                        ${getEnvironmentInfo(project)}${behaviorSection(extraBehavior)}${
+                        ${getEnvironmentInfo(project)}${behaviorSection(extraBehavior)}${reviewGuidance(selectedTools)}${
                             skillsSection(
                                 project
                             )
@@ -349,7 +367,7 @@ object AgentFactory {
         val selectedTools = (toolOverrides ?: SubagentTool.readOnly.toSet()).filterNot { it.isWrite }.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("explore-agent") {
                     system(
@@ -370,14 +388,11 @@ object AgentFactory {
                         - Use IntelliJSearch for file and symbol names, or use mode "text" to find literal text in files.
 
                         # Exploration Workflow
-                        - Initial scan: read key config/entry files in parallel; map structure.
-                        - Deep dive: run targeted searches and reads in parallel for related components.
-                        - Summarize: synthesize findings with concrete references; use TodoWrite to capture a brief outline of insights.
-
-                        # Good Practices
-                        - Prefer breadth-first sampling before deep dives.
-                        - Keep results actionable, with clear file paths and line references.
-                        - Stop when the question is fully answered or sufficient context is gathered; otherwise continue exploration.
+                        - Stay within the assigned root. A parent manifest does not require exploring every nested project.
+                        - Read the requested manifest and entry points directly. Scope searches with path and use small line ranges.
+                        - Reuse earlier results. Never repeat a read or search verbatim. Change the range only for missing evidence.
+                        - Use at most 8 calls per batch, 24 calls and 12 tool rounds in total. Summarize early with file and line references.
+                        - If blocked, report partial findings and what remains unknown instead of widening the task.
                         """.trimIndent()
                     )
                 },
@@ -422,35 +437,42 @@ object AgentFactory {
 
     private fun singleRunWithParallelAbility(
         executor: PromptExecutor,
-        tokenCounter: AtomicLong?
+        tokenCounter: AtomicLong?,
+        selectedTools: Set<SubagentTool>
     ) = strategy<String, String>("subagent_single_run_sequential") {
+        val explore = if (selectedTools.isReadOnly()) ExploreBudget() else null
         val nodeCallLLM by node<String, List<Message.Response>> { input ->
             llm.writeSession {
                 appendPrompt { user(input) }
-                tokenCounter?.addAndGet(tokenizer().tokenCountFor(prompt).toLong())
                 val responses =
                     requestResponses(
                         executor,
                         config,
                         { appendPrompt { message(it) } },
-                        tokenCounter
+                        { tokenizer().tokenCountFor(it).toLong() },
+                        tokenCounter,
+                        explore
                     )
                 responses
             }
         }
-        val nodeExecuteTool by nodeExecuteMultipleTools(parallelTools = true)
+        val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
+            environment.executeCheckedTools(calls)
+        }
         val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>> { results ->
             llm.writeSession {
+                val bounded = explore?.collect(results) ?: results
                 appendPrompt {
-                    results.forEach { tool { result(it) } }
+                    bounded.forEach { tool { result(it) } }
                 }
-                tokenCounter?.addAndGet(tokenizer().tokenCountFor(prompt).toLong())
                 val responses =
                     requestResponses(
                         executor,
                         config,
                         { appendPrompt { message(it) } },
-                        tokenCounter
+                        { tokenizer().tokenCountFor(it).toLong() },
+                        tokenCounter,
+                        explore
                     )
                 responses
             }
@@ -479,15 +501,26 @@ object AgentFactory {
         executor: PromptExecutor,
         config: AIAgentConfig,
         appendResponse: (Message.Response) -> Unit,
-        tokenCounter: AtomicLong?
+        countInput: suspend (Prompt) -> Long,
+        tokenCounter: AtomicLong?,
+        explore: ExploreBudget?
     ): List<Message.Response> {
         val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
+        if (explore != null || tokenCounter != null) {
+            val input = countInput(preparedPrompt)
+            val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
+            explore?.beforeRequest(input, available)?.let { return it }
+            tokenCounter?.addAndGet(input)
+        }
         val modelResponses = discardPrematureAgentExit(executor.execute(preparedPrompt, model, tools))
         val responses = resolveAgentExit(modelResponses)?.let(::listOf) ?: modelResponses
         val appendableResponses = appendableResponses(responses, model.provider)
-        appendableResponses.forEach(appendResponse)
-        tokenCounter?.addAndGet(countResponseTokens(appendableResponses))
-        return appendableResponses
+        val output = countResponseTokens(appendableResponses)
+        tokenCounter?.addAndGet(output)
+        val prepared = appendableResponses.map(::prepareToolCall)
+        val selected = explore?.select(prepared, output) ?: prepared
+        selected.forEach(appendResponse)
+        return selected
     }
 
     private fun appendableResponses(
@@ -606,6 +639,15 @@ object AgentFactory {
                 ShellCommandConfirmation.Approved
             }
         }
+    }
+
+    private fun Set<SubagentTool>.isReadOnly() = none { it.isWrite }
+
+    private fun reviewGuidance(tools: Set<SubagentTool>): String {
+        if (!tools.isReadOnly()) return ""
+        return "\nRead-only review. Use only available tools. Avoid duplicate requests. " +
+                "Use at most 8 calls per batch, 24 calls and 12 tool rounds in total. " +
+                "Summarize early with file and line references and identify unresolved questions."
     }
 
     private fun behaviorSection(behavior: String?): String {

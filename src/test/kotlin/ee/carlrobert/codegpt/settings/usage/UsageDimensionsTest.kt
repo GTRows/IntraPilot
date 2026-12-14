@@ -9,6 +9,26 @@ import kotlin.test.assertTrue
 
 class UsageDimensionsTest {
     @Test
+    fun recordsNotifyOnlyAfterUpdatingAllCountsAndWhileSubscribed() {
+        val history = UsageHistory()
+        val totals = mutableListOf<Long>()
+        val remove = history.onResponse {
+            val state = history.getState()
+            assertEquals(state.days.single().responses, state.dimensions.sumOf { it.usage.responses })
+            totals.add(state.days.single().totalTokens)
+        }
+        val today = LocalDate.now()
+        history.record(today, 10, 10, 20)
+        history.setPreferences(true, false)
+        history.record(today, 2, 5, null, "fixture", FeatureType.CHAT)
+        history.record(today, null, null, null, "fixture", FeatureType.AGENT)
+        remove()
+        history.record(today, 1, 1, 2)
+        assertEquals(listOf(7L, 7L), totals)
+        assertEquals(9L, history.getState().days.single().totalTokens)
+    }
+
+    @Test
     fun dimensionsPreserveLegacyTotalsAndMissingCounts() {
         val day = LocalDate.of(2026, 1, 15)
         val history = UsageHistory()

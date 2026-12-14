@@ -18,6 +18,8 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.SwingUtilities
 import javax.swing.ButtonGroup
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -37,7 +39,7 @@ class UsageConfigurable : Configurable {
 
     override fun getDisplayName() = CodeGPTBundle.get("settings.navigation.usage")
 
-    override fun createComponent(): JComponent = UsagePanel(history).also {
+    override fun createComponent(): JComponent = panel ?: UsagePanel(history).also {
         panel = it
         reset()
     }
@@ -45,7 +47,10 @@ class UsageConfigurable : Configurable {
     override fun isModified(): Boolean = panel?.preferences()?.let { it != history.preferences() } ?: false
 
     override fun apply() {
-        panel?.preferences()?.let { history.setPreferences(it.tracking, it.streamUsage) }
+        panel?.preferences()?.let {
+            history.setPreferences(it.tracking, it.streamUsage)
+            panel?.reset(it)
+        }
     }
 
     override fun reset() {
@@ -53,6 +58,7 @@ class UsageConfigurable : Configurable {
     }
 
     override fun disposeUIResources() {
+        panel?.dispose()
         panel = null
     }
 }
@@ -73,6 +79,11 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     private val next = JButton(CodeGPTBundle.get("ui.usage.next"))
     private val todayButton = JButton(CodeGPTBundle.get("ui.usage.today"))
     private val refreshStatus = JBLabel()
+    private val recordingStatus = JBLabel()
+    private val refreshPending = AtomicBoolean()
+    private var disposed = false
+    private var lastToday = LocalDate.now(zone)
+    private val unsubscribe: () -> Unit
     private val tokens = JBLabel()
     private val responses = JBLabel()
     private val input = JBLabel()
@@ -112,13 +123,9 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         next.addActionListener { move(1) }
 
         todayButton.addActionListener { selectDate(LocalDate.now(zone)) }
-        val navigation = controls(overview, analytics)
+        val navigation = controls(overview, analytics, refreshStatus)
         val periods = controls(range, button(CodeGPTBundle.get("ui.usage.previous")) { move(-1) }, date, next, todayButton,
-            button(CodeGPTBundle.get("conversation.refreshAction.title")) {
-                refresh()
-                refreshStatus.text = CodeGPTBundle.get("ui.usage.refreshedAt",
-                    java.time.LocalTime.now(zone).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
-            }, refreshStatus)
+            button(CodeGPTBundle.get("conversation.refreshAction.title")) { refreshCurrentDate() })
         val top = JPanel(GridLayout(0, 1, 0, JBUI.scale(3))).apply {
             add(navigation)
             add(periods)
@@ -139,7 +146,6 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         }
         val collection = JPanel(GridLayout(0, 1, 0, JBUI.scale(3))).apply {
             border = JBUI.Borders.emptyLeft(4)
-            add(enabled)
             add(requestStreaming)
             add(JBLabel(CodeGPTBundle.get("ui.usage.requestStreamingCountsWhenTheConfiguredServerSupportsThem")))
             isVisible = false
@@ -150,12 +156,45 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         add(top, BorderLayout.NORTH)
         add(content, BorderLayout.CENTER)
         add(JPanel(BorderLayout(0, JBUI.scale(4))).apply {
-            add(controls(collectionToggle), BorderLayout.NORTH)
+            add(controls(enabled, collectionToggle), BorderLayout.NORTH)
             add(collection, BorderLayout.CENTER)
+            add(recordingStatus, BorderLayout.SOUTH)
         }, BorderLayout.SOUTH)
         range.addActionListener { refresh() }
         date.addChangeListener { refresh() }
+        enabled.addItemListener { updateRecordingStatus() }
+        requestStreaming.addItemListener { updateRecordingStatus() }
         showView()
+        unsubscribe = history.onResponse {
+            if (refreshPending.compareAndSet(false, true)) {
+                SwingUtilities.invokeLater {
+                    refreshPending.set(false)
+                    if (!disposed) refreshCurrentDate()
+                }
+            }
+        }
+    }
+
+    fun dispose() {
+        disposed = true
+        unsubscribe()
+    }
+
+    private fun refreshCurrentDate() {
+        val today = LocalDate.now(zone)
+        val followToday = selectedDate() == lastToday
+        lastToday = today
+        if (followToday && selectedDate() != today) selectDate(today) else refresh()
+    }
+
+    private fun updateRecordingStatus() {
+        requestStreaming.isEnabled = enabled.isSelected
+        recordingStatus.text = when {
+            preferences() != history.preferences() -> CodeGPTBundle.get("ui.usage.applyChanges")
+            !enabled.isSelected -> CodeGPTBundle.get("ui.usage.recordingOff")
+            !requestStreaming.isSelected -> CodeGPTBundle.get("ui.usage.streamCountsOff")
+            else -> CodeGPTBundle.get("ui.usage.recordingOn")
+        }
     }
 
     fun preferences() = UsagePreferences(enabled.isSelected, requestStreaming.isSelected)
@@ -163,7 +202,8 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     fun reset(preferences: UsagePreferences) {
         enabled.isSelected = preferences.tracking
         requestStreaming.isSelected = preferences.streamUsage
-        refresh()
+        updateRecordingStatus()
+        refreshCurrentDate()
     }
 
     private fun showView() {
@@ -204,6 +244,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         tokens.text = when {
             totals.responsesWithUsage > 0 -> number.format(totals.totalTokens)
             totals.responses > 0 -> CodeGPTBundle.get("ui.usage.unavailable")
+            !state.tracking -> CodeGPTBundle.get("ui.usage.disabled")
             else -> CodeGPTBundle.get("ui.usage.noActivity")
         }
         responses.text = number.format(totals.responses)
@@ -239,6 +280,8 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             }, CodeGPTBundle.get("ui.usage.date"))
         }
         graph.update(period, bins, days, selected, today)
+        refreshStatus.text = CodeGPTBundle.get("ui.usage.refreshedAt",
+            java.time.LocalTime.now(zone).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
     }
 
     private fun updateTable(entries: List<Pair<String, UsageDay>>, firstColumn: String) {

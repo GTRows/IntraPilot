@@ -1237,6 +1237,7 @@ class AgentToolWindowTabPanel(
         }
         loadingLabel.clearStage()
         clearQueuedMessages()
+        eventHandler.clearSessionGrants()
         eventHandler.resetForNewSubmission()
         eventHandler.setCurrentRollbackRunId(null)
         userInputPanel.setStopEnabled(false)

@@ -18,6 +18,9 @@ import ee.carlrobert.codegpt.agent.history.CheckpointRef
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.agent.tools.*
 import ee.carlrobert.codegpt.completions.ToolApprovalMode
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.ChatPermissions
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.*
@@ -60,6 +63,9 @@ class AgentEventHandler(
     companion object {
         val logger: Logger = thisLogger()
     }
+
+    private val chatPermissions = ChatPermissions(project)
+    fun clearSessionGrants() = chatPermissions.clear()
 
     private val mainToolCards = ConcurrentHashMap<String, ToolCallCard>()
     private val pendingToolOutput = ConcurrentHashMap<String, MutableList<ToolOutputLine>>()
@@ -310,42 +316,54 @@ class AgentEventHandler(
         }
     }
 
-    override suspend fun approveToolCall(request: ToolApprovalRequest): Boolean {
-        val isWrite = request.type == ToolApprovalType.WRITE
-        val isEdit = request.type == ToolApprovalType.EDIT
+    override suspend fun checkToolAccess(request: ToolApprovalRequest) = approveToolCall(request)
 
-        if (isWrite || isEdit || request.type == ToolApprovalType.GENERIC) {
-            if ((isWrite && request.payload !is WritePayload) || (isEdit && request.payload !is EditPayload)) return false
-            val deferred = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
-            logger.debug("Enqueueing captured file approval for session=$sessionId type=${request.type}")
-            runInEdt {
-                if (!deferred.isCompleted) {
-                    approvalQueue.addLast(ApprovalRequest(request, deferred))
-                    maybeShowNextApproval()
+    override suspend fun approveToolCall(request: ToolApprovalRequest): Boolean {
+        if (request.type == ToolApprovalType.BASH ||
+            request.type == ToolApprovalType.WRITE && request.payload !is WritePayload ||
+            request.type == ToolApprovalType.EDIT && request.payload !is EditPayload) return false
+        val deferred = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
+        try {
+            request.operation?.let { op ->
+                request.policy = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    project.service<ProxyAISettingsService>().permissionFor(op.tool, request.target)
                 }
             }
-            return try { deferred.await() } finally {
-                deferred.cancel()
-                ApplicationManager.getApplication().invokeLater {
-                    approvalQueue.removeAll { it.deferred === deferred }
-                    if (currentApproval?.deferred === deferred) {
-                        currentApproval = null
-                        clearApprovalContainer()
+            runInEdt {
+                if (!deferred.isCompleted) {
+                    val entry = ApprovalRequest(request, deferred)
+                    if (!resolvePreference(entry)) {
+                        approvalQueue.addLast(entry)
+                        request.parentTaskId?.let { subagentRunView?.waitingForApproval(it, true) }
                         maybeShowNextApproval()
                     }
                 }
             }
+            return deferred.await()
+        } finally {
+            deferred.cancel()
+            ApplicationManager.getApplication().invokeLater {
+                approvalQueue.removeAll { it.deferred === deferred }
+                if (currentApproval?.deferred === deferred) {
+                    currentApproval = null
+                    clearApprovalContainer()
+                    maybeShowNextApproval()
+                }
+                request.parentTaskId?.let { id ->
+                    if (currentApproval?.model?.parentTaskId != id && approvalQueue.none { it.model.parentTaskId == id }) {
+                        subagentRunView?.waitingForApproval(id, false)
+                    }
+                }
+            }
         }
+    }
 
-        val decision = CompletableDeferred<Boolean>()
-        logger.debug(
-            "Enqueueing agent approval for session=$sessionId type=${request.type} title=${request.title.logPreview()} payload=${request.payload.logSummary()}"
-        )
-        runInEdt {
-            approvalQueue.addLast(ApprovalRequest(request, decision))
-            maybeShowNextApproval()
-        }
-        return decision.await()
+    private fun resolvePreference(entry: ApprovalRequest): Boolean {
+        if (entry.deferred.isCompleted) return true
+        val choice = chatPermissions.decide(entry.model)
+        if (choice == AgentChoice.ASK) return false
+        entry.deferred.complete(choice == AgentChoice.ALLOW)
+        return true
     }
 
     override suspend fun askUserQuestions(
@@ -454,6 +472,9 @@ class AgentEventHandler(
                 val bgId = (uiResult as? BashTool.Result)?.bashId
                 if (bgId == null) {
                     mainToolCards.remove(keyFor(id))
+                    if (mainToolCards.isEmpty() && currentApproval == null && currentQuestion == null) {
+                        showLoading(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
+                    }
                 } else {
                     monitorBackgroundProcessOutput(bgId, id) {
                         runInEdt {
@@ -464,6 +485,10 @@ class AgentEventHandler(
             }
             requestUiRefresh()
         }
+    }
+
+    override fun onSubAgentControl(parentId: String, stop: (() -> Unit)?, tokens: () -> Long) {
+        runInEdt { subagentRunView?.control(parentId, stop, tokens) }
     }
 
     override fun onSubAgentStarted(parentId: String) {
@@ -549,6 +574,7 @@ class AgentEventHandler(
         val key = keyFor(id)
         val existingCard = mainToolCards[key]
         if (existingCard == null) {
+            showLoading("Running " + toolName.take(48))
             val card = ToolCallCard(project, toolName, uiArgs)
             mainToolCards[key] = card
             currentResponseBody?.addToolStatusPanel(card)
@@ -652,17 +678,15 @@ class AgentEventHandler(
 
     private fun maybeShowNextApproval() {
         if (currentApproval != null || currentQuestion != null) return
-        while (approvalQueue.firstOrNull()?.deferred?.isCompleted == true) approvalQueue.pollFirst()
+        while (approvalQueue.firstOrNull()?.let(::resolvePreference) == true) approvalQueue.pollFirst()
         val next = approvalQueue.pollFirst() ?: run {
             clearApprovalContainer()
             maybeShowNextQuestion()
             return
         }
 
-        val contentManager = project.service<AgentToolWindowContentManager>()
-
-
         currentApproval = next
+        showLoading("Waiting for approval")
         if (next.model.type == ToolApprovalType.EDIT) {
             updateEditToolCardPreview(next.model)
         }
@@ -677,35 +701,23 @@ class AgentEventHandler(
                 .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.APPROVAL)
         }
 
-        val panel = DefaultApprovalPanelFactory.create(
-            project,
-            next.model,
-            onApprove = { auto ->
-
-
-                logger.debug(
-                    "Approved agent approval for session=$sessionId type=${next.model.type} auto=$auto title=${next.model.title.logPreview()}"
-                )
-                next.deferred.complete(true)
-                currentApproval = null
-                clearApprovalContainer()
-                runCatching {
-                    project.service<AgentToolWindowContentManager>()
-                        .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
-                }
-                maybeShowNextApproval()
-            },
-            onReject = {
-                logger.debug(
-                    "Rejected agent approval for session=$sessionId type=${next.model.type} title=${next.model.title.logPreview()}"
-                )
-                project.service<AgentService>().cancelCurrentRun(sessionId)
-                next.deferred.complete(false)
-                currentApproval = null
-                clearApprovalContainer()
-
-                handleDone()
+        fun respond(approved: Boolean, remember: Boolean = false) {
+            if (currentApproval !== next || !next.deferred.complete(approved)) return
+            if (approved && remember) chatPermissions.remember(next.model)
+            showLoading(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
+            currentApproval = null
+            clearApprovalContainer()
+            runCatching {
+                project.service<AgentToolWindowContentManager>()
+                    .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
             }
+            maybeShowNextApproval()
+        }
+
+        val panel = DefaultApprovalPanelFactory.create(
+            project, next.model,
+            onApprove = { remember -> respond(true, remember) },
+            onReject = { respond(false) }
         )
         approvalContainer.removeAll()
         panel.alignmentX = Component.LEFT_ALIGNMENT
@@ -717,9 +729,10 @@ class AgentEventHandler(
         if (toolApprovalMode == ToolApprovalMode.REQUIRE_APPROVAL &&
             !ApplicationManager.getApplication().isHeadlessEnvironment) {
             try {
+                val sessionAction = next.model.sessionLabel?.let { label -> label to { respond(true, true) } }
                 when (val payload = next.model.payload) {
-                    is WritePayload -> agentApprovalManager.openWriteApprovalDiff(payload, next.deferred)
-                    is EditPayload -> agentApprovalManager.openEditApprovalDiff(payload, next.deferred)
+                    is WritePayload -> agentApprovalManager.openWriteApprovalDiff(payload, next.deferred, sessionAction)
+                    is EditPayload -> agentApprovalManager.openEditApprovalDiff(payload, next.deferred, sessionAction)
                     else -> Unit
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -848,6 +861,16 @@ class AgentEventHandler(
             view.refresh()
         }
 
+        fun control(id: String, stop: (() -> Unit)?, tokens: () -> Long) {
+            vm.control(id, stop, tokens)
+            view.refresh()
+        }
+
+        fun waitingForApproval(id: String, waiting: Boolean) {
+            vm.waitingForApproval(id, waiting)
+            view.refresh()
+        }
+
         fun markTaskStarted(id: String) {
             vm.markTaskStarted(id)
             view.refresh()
@@ -879,6 +902,9 @@ class AgentEventHandler(
 
     override fun dispose() {
         clearApprovalContainer()
+        clearSessionGrants()
+        currentApproval?.deferred?.cancel()
+        approvalQueue.forEach { it.deferred.cancel() }
         serviceScope.dispose()
         agentApprovalManager.dispose()
         mainToolCards.clear()

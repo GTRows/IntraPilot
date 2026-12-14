@@ -110,7 +110,17 @@ class IntelliJSearchTool(
             "Use 'names' for symbols, 'text' for literal file contents, or 'callers' for references to an exact Java method name"
         )
         val mode: String = "names"
-    )
+    ) {
+        internal fun validationError(): String? = when {
+            pattern.isBlank() || pattern.length > MAX_CONTEXT_CHARS -> "Search pattern must contain 1 to 200 characters."
+            mode.lowercase() !in setOf("names", "text", "callers") -> "Search mode must be 'names', 'text', or 'callers'."
+            scope != null && scope.lowercase() !in setOf("project", "module", "directory", "file") ->
+                "Search scope must be 'project', 'module', 'directory', or 'file'."
+            (path != null && path.isBlank()) || (scope?.lowercase() in setOf("directory", "file") && path == null) ->
+                "Provide a project-relative path for this search."
+            else -> null
+        }
+    }
 
     @Serializable
     data class Result(
@@ -133,18 +143,16 @@ class IntelliJSearchTool(
     override suspend fun doExecute(args: Args): Result {
         try {
             currentCoroutineContext().ensureActive()
-            require(args.pattern.isNotBlank() && args.pattern.length <= MAX_CONTEXT_CHARS) {
-                "Search pattern must contain 1 to 200 characters."
-            }
+            args.validationError()?.let { return failedSearch(it) }
             val mode = args.mode.lowercase()
-            require(mode in setOf("names", "text", "callers")) {
-                "Search mode must be 'names', 'text', or 'callers'."
-            }
             val maxResults = (args.limit ?: 10).coerceIn(1, 50)
             val matches = withTimeout(5.seconds) {
                 withContext(Dispatchers.IO) {
                     ProgressManager.checkCanceled()
-                    val target = args.path?.let { requireNotNull(resolvePath(it)) { "Search path was not found." } }
+                    val target = args.path?.let { resolvePath(it) }
+                    if (args.path != null && target == null) return@withContext null
+                    if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
+                    if (args.scope.equals("directory", true) && target?.isDirectory != true) return@withContext null
                     val searchContext = currentCoroutineContext()
                     val checkCancelled = {
                         searchContext.ensureActive()
@@ -170,6 +178,7 @@ class IntelliJSearchTool(
                     }
                 }
             }
+            if (matches == null) return failedSearch("Check the project path and the file or directory scope.")
             val output = formatOutput(matches, args)
 
             return Result(
@@ -189,16 +198,12 @@ class IntelliJSearchTool(
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (e: Exception) {
-            return Result(
-                pattern = args.pattern,
-                scope = args.scope ?: "project",
-                totalMatches = 0,
-                matches = emptyList(),
-                output = "Search failed: ${e.message}"
-            )
+        } catch (_: Exception) {
+            return failedSearch("Check the search pattern and project scope.")
         }
     }
+
+    private fun failedSearch(reason: String) = Result("", "", 0, emptyList(), "Search failed: $reason")
 
     override fun createDeniedResult(
         originalArgs: Args,
@@ -215,12 +220,7 @@ class IntelliJSearchTool(
 
     private fun createSearchScope(args: Args, target: VirtualFile?): GlobalSearchScope {
         val scope = args.scope?.lowercase()
-        require(scope == null || scope in setOf("project", "module", "directory", "file", "all", "everything", "anywhere")) {
-            "Search scope must be 'project', 'module', 'directory', or 'file'."
-        }
         if (target != null) {
-            require(scope != "file" || !target.isDirectory) { "Search path must be a file." }
-            require(scope != "directory" || target.isDirectory) { "Search path must be a directory." }
             return if (target.isDirectory) {
                 GlobalSearchScopesCore.directoriesScope(project, true, target)
             } else {
@@ -229,7 +229,7 @@ class IntelliJSearchTool(
         }
 
         return when (scope) {
-            "directory", "file" -> error("Search path is required.")
+            "directory", "file" -> GlobalSearchScope.EMPTY_SCOPE
             "module" -> {
                 val access = ProjectFileAccess(project.basePath)
                 val roots = ProjectRootManager.getInstance(project).contentRoots.filter { root ->
@@ -239,7 +239,8 @@ class IntelliJSearchTool(
                 GlobalSearchScopesCore.directoriesScope(project, true, *roots)
             }
 
-            else -> GlobalSearchScope.projectScope(project)
+            null, "project" -> GlobalSearchScope.projectScope(project)
+            else -> GlobalSearchScope.EMPTY_SCOPE
         }
     }
 

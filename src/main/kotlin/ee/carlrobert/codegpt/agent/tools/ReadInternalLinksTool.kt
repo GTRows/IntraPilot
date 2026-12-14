@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class ReadInternalLinksTool(
     project: Project,
     sessionId: String,
-    hookManager: HookManager,
+    private val hookManager: HookManager,
     private val read: suspend (IntegrationLink) -> String = IntegrationReader::readLink
 ) : BaseTool<ReadInternalLinksTool.Args, String>(
     name = "ReadInternalLinks",
@@ -51,6 +51,15 @@ internal class ReadInternalLinksTool(
         }
         if (request.links.size > IntegrationReader.MAX_LINKS) {
             return "No links read. Ask the user to send at most ${IntegrationReader.MAX_LINKS} links at a time."
+        }
+        val operation = ee.carlrobert.codegpt.settings.agents.AgentOperation.LINKS
+        val requestAccess = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
+            ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,
+            operation.label, "Read ${request.links.size} links submitted in this message?",
+            operation = operation
+        )
+        if (hookManager.agentEvents?.checkToolAccess(requestAccess) == false) {
+            return "Internal link read denied. Do not retry."
         }
         return try {
             IntegrationReader.previewLinks(request.links, read)

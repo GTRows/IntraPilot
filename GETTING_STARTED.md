@@ -11,6 +11,17 @@ IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the
 
 Interactive model connections use IntelliJ IDEA server certificate settings. If you enable automatic acceptance of untrusted certificates in the IDE, a forged certificate for the same hostname could be accepted. Use a trusted organizational certificate authority and keep automatic acceptance disabled where possible.
 
+## Local usage
+
+In **Settings > Tools > IntraPilot > Usage**, select **Record local token usage**
+and click **Apply**. Recording is off by default and only covers future responses.
+The open view updates when a response completes. Counts are local to this IDE
+profile. The panel shows response counts even when token numbers are unavailable.
+
+For compatible streaming servers, open **Collection settings**, select **Request
+token counts in streaming responses** and apply. An explicit value for
+`stream_options.include_usage` in the connection body takes precedence.
+
 ## Inline help and Autocomplete
 
 By default, select code in the editor and click **IntraPilot** in the selection toolbar to open inline help. Enter your instructions and submit when ready. This uses the approved model selected for **Inline Edit**.
@@ -25,14 +36,43 @@ A request can include prompts, code, file references, and tool results relevant 
 
 Add UTF-8 Markdown files to `.intrapilot/commands/` at the project root. Use a lowercase filename such as `test-plan.md` and write the prompt as the file body. Use `{{arguments}}` wherever the command should insert user-entered text.
 
-In Chat or Agent, type `/` in an empty draft and choose a **Project command**. If the template includes arguments, enter them when prompted. The command opens as editable draft text. Review it before selecting Send. Agent Skills remain available in the same menu.
+In an empty Chat or Agent draft, type `/` to see project commands above the input.
+Agent also lists built-in and project skills. Type a prefix to filter the list,
+then click a row or use Up/Down and Tab or Enter. Esc closes the list.
+Choosing a skill inserts its name with a space for your instructions.
+Choosing a project command expands its template into an editable draft and
+asks for arguments if needed. Neither action sends a message.
 
 ## Read-only Agent planning
 
 Select **New Plan** in the Agent toolbar. This temporary session can inspect the
 project and ask questions. To turn the completed plan into implementation
 instructions, select **Use Plan in Agent**. Edit the draft in the new Agent tab
-and select Send. Proposed edits remain subject to the normal diff approval.
+and select Send. The new Agent tab uses your project preferences, without
+inheriting temporary approvals from the previous tab.
+
+## Agent permissions and subagents
+
+Open **Settings > Tools > IntraPilot > Agent**. Choose **Ask**, **Always allow**
+or **Always deny** for each tool category, then apply the changes. The IDE
+stores these preferences locally for the current project. **Defaults** restores
+the usual prompts for skill loading and file changes. **Allow all eligible**
+can let the Agent and its subagents edit or replace project files without
+showing another confirmation. Review individual choices before applying.
+
+With **Ask**, use **Accept** or **Reject** for one request. In a trusted
+project, use the chat option to allow the indicated operation for this tab.
+Edit and Write are separate grants covering eligible files in the project.
+Skill permissions are scoped to the same source and content. Closing or
+resetting the tab ends these grants. Denied operations remain blocked, and
+sensitive files such as `AGENTS.md` still require review. Creating pull
+requests and posting comments always require individual confirmation when
+enabled. These settings cannot enable a disabled integration or a new host.
+
+Active subagents show their current activity, elapsed time, tool calls and
+estimated tokens marked with `~`. Use **Stop** on a child to cancel only that
+task. Completed branches collapse. Expand them to inspect individual calls
+or use **View Content** to open the result.
 
 ## Find in a conversation
 

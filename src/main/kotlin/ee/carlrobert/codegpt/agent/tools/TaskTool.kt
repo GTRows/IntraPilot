@@ -4,6 +4,7 @@ package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.exception.AIAgentMaxNumberOfIterationsReachedException
 import ai.koog.agents.core.feature.handler.tool.ToolCallCompletedContext
 import ai.koog.agents.core.feature.handler.tool.ToolCallStartingContext
 import ai.koog.agents.core.tools.ToolRegistry
@@ -16,7 +17,6 @@ import com.intellij.openapi.diagnostic.thisLogger
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import com.intellij.openapi.project.Project
-import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.agent.*
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
@@ -33,6 +33,12 @@ import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -113,8 +119,11 @@ class TaskTool(
         val prompt: String,
         val output: String,
         val executionTime: Long,
-        val totalTokens: Long = 0
-    )
+        val totalTokens: Long = 0,
+        val stopped: Boolean = false
+    ) {
+        val incomplete: Boolean get() = output.startsWith("Incomplete:")
+    }
 
     override suspend fun doExecute(args: Args): Result {
         val startTime = System.currentTimeMillis()
@@ -127,13 +136,26 @@ class TaskTool(
         }
 
         val completedTools = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val trackingEvents = createTrackingEvents(totalTokenCounter, completedTools)
+        val trackingEvents = createTrackingEvents(parentId, completedTools)
         val result = try {
-            executeSubagent(args, startTime, parentId, trackingEvents, totalTokenCounter)
+            runChildTask(events, parentId, totalTokenCounter, stopped = {
+                args.createResult("Stopped by user. Do not retry.", startTime, totalTokenCounter.get()).copy(stopped = true)
+            }) {
+                val request = ToolApprovalRequest(ToolApprovalType.GENERIC, "Start " + args.subagentType + "?",
+                    args.description + "\n" + args.prompt, operation = AgentOperation.TASK,
+                    target = args.subagentType, scope = args.subagentType, parentTaskId = parentId)
+                if (events.checkToolAccess(request)) {
+                    executeSubagent(args, startTime, parentId, trackingEvents, totalTokenCounter)
+                } else args.toDeniedResult("Subagent denied. Do not retry.")
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            val output = "Error: ${formatSubagentFailure(args.subagentType, error)}"
+            val output = if (generateSequence<Throwable>(error) { it.cause }.take(8)
+                    .any { it is AIAgentMaxNumberOfIterationsReachedException }) {
+                "Incomplete: iteration limit reached. Do not repeat this task. Finished tools: " +
+                    completedTools.distinct().joinToString().ifEmpty { "none" }
+            } else "Error: ${formatSubagentFailure(args.subagentType, error)}"
             args.createResult(output, startTime, totalTokenCounter.get())
         }
         val agentId = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.agentId
@@ -165,20 +187,21 @@ class TaskTool(
     }
 
     private fun createTrackingEvents(
-        totalTokenCounter: AtomicLong,
+        taskId: String,
         completedTools: MutableList<String>
     ): AgentEvents {
         return object : AgentEvents by events {
+            override suspend fun checkToolAccess(request: ToolApprovalRequest) =
+                events.checkToolAccess(request.copy(parentTaskId = taskId))
+
+            override suspend fun approveToolCall(request: ToolApprovalRequest) =
+                events.approveToolCall(request.copy(parentTaskId = taskId))
+
             override fun onSubAgentToolCompleted(parentId: String, childId: String?, toolName: String, result: Any?) {
                 if (completedTools.size < 100 && toolName.matches(Regex("[A-Za-z0-9_-]{1,64}"))) {
                     completedTools.add(toolName)
                 }
                 events.onSubAgentToolCompleted(parentId, childId, toolName, result)
-            }
-
-            override fun onTokenUsageAvailable(tokenUsage: Long) {
-                totalTokenCounter.addAndGet(tokenUsage)
-                events.onTokenUsageAvailable(tokenUsage)
             }
         }
     }
@@ -268,7 +291,7 @@ class TaskTool(
                 onAgentToolCallStarting = toolCallBridge::onToolCallStarting,
                 onAgentToolCallCompleted = toolCallBridge::onToolCallCompleted,
                 tokenCounter = totalTokenCounter,
-                hookManager = hookManager
+                hookManager = HookManager(project, trackingEvents)
             )
         } else {
             val agentType = AgentType.fromString(args.subagentType)
@@ -285,14 +308,18 @@ class TaskTool(
                 tokenCounter = totalTokenCounter,
                 extraBehavior = builtInConfig?.objective?.takeIf { it.isNotBlank() },
                 toolOverrides = builtInConfig?.let { SubagentTool.parse(it.tools) },
-                hookManager = hookManager
+                hookManager = HookManager(project, trackingEvents)
             )
         }
     }
 
 
     private suspend fun emitStopHook(args: Args, output: String, duration: Long) {
-        val status = if (output.startsWith("Error:")) "error" else "completed"
+        val status = when {
+            output.startsWith("Error:") -> "error"
+            output.startsWith("Incomplete:") -> "incomplete"
+            else -> "completed"
+        }
         hookManager.executeHooksForEvent(
             HookEventType.SUBAGENT_STOP,
             mapOf(
@@ -316,17 +343,13 @@ class TaskTool(
     }
 
     private fun Args.createResult(output: String, startTime: Long, totalTokens: Long): Result {
-        val resolvedTotalTokens =
-            if (totalTokens > 0) totalTokens else EncodingManager.getInstance()
-                .countTokens(output)
-                .toLong()
         return Result(
             agentType = this.subagentType,
             description = this.description,
             prompt = this.prompt,
             output = output,
             executionTime = System.currentTimeMillis() - startTime,
-            totalTokens = resolvedTotalTokens
+            totalTokens = totalTokens
         )
     }
 
@@ -346,7 +369,7 @@ class TaskTool(
             appendLine("Description: ${result.description}")
             appendLine("DurationMs: ${result.executionTime}")
             if (result.totalTokens > 0) {
-                appendLine("TotalTokens: ${formatTokens(result.totalTokens)}")
+                appendLine("Estimated cumulative tokens: ${formatTokens(result.totalTokens)}")
             }
             appendLine()
             appendLine("Output:")
@@ -429,6 +452,25 @@ class TaskTool(
         }
         val compact = message.replace(Regex("\\s+"), " ").trim()
         return if (compact.length <= maxLength) compact else "${compact.take(maxLength)}..."
+    }
+}
+
+internal suspend fun <T> runChildTask(
+    events: AgentEvents, id: String, tokens: AtomicLong, stopped: () -> T, execute: suspend () -> T
+): T = supervisorScope {
+    val requested = java.util.concurrent.atomic.AtomicBoolean()
+    val worker = async(start = CoroutineStart.LAZY) { execute() }
+    events.onSubAgentControl(id, {
+        if (!worker.isCompleted && requested.compareAndSet(false, true)) worker.cancel()
+    }, tokens::get)
+    try {
+        worker.await()
+    } catch (cancelled: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        if (!requested.get()) throw cancelled
+        stopped()
+    } finally {
+        events.onSubAgentControl(id, null, tokens::get)
     }
 }
 

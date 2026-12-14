@@ -318,7 +318,17 @@ class UserInputPanel @JvmOverloads constructor(
         isFocusable = true
         cursor = Cursor.getDefaultCursor()
 
-        addToTop(userInputHeaderPanel)
+        val menu = promptTextField.slashMenu
+        if (menu == null) {
+            addToTop(userInputHeaderPanel)
+        } else {
+            addToTop(BorderLayoutPanel().apply {
+                isOpaque = false
+                addToTop(menu)
+                addToCenter(userInputHeaderPanel)
+            })
+            menu.addPropertyChangeListener("preferredSize") { schedulePreferredSizeUpdate() }
+        }
         addToCenter(promptTextField)
         addToBottom(createToolbarSeparator().also { separatorRef = it })
         addToBottom(createFooterPanel(featureType).also { footerPanelRef = it })
@@ -890,11 +900,12 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     private fun updatePreferredSizeFromChildren() {
+        val menuHeight = promptTextField.slashMenu?.takeIf { it.isVisible }?.preferredSize?.height ?: 0
         val headerHeight = userInputHeaderPanel.preferredSize?.height ?: 0
         val textFieldHeight = promptTextField.preferredSize?.height ?: 0
         val footerHeight = footerPanelRef?.preferredSize?.height ?: 0
         val desiredHeight =
-            headerHeight + textFieldHeight + footerHeight + insets.top + insets.bottom
+            menuHeight + headerHeight + textFieldHeight + footerHeight + insets.top + insets.bottom
 
         val oldSize = preferredSize
         val newSize = Dimension(JBUI.scale(600), desiredHeight.coerceAtLeast(JBUI.scale(80)))

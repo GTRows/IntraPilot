@@ -12,10 +12,12 @@ import org.jetbrains.annotations.PropertyKey
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import java.util.concurrent.CopyOnWriteArrayList
 
 @Service
 @State(name = "IntraPilotUsageHistory", storages = [Storage("IntraPilotUsageHistory.xml", roamingType = RoamingType.DISABLED)])
 class UsageHistory : PersistentStateComponent<UsageHistoryState> {
+    private val changes = CopyOnWriteArrayList<() -> Unit>()
     private val days = sortedMapOf<Long, UsageDay>()
     private val dimensions = linkedMapOf<UsageDimensions, UsageDay>()
     private var tracking = false
@@ -48,19 +50,26 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     @Synchronized
     internal fun preferences() = UsagePreferences(tracking, streamUsage)
 
-    @Synchronized
+    internal fun onResponse(listener: () -> Unit): () -> Unit {
+        changes.add(listener)
+        return { changes.remove(listener) }
+    }
+
     internal fun record(
         date: LocalDate, input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null
     ) {
-        if (!tracking) return
-        val day = date.toEpochDay()
-        val measured = UsageDay(day = day, responses = 1)
-        measured.addReportedTokens(input, output, total)
-        days.getOrPut(day) { UsageDay(day = day) }.add(measured)
-        if (!model.isNullOrBlank() || feature != null) {
-            val key = UsageDimensions(day, model.orEmpty(), feature?.name.orEmpty())
-            dimensions.getOrPut(key) { UsageDay(day = day) }.add(measured)
+        synchronized(this) {
+            if (!tracking) return
+            val day = date.toEpochDay()
+            val measured = UsageDay(day = day, responses = 1)
+            measured.addReportedTokens(input, output, total)
+            days.getOrPut(day) { UsageDay(day = day) }.add(measured)
+            if (!model.isNullOrBlank() || feature != null) {
+                val key = UsageDimensions(day, model.orEmpty(), feature?.name.orEmpty())
+                dimensions.getOrPut(key) { UsageDay(day = day) }.add(measured)
+            }
         }
+        changes.forEach { it() }
     }
 
     private fun UsageDay.addReportedTokens(input: Int?, output: Int?, total: Int?) {

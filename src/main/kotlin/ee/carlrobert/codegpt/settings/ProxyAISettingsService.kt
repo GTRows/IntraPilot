@@ -72,6 +72,10 @@ class ProxyAISettingsService(private val project: Project) {
         target: String,
         resolvedTarget: String,
     ): ToolPermissionPolicy.Decision {
+        return permissionFor(tool.name, target, resolvedTarget)
+    }
+
+    internal fun permissionFor(toolName: String, target: String, resolvedTarget: String = target): ToolPermissionPolicy.Decision {
         val settings = snapshot().settings
         val targets = if (target == resolvedTarget) permissionTargets(target)
             else (permissionTargets(target) + permissionTargets(resolvedTarget)).distinct()
@@ -81,7 +85,7 @@ class ProxyAISettingsService(private val project: Project) {
                 ask = settings.permissions.ask,
                 deny = settings.permissions.deny
             ),
-            toolName = tool.name,
+            toolName = toolName,
             targets = targets
         )
     }

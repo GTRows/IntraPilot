@@ -27,10 +27,11 @@ import javax.swing.SwingUtilities
 import javax.swing.*
 
 class ToolCallView(
-    private var descriptor: ToolCallDescriptor
+    private var descriptor: ToolCallDescriptor,
+    private val showInlineSummary: Boolean = true
 ) : JBPanel<ToolCallView>() {
 
-    private var headerPanel = ToolCallHeaderPanel(descriptor)
+    private var headerPanel = ToolCallHeaderPanel(if (showInlineSummary) descriptor else descriptor.copy(summary = null))
     private val streamingPanel = ToolCallStreamingPanel()
 
     init {
@@ -71,7 +72,7 @@ class ToolCallView(
     fun refreshDescriptor(newDescriptor: ToolCallDescriptor) {
         this.descriptor = newDescriptor
         remove(headerPanel)
-        headerPanel = ToolCallHeaderPanel(descriptor)
+        headerPanel = ToolCallHeaderPanel(if (showInlineSummary) descriptor else descriptor.copy(summary = null))
         add(headerPanel, BorderLayout.NORTH)
         revalidate()
         repaint()

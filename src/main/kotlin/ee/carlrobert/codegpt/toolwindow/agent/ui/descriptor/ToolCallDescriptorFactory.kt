@@ -564,7 +564,7 @@ object ToolCallDescriptorFactory {
     private fun formatTaskSummary(result: TaskTool.Result): String? {
         val parts = mutableListOf<String>()
         if (result.totalTokens > 0) {
-            parts.add("${formatTokens(result.totalTokens)} tokens")
+            parts.add("~${formatTokens(result.totalTokens)} tokens cumulative")
         }
         return if (parts.isNotEmpty()) parts.joinToString(" · ") else null
     }

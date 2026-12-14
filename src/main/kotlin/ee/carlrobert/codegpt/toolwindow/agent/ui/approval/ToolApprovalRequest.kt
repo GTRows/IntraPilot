@@ -3,13 +3,36 @@
 package ee.carlrobert.codegpt.toolwindow.agent.ui.approval
 
 import kotlinx.serialization.json.*
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
 
 data class ToolApprovalRequest(
     val type: ToolApprovalType,
     val title: String,
     val details: String,
-    val payload: ToolApprovalPayload? = null
+    val payload: ToolApprovalPayload? = null,
+    val operation: AgentOperation? = when (payload) {
+        is WritePayload -> AgentOperation.WRITE
+        is EditPayload -> AgentOperation.EDIT
+        else -> null
+    },
+    val target: String = when (payload) {
+        is WritePayload -> payload.filePath
+        is EditPayload -> payload.filePath
+        else -> ""
+    },
+    val scope: String = "",
+    val parentTaskId: String? = null
 ) {
+    internal var policy = ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.NONE
+    internal var sessionOption = false
+    internal val sessionLabel get() = if (sessionOption) when (operation) {
+        AgentOperation.EDIT -> "Allow edits in this chat"
+        AgentOperation.WRITE -> "Allow writes in this chat"
+        AgentOperation.SKILL -> "Allow this skill in this chat"
+        AgentOperation.TASK -> "Allow this agent in this chat"
+        else -> "Allow in this chat"
+    } else null
+
     companion object {
         fun fromDetails(type: ToolApprovalType, title: String, details: String): ToolApprovalRequest {
             if (type != ToolApprovalType.WRITE && type != ToolApprovalType.EDIT) {

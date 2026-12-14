@@ -67,12 +67,12 @@ class AgentApprovalManager(
         private val AGENT_DIFF_REQUEST_KEY: Key<String> = Key.create("agent.approval.diffRequest")
     }
 
-    fun openWriteApprovalDiff(payload: WritePayload, decision: CompletableDeferred<Boolean>) {
-        openCapturedApprovalDiff("Write File", payload.filePath, payload.beforeContent, payload.content, decision)
+    fun openWriteApprovalDiff(payload: WritePayload, decision: CompletableDeferred<Boolean>, sessionAction: Pair<String, () -> Unit>? = null) {
+        openCapturedApprovalDiff("Write File", payload.filePath, payload.beforeContent, payload.content, decision, sessionAction)
     }
 
-    fun openEditApprovalDiff(payload: EditPayload, decision: CompletableDeferred<Boolean>) {
-        openCapturedApprovalDiff("Edit File", payload.filePath, payload.beforeContent, payload.proposedContent, decision)
+    fun openEditApprovalDiff(payload: EditPayload, decision: CompletableDeferred<Boolean>, sessionAction: Pair<String, () -> Unit>? = null) {
+        openCapturedApprovalDiff("Edit File", payload.filePath, payload.beforeContent, payload.proposedContent, decision, sessionAction)
     }
 
     private fun openCapturedApprovalDiff(
@@ -80,20 +80,22 @@ class AgentApprovalManager(
         filePath: String,
         before: String,
         after: String,
-        decision: CompletableDeferred<Boolean>
+        decision: CompletableDeferred<Boolean>,
+        sessionAction: Pair<String, () -> Unit>?
     ) {
         runInEdt {
             if (project.isDisposed || decision.isCompleted) return@runInEdt
             val request = DiffViewAction.snapshotRequest(
                 project, filePath, before, after, title, "Current", "Proposed"
             )
-            attachApprovalActionsAndShowDiff(request, decision)
+            attachApprovalActionsAndShowDiff(request, decision, sessionAction)
         }
     }
 
     private fun attachApprovalActionsAndShowDiff(
         request: SimpleDiffRequest,
-        decision: CompletableDeferred<Boolean>
+        decision: CompletableDeferred<Boolean>,
+        sessionAction: Pair<String, () -> Unit>?
     ) {
         val diffId = UUID.randomUUID().toString()
         val applyText = CodeGPTBundle.get("shared.apply")
@@ -111,7 +113,7 @@ class AgentApprovalManager(
 
         request.putUserData(DiffUserDataKeys.CONTEXT_ACTIONS, listOf(applyTop, rejectTop))
 
-        val bottomPanel = createBottomPanel(applyText, rejectText) { resolveApproval(it) }
+        val bottomPanel = createBottomPanel(applyText, rejectText, sessionAction) { resolveApproval(it) }
         request.putUserData(DiffUserDataKeysEx.BOTTOM_PANEL, bottomPanel)
         request.putUserData(AGENT_DIFF_REQUEST_KEY, diffId)
 
@@ -164,6 +166,7 @@ class AgentApprovalManager(
     private fun createBottomPanel(
         applyText: String,
         rejectText: String,
+        sessionAction: Pair<String, () -> Unit>?,
         onDecision: (Boolean) -> Unit
     ): JPanel =
         JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), JBUI.scale(8))).apply {
@@ -191,6 +194,9 @@ class AgentApprovalManager(
             }
 
             add(applyBtn)
+            sessionAction?.let { (text, accept) ->
+                add(JButton(text).apply { addActionListener { accept() } })
+            }
             add(rejectBtn)
         }
 

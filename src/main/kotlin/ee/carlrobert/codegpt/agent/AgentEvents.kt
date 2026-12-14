@@ -17,6 +17,11 @@ interface AgentEvents {
     fun onToolStarting(id: String, toolName: String, args: Any?) {}
     fun onToolCompleted(id: String?, toolName: String, result: Any?) {}
     fun onSubAgentStarted(parentId: String) {}
+    fun onSubAgentControl(parentId: String, stop: (() -> Unit)?, tokens: () -> Long) {}
+    suspend fun checkToolAccess(request: ToolApprovalRequest): Boolean =
+        if (request.operation?.default == ee.carlrobert.codegpt.settings.agents.AgentChoice.ALLOW) true
+        else approveToolCall(request)
+
     fun onSubAgentToolStarting(parentId: String, toolName: String, args: Any?): String? = null
     fun onSubAgentToolCompleted(
         parentId: String,

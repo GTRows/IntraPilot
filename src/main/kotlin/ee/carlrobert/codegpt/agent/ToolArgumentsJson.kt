@@ -1,5 +1,18 @@
 package ee.carlrobert.codegpt.agent
 
+import ai.koog.agents.core.environment.AIAgentEnvironment
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.ToolResultKind
+import ai.koog.agents.core.feature.model.AIAgentError
+import ai.koog.prompt.message.Message
+import ai.koog.serialization.JSONObject
+import ee.carlrobert.codegpt.agent.tools.DiagnosticsTool
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import ee.carlrobert.codegpt.agent.tools.ReadTool
+import ee.carlrobert.codegpt.agent.tools.TodoWriteTool
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,4 +52,62 @@ private fun normalizeToolArgumentsElement(element: JsonElement): JsonObject? {
 
         else -> null
     }
+}
+
+private val wholeNumber = Regex("[0-9]+(?:[.]0+)?")
+
+private fun normalizedRead(args: JsonObject): JsonObject? {
+    val fields = args.toMutableMap()
+    for (name in listOf("offset", "limit")) {
+        val field = args[name] ?: continue
+        if (field == JsonNull) continue
+        val raw = (field as? JsonPrimitive)?.content?.trim() ?: return null
+        if (raw.length > 64 || !wholeNumber.matches(raw)) return null
+        val value = raw.substringBefore('.').toIntOrNull() ?: return null
+        if (value < 1 || name == "limit" && value > ReadTool.MAX_PAGE_LINES) return null
+        fields[name] = JsonPrimitive(value)
+    }
+    return JsonObject(fields)
+}
+
+private fun validationHint(tool: String): String? = when (tool) {
+    DiagnosticsTool.NAME -> "Diagnostics requires file_path and an optional filter of errors_only or all."
+    ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 250 lines)."
+    TodoWriteTool.NAME -> "Each todo needs content, activeForm and status (PENDING, IN_PROGRESS or COMPLETED). No tasks changed."
+    IntelliJSearchTool.NAME -> "Use a pattern and scope project, module, directory or file. Directory and file require a path."
+    else -> null
+}
+
+internal fun prepareToolCall(response: Message.Response): Message.Response {
+    if (response !is Message.Tool.Call || validationHint(response.tool) == null) return response
+    val json = normalizeToolArgumentsJson(response.content)
+    val normalized = if (response.tool == ReadTool.NAME && json != null) {
+        normalizedRead(agentJson.parseToJsonElement(json) as JsonObject)?.toString()
+    } else json
+    val safe = normalized?.takeIf {
+        val decoded = ToolSpecs.decodeArgsOrNull(response.tool, it)
+        decoded != null && (decoded !is IntelliJSearchTool.Args || decoded.validationError() == null)
+    } ?: "{}"
+    return if (safe == response.content) response else Message.Tool.Call(response.id, response.tool, safe, response.metaInfo)
+}
+
+internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.Tool.Call>): List<ReceivedToolResult> {
+    currentCoroutineContext().ensureActive()
+    val prepared = calls.map { prepareToolCall(it) as Message.Tool.Call }
+    val errors = prepared.map { call ->
+        val hint = validationHint(call.tool) ?: return@map null
+        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content)
+        val reason = when {
+            args == null -> hint
+            args is IntelliJSearchTool.Args -> args.validationError() ?: return@map null
+            else -> return@map null
+        }
+        val empty = JSONObject(emptyMap())
+        ReceivedToolResult(call.id, call.tool, empty, call.tool, reason,
+            ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", reason, "")), empty)
+    }
+    val valid = prepared.filterIndexed { index, _ -> errors[index] == null }
+    val executed = if (valid.isEmpty()) emptyList() else executeTools(valid)
+    val remaining = executed.iterator()
+    return errors.map { it ?: remaining.next() }
 }

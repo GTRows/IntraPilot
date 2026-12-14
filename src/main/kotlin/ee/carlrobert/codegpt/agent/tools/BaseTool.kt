@@ -11,6 +11,9 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.intellij.openapi.diagnostic.thisLogger
 import ee.carlrobert.codegpt.agent.ToolRunContext
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookEventType.BEFORE_TOOL_USE
 import ee.carlrobert.codegpt.settings.hooks.HookExecutionResult
@@ -102,6 +105,24 @@ abstract class BaseTool<Args : Any, Result : Any>(
             }
         }
 
+        currentCoroutineContext().ensureActive()
+        val events = hookManager.agentEvents
+        if (events != null) {
+            val target = when (val input = effectiveArgs) {
+                is ReadTool.Args -> AgentOperation.READ to input.filePath
+                is IntelliJSearchTool.Args -> AgentOperation.SEARCH to input.pattern
+                is DiagnosticsTool.Args -> AgentOperation.DIAGNOSTICS to input.filePath
+                else -> null
+            }
+            if (target != null) {
+                val (operation, value) = target
+                val request = ToolApprovalRequest(ToolApprovalType.GENERIC, operation.label, value,
+                    operation = operation, target = value)
+                if (!events.checkToolAccess(request)) {
+                    return createDeniedResult(args, "Access denied. Do not retry.")
+                }
+            }
+        }
         currentCoroutineContext().ensureActive()
         var effectiveResult = doExecute(effectiveArgs)
         currentCoroutineContext().ensureActive()

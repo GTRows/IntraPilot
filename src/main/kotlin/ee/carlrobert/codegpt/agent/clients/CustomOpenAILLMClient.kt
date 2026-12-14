@@ -74,7 +74,7 @@ class CustomOpenAILLMClient private constructor(
     baseClient = baseClient,
     clock = clock,
     logger = silentModelLogger,
-    toolsConverter = OpenAICompatibleToolDescriptorSchemaGenerator(),
+    toolsConverter = AgentToolSchemaGenerator(),
 ), CodeCompletionCapable {
 
     data object CustomOpenAI : LLMProvider("custom-openai", "Custom OpenAI")
@@ -308,14 +308,12 @@ class CustomOpenAILLMClient private constructor(
         val customParams: CustomOpenAIParams = params.toCustomOpenAIParams(state)
         val streamRequest = stream && state.shouldStream()
         val preferences = if (streamRequest) UsageHistory.getInstance()?.preferences() else null
-        val body = if (preferences?.tracking == true && preferences.streamUsage && "stream_options" !in state.body) {
-            state.body + ("stream_options" to mapOf("include_usage" to true))
-        } else state.body
         val additionalProperties = buildCustomOpenAIAdditionalProperties(
-            body = body,
+            body = state.body,
             messages = messages,
             streamRequest = streamRequest,
-            json = json
+            json = json,
+            requestUsage = preferences?.tracking == true && preferences.streamUsage
         )
         val responseFormat = createResponseFormat(customParams.schema, model)
         val request = CustomOpenAIChatCompletionRequest(
@@ -485,6 +483,20 @@ internal fun safeModelFailure(failure: Throwable): Throwable {
         errorBody = null, message = "Internal model request failed", cause = null)
 }
 
+internal class AgentToolSchemaGenerator : OpenAICompatibleToolDescriptorSchemaGenerator() {
+    override fun generate(toolDescriptor: ToolDescriptor): JsonObject {
+        val schema = super.generate(toolDescriptor)
+        if (toolDescriptor.name != "TodoWrite") return schema
+        val properties = schema.getValue("properties").jsonObject
+        val todos = properties.getValue("todos").jsonObject
+        val item = todos.getValue("items").jsonObject
+        val required = JsonArray(listOf("content", "activeForm", "status").map { JsonPrimitive(it) })
+        val updatedItem = JsonObject(item + ("required" to required))
+        val updatedTodos = JsonObject(todos + ("items" to updatedItem))
+        return JsonObject(schema + ("properties" to JsonObject(properties + ("todos" to updatedTodos))))
+    }
+}
+
 internal fun decodeInternalChatStreamChunk(
     json: Json,
     data: String,
@@ -509,7 +521,8 @@ internal fun buildCustomOpenAIAdditionalProperties(
     body: Map<String, Any>,
     messages: List<OpenAIMessage>,
     streamRequest: Boolean,
-    json: Json
+    json: Json,
+    requestUsage: Boolean = false
 ): Map<String, JsonElement>? = body
     .filterKeys { it !in CUSTOM_OPENAI_RESERVED_BODY_KEYS }
     .mapValues { (key, value) ->
@@ -520,6 +533,12 @@ internal fun buildCustomOpenAIAdditionalProperties(
             messages = messages,
             json = json
         )
+    }
+    .let { properties ->
+        val options = properties["stream_options"] ?: JsonObject(emptyMap())
+        if (streamRequest && requestUsage && options is JsonObject && "include_usage" !in options) {
+            properties + ("stream_options" to JsonObject(options + ("include_usage" to JsonPrimitive(true))))
+        } else properties
     }
     .takeIf { it.isNotEmpty() }
 

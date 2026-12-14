@@ -10,7 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class HookManager(
-    private val project: Project
+    private val project: Project,
+    internal val agentEvents: ee.carlrobert.codegpt.agent.AgentEvents? = null
 ) {
     private val logger = LoggerFactory.getLogger(HookManager::class.java)
     private val loopCounts = ConcurrentHashMap<String, AtomicInteger>()

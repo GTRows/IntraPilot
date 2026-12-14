@@ -20,6 +20,34 @@ class CustomOpenAILLMClientBodyTransformTest {
 
     @Test
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    fun usageInFinalStreamChunkSurvivesEmptyChoices() {
+        val streamJson = Json(json) { namingStrategy = JsonNamingStrategy.SnakeCase }
+        val chunk = decodeInternalChatStreamChunk(streamJson,
+            """{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"test","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":4,"total_tokens":11}}""",
+            null)
+        assertThat(chunk.choices).isEmpty()
+        assertThat(chunk.usage?.totalTokens).isEqualTo(11)
+    }
+
+    @Test
+    fun streamingUsageRespectsOptInAndExistingOptions() {
+        fun options(body: Map<String, Any>, streaming: Boolean, request: Boolean) =
+            buildCustomOpenAIAdditionalProperties(body, emptyList(), streaming, json, request)
+                ?.get("stream_options")?.jsonObject
+
+        assertThat(options(emptyMap(), true, false)).isNull()
+        assertThat(options(emptyMap(), false, true)).isNull()
+        assertThat(options(emptyMap(), true, true)?.get("include_usage")).isEqualTo(JsonPrimitive(true))
+        val body = mapOf("stream_options" to mapOf("other" to true))
+        val merged = requireNotNull(options(body, true, true))
+        assertThat(merged["include_usage"]).isEqualTo(JsonPrimitive(true))
+        assertThat(merged["other"]).isEqualTo(JsonPrimitive(true))
+        val disabled = mapOf("stream_options" to mapOf("include_usage" to false))
+        assertThat(options(disabled, true, true)?.get("include_usage")).isEqualTo(JsonPrimitive(false))
+    }
+
+    @Test
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun emitsAgentThinkingDeltasSeparatelyFromTextAndTools() {
         val received = mutableListOf<String>()
         val streamJson = Json(json) { namingStrategy = JsonNamingStrategy.SnakeCase }

@@ -144,6 +144,9 @@ import ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.ModelComboBoxAction
 import ee.carlrobert.codegpt.ui.ThoughtProcessPanel
 import ee.carlrobert.codegpt.ui.IconActionButton
 import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
+import ee.carlrobert.codegpt.ui.textarea.PromptTextField
+import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
+import java.awt.event.KeyEvent
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorSelectionTagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails
@@ -162,6 +165,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.ArrayDeque
 import org.assertj.core.api.Assertions.assertThat
 import org.jetbrains.concurrency.AsyncPromise
@@ -533,22 +539,39 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
             fun cards() = settingsComponents(body).filterIsInstance<ToolCallView>().map { it.getDescriptor() }.toList()
             fun links() = settingsComponents(body).filterIsInstance<ActionLink>().toList()
-            assertThat(cards().map { it.titleMain }).containsExactly("Inspect API", "Review callers")
-            assertThat(cards().map { it.summary }).containsExactly("Running · 1 tool", "Waiting · 1 tool")
-            links().first { it.text == "Show tools" }.doClick(0)
+            assertThat(cards()).hasSize(4)
+            assertThat(cards().mapNotNull { it.summary }).contains("Running · 1 tool", "Queued · 1 tool")
+            var stops = 0
+            events.onSubAgentControl("second", { stops++ }, { 86L })
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue(settingsComponents(body).filterIsInstance<javax.swing.JLabel>().any { it.text?.contains("~86 tokens") == true })
+            links().single { it.text == "Stop" }.doClick(0)
+            assertEquals(1, stops)
+            assertThat(cards().mapNotNull { it.summary }).contains("Stopping · 1 tool", "Running · 1 tool")
+            links().first { it.text == "Hide tools" }.doClick(0)
             assertThat(cards()).hasSize(3)
             links().single { it.text == "Expand all" }.doClick(0)
             assertThat(cards()).hasSize(4)
             links().single { it.text == "Collapse all" }.doClick(0)
             assertThat(cards()).hasSize(2)
+            links().single { it.text == "Expand all" }.doClick(0)
 
             events.onToolCompleted("first", TaskTool.NAME,
                 TaskTool.Result("explore", first.description, first.prompt, "Fixture done", 100, 42))
             events.stopSubagents()
             events.onSubAgentStarted("second")
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            assertThat(cards().map { it.summary }).containsExactly("Completed · 1 tool · 42 tokens", "Stopped · 1 tool")
+            assertThat(cards().map { it.summary }).containsExactly("Completed · 1 tool · ~42 tokens cumulative", "Stopped · 1 tool")
             assertThat(cards().first().actions).isNotEmpty()
+            events.onToolStarting("limited", TaskTool.NAME, first)
+            events.onSubAgentStarted("limited")
+            events.onToolCompleted("limited", TaskTool.NAME, TaskTool.Result(
+                "explore", first.description, first.prompt, "Incomplete: tool budget reached", 110, 1234
+            ))
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertThat(cards().mapNotNull { it.summary }).anyMatch {
+                it.startsWith("Incomplete") && it.contains("~1K tokens cumulative")
+            }
 
             val status = panel.javaClass.getDeclaredField("loadingLabel").apply { isAccessible = true }
                 .get(panel) as ee.carlrobert.codegpt.ui.RequestProgressLabel
@@ -945,7 +968,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val created = listOf(
             writeSkill(".proxyai/skills", "known-project-skill"),
             writeSkill(".intrapilot/skills", "special-project-skill"),
-            writeSkill(".agents/skills", "agent-project-skill")
+            writeSkill(".agents/skills", "agent-project-skill"),
+            addSearchFile(root, ".intrapilot/commands/local-plan.md", "Review the local project.")
         )
         try {
             assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
@@ -955,11 +979,94 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertThat(catalog.slashCommands("sp").single().relativePath)
                 .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
             assertThat(catalog.listSkills().map { it.name }).containsExactly("special-project-skill")
+            checkSlashComposer(FeatureType.AGENT)
+            checkSlashComposer(FeatureType.CHAT)
         } finally {
             com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
                 created.forEach { it.delete(this) }
             }
         }
+    }
+
+    private fun checkSlashComposer(feature: FeatureType) {
+        val submitted = mutableListOf<String>()
+        val field = PromptTextField(project, TagManager(), {}, {}, {}, onSubmit = { submitted.add(it) },
+            featureType = feature)
+        field.setDisposedWith(field)
+        try {
+            val editor = requireNotNull(field.getEditor(true))
+            val menu = requireNotNull(field.slashMenu)
+            fun enter(text: String) {
+                com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                    editor.document.setText(text)
+                    editor.caretModel.moveToOffset(text.length)
+                }
+            }
+            fun key(code: Int) {
+                val event = KeyEvent(field, KeyEvent.KEY_PRESSED, 1L, 0, code, KeyEvent.CHAR_UNDEFINED)
+                assertTrue(menu.handleKey(event))
+                assertTrue(event.isConsumed)
+            }
+            fun awaitUi(ready: () -> Boolean) {
+                val deadline = System.nanoTime() + 5_000_000_000L
+                while (!ready() && System.nanoTime() < deadline) {
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    if (!ready()) Thread.sleep(10)
+                }
+                assertTrue(ready())
+            }
+
+            enter("/")
+            assertTrue(menu.isVisible)
+            key(KeyEvent.VK_ESCAPE)
+            assertFalse(menu.isVisible)
+            enter("/stale")
+            val focusLost = java.awt.event.FocusEvent(editor.contentComponent, java.awt.event.FocusEvent.FOCUS_LOST)
+            editor.contentComponent.focusListeners.filter {
+                it.javaClass.name.startsWith(PromptTextField::class.java.name)
+            }.forEach { it.focusLost(focusLost) }
+            assertFalse(menu.isVisible)
+            enter("use /local-plan")
+            assertFalse(menu.isVisible)
+            enter("/")
+            awaitUi { menu.selectedEntry != null }
+            assertEquals("local-plan", menu.selectedEntry?.name)
+            val expandedHeight = menu.preferredSize.height
+            key(KeyEvent.VK_DOWN)
+            if (feature == FeatureType.AGENT) {
+                assertEquals("agent-project-skill", menu.selectedEntry?.name)
+                key(KeyEvent.VK_UP)
+                assertEquals("local-plan", menu.selectedEntry?.name)
+                enter("/fi")
+                assertEquals("find-callers", menu.selectedEntry?.name)
+                enter("/SP")
+                assertEquals("special-project-skill", menu.selectedEntry?.name)
+                assertTrue(menu.preferredSize.height < expandedHeight)
+                key(KeyEvent.VK_TAB)
+                assertEquals("/special-project-skill ", editor.document.text)
+                assertEquals(editor.document.textLength, editor.caretModel.offset)
+                assertFalse(menu.isVisible)
+                enter("/")
+            } else {
+                assertEquals("local-plan", menu.selectedEntry?.name)
+                enter("/sp")
+                assertNull(menu.selectedEntry)
+            }
+            enter("/loc")
+            awaitUi { menu.selectedEntry?.name == "local-plan" }
+            key(KeyEvent.VK_ENTER)
+            awaitUi { editor.document.text == "Review the local project." }
+            assertFalse(menu.isVisible)
+            assertTrue(submitted.isEmpty())
+            enter("/path/to/file")
+            assertFalse(menu.isVisible)
+            enter("/")
+            assertTrue(menu.isVisible)
+        } finally {
+            Disposer.dispose(field)
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertFalse(requireNotNull(field.slashMenu).isVisible)
     }
 
     fun testModelChatFileLookupRejectsPathsBeforeResolving() {
@@ -1073,6 +1180,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val missing = runSearch(IntelliJSearchTool.Args(marker, scope = "file", path = "Missing.txt", mode = "text"))
         val protected = runSearch(IntelliJSearchTool.Args(marker, path = ".ai/Protected.txt", mode = "text"))
         val invalid = runSearch(IntelliJSearchTool.Args(marker, scope = "unknown", mode = "text"))
+        for (scope in listOf("all", "anywhere", "directory", "file", " ")) {
+            val rejected = runSearch(IntelliJSearchTool.Args(marker, scope = scope, mode = "text"))
+            assertThat(rejected.matches).isEmpty()
+            assertThat(rejected.output).startsWith("Search failed").doesNotContain(marker)
+        }
+        val wrongKind = runSearch(IntelliJSearchTool.Args(marker, scope = "directory", path = "Other.txt"))
+        assertThat(wrongKind.matches).isEmpty()
+        assertThat(wrongKind.output).doesNotContain("Other.txt")
         val project = runSearch(IntelliJSearchTool.Args(marker, mode = "text"))
 
         assertThat(missing.matches).isEmpty()
@@ -1179,6 +1294,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     }
 
     fun testUsageSettingsRenderTheFourCalendarRanges() {
+        checkOpenUsagePanelReceivesCompletedResponses()
         val settings = UsageConfigurable()
         try {
             val pane = settings.createComponent()
@@ -1236,6 +1352,55 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertThat(chart.rowCount).isZero()
         } finally {
             settings.disposeUIResources()
+        }
+    }
+
+    private fun checkOpenUsagePanelReceivesCompletedResponses() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val settings = UsageConfigurable()
+        try {
+            history.loadState(UsageHistoryState())
+            val pane = settings.createComponent()
+            val components = settingsComponents(pane).toList()
+            val recording = components.filterIsInstance<javax.swing.JCheckBox>().single { it.text == "Record local token usage" }
+            assertTrue(recording.parent.isVisible)
+            assertFalse(recording.isSelected)
+            assertTrue(components.filterIsInstance<javax.swing.JLabel>().any { it.text == "Recording off" })
+            recording.doClick(0)
+            assertTrue(settings.isModified())
+            settings.apply()
+            components.filterIsInstance<JToggleButton>().single { it.text == "Analytics" }.doClick(0)
+            components.filterIsInstance<JComboBox<*>>().single().selectedItem = UsagePeriod.DAY
+            val chart = components.filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Usage data" }
+            fun receive(feature: FeatureType, total: Int?) {
+                PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                    UsageHistory.recordCompletedResponse(null, null, total, "fixture", feature)
+                })
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            }
+            receive(FeatureType.AGENT, null)
+            assertEquals("Not reported", chart.getValueAt(0, 1))
+            assertEquals("0 / 1", chart.getValueAt(0, 4))
+            receive(FeatureType.CHAT, 11)
+            assertEquals("11", chart.getValueAt(0, 1))
+            assertEquals("1 / 2", chart.getValueAt(0, 4))
+            components.filterIsInstance<JToggleButton>().single { it.text == "By Feature" }.doClick(0)
+            receive(FeatureType.AGENT, 15)
+            assertEquals("Agent", chart.getValueAt(0, 0))
+            assertEquals("15", chart.getValueAt(0, 1))
+            assertEquals("1 / 2", chart.getValueAt(0, 4))
+            recording.doClick(0)
+            receive(FeatureType.AGENT, 1)
+            assertTrue(settings.isModified())
+            assertFalse(recording.isSelected)
+            assertEquals("16", chart.getValueAt(0, 1))
+            settings.apply()
+            receive(FeatureType.AGENT, 20)
+            assertEquals(27L, history.getState().days.single().totalTokens)
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
         }
     }
 
@@ -1329,7 +1494,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     }
 
     fun testSettingsAgentAndChatEditorPagesHaveTaskFocusedLabels() {
-        val agent = AgentConfigurable()
+        val agent = AgentConfigurable(project)
         assertThat(linkLabels(checkNotNull(agent.createComponent()))).containsExactly("Subagents", "Skills", "Hooks")
         assertThat(ConfigurationConfigurable().displayName).isEqualTo("Chat and Editor")
     }
@@ -1629,6 +1794,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     assertNull(link("Accept"))
                     requireNotNull(link(CodeGPTBundle.get("ui.approval.submit"))).doClick()
                     PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    kotlinx.coroutines.withTimeout(5000) {
+                        while (link("Reject") == null) {
+                            kotlinx.coroutines.yield()
+                            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                        }
+                    }
                     requireNotNull(link("Reject")).doClick()
                     PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
                     assertNull(link("Accept"))
@@ -1678,9 +1849,19 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 val pending = launch(start = CoroutineStart.UNDISPATCHED) { events.approveToolCall(request) }
                 try {
                     PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    kotlinx.coroutines.withTimeout(5000) {
+                        while (settingsComponents(panel).filterIsInstance<ActionLink>().none { it.text == "Accept" }) {
+                            kotlinx.coroutines.yield()
+                            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                        }
+                    }
                     val preview = factory.allEditors.single { it !in original && it.document.text.contains(if (edit) "int n" else "class Example") }
-                    val accept = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text == "Accept" }
+                    val sessionText = if (edit) "Allow edits in this chat" else "Allow writes in this chat"
+                    val accept = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text == sessionText }
                     accept.doClick()
+                    val repeat = kotlinx.coroutines.withTimeout(5000) { events.approveToolCall(request.copy()) }
+                    assertTrue("Repeating the same operation should reuse the chat permission", repeat)
+                    events.clearSessionGrants()
                     PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
                     assertTrue("Approval preview must be released immediately", preview.isDisposed)
                 } finally {
@@ -1745,6 +1926,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val json = koogJsonSerializer.decodeJSONElementFromString(payload) as ai.koog.serialization.JSONObject
         for (session in listOf("todo-fixture", "temporary-todo-fixture")) {
             val tool = TodoWriteTool(project, session, HookManager(project))
+            val schema = ee.carlrobert.codegpt.agent.clients.AgentToolSchemaGenerator().generate(tool.descriptor)
+            val required = schema.jsonObject.getValue("properties").jsonObject.getValue("todos")
+                .jsonObject.getValue("items").jsonObject.getValue("required").jsonArray
+            assertThat(required.map { it.jsonPrimitive.content }).containsExactlyInAnyOrder("content", "status", "activeForm")
             val args = tool.decodeArgs(json, koogJsonSerializer)
             assertTrue(args.title.isEmpty())
             assertEquals(listOf("IN_PROGRESS", "PENDING", "COMPLETED"), args.todos.map { it.status.name })
@@ -1756,6 +1941,22 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertTrue(result.contains("Open sample"))
         }
         assertNull(ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, payload.replace("in_progress", "invalid")))
+        val panel = ee.carlrobert.codegpt.toolwindow.agent.ui.TodoListPanel()
+        fun update(done: Int) {
+            panel.updateTodos((0 until 9).map { index ->
+                TodoWriteTool.TodoItem("Task $index", when {
+                    index < done -> TodoWriteTool.TodoStatus.COMPLETED
+                    index == done -> TodoWriteTool.TodoStatus.IN_PROGRESS
+                    else -> TodoWriteTool.TodoStatus.PENDING
+                }, "Working $index")
+            })
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue(settingsComponents(panel).filterIsInstance<javax.swing.JTextArea>()
+                .any { it.text.startsWith("Plan: $done/9 completed") })
+        }
+        update(1)
+        update(5)
+        update(9)
     }
 
     fun testTodoCanUpdateWithoutRenamingTheTab() {
@@ -2271,7 +2472,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     1 -> listOf(PromptMessage.Tool.Call(
                         "compact-read",
                         "Read",
-                        """{"file_path":""" + JsonPrimitive(file.path) + "}",
+                        """{"file_path":""" + JsonPrimitive(file.path) + ""","offset":"1","limit":"50.0"}""",
                         ResponseMetaInfo.Empty
                     ))
                     2 -> listOf(PromptMessage.Assistant("COMPACT_FIXTURE_SUMMARY", ResponseMetaInfo.Empty))

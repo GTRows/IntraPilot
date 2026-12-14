@@ -99,6 +99,9 @@ class EditApprovalPanel(
                     }
                     link("Reject") { reject() }
                 }
+                request.sessionLabel?.let { text ->
+                    row { link(text) { approve(true) } }
+                }
             }.apply {
                 border = JBUI.Borders.empty(4, 8)
             },
@@ -132,7 +135,7 @@ class EditApprovalPanel(
     }
 
     private fun approve(auto: Boolean) {
-        onApprove(false)
+        onApprove(auto)
         removeSelf()
     }
 

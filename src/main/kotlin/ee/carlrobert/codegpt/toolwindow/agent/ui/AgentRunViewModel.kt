@@ -6,9 +6,9 @@ import ee.carlrobert.codegpt.agent.tools.*
 import ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolKind
 
 enum class SubagentStatus(val label: String) {
-    WAITING("Waiting"), RUNNING("Running"), COMPLETED("Completed"), FAILED("Failed"), STOPPED("Stopped");
+    WAITING("Queued"), RUNNING("Running"), APPROVAL("Needs approval"), STOPPING("Stopping"), COMPLETED("Completed"), INCOMPLETE("Incomplete"), FAILED("Failed"), STOPPED("Stopped");
 
-    val isActive: Boolean get() = this == WAITING || this == RUNNING
+    val isActive: Boolean get() = this == WAITING || this == RUNNING || this == APPROVAL || this == STOPPING
 }
 
 sealed class RunEntry {
@@ -90,6 +90,9 @@ sealed class RunEntry {
         override val result: TaskTool.Result? = null,
         val summary: TaskSummary? = null,
         val status: SubagentStatus = SubagentStatus.WAITING,
+        val startedAt: Long = System.nanoTime(),
+        val finishedAt: Long? = null,
+        val hasStarted: Boolean = false,
     ) : RunEntry() {
         override val kind: ToolKind = ToolKind.TASK
         override val toolName: String = "Task"
@@ -129,6 +132,37 @@ sealed class RunEntry {
 
 class AgentRunViewModel {
     private val expandedTasks = mutableSetOf<String>()
+    private val controls = mutableMapOf<String, Pair<() -> Unit, () -> Long>>()
+
+    fun control(id: String, stop: (() -> Unit)?, tokens: () -> Long) {
+        if (stop == null) controls.remove(id)
+        else if (items.any { it.id == id && it is RunEntry.TaskEntry && it.status.isActive }) {
+            controls[id] = stop to tokens
+        }
+    }
+
+    fun runningTokens(id: String) = controls[id]?.second?.invoke() ?: 0L
+    fun canStop(id: String) = id in controls
+
+    fun stop(id: String) {
+        val control = controls.remove(id) ?: return
+        items = items.map { if (it is RunEntry.TaskEntry && it.id == id && it.status.isActive)
+            it.copy(status = SubagentStatus.STOPPING) else it }
+        control.first()
+    }
+
+    fun waitingForApproval(id: String, waiting: Boolean) {
+        items = items.map {
+            if (it is RunEntry.TaskEntry && it.id == id && it.status.isActive && it.status != SubagentStatus.STOPPING) {
+                it.copy(status = when {
+                    waiting -> SubagentStatus.APPROVAL
+                    it.hasStarted -> SubagentStatus.RUNNING
+                    else -> SubagentStatus.WAITING
+                })
+            } else it
+        }
+    }
+
     var items: List<RunEntry> = emptyList()
         private set
 
@@ -145,16 +179,24 @@ class AgentRunViewModel {
     fun markTaskStarted(id: String) {
         items = items.map {
             if (it is RunEntry.TaskEntry && it.id == id && it.status == SubagentStatus.WAITING) {
-                it.copy(status = SubagentStatus.RUNNING)
+                it.copy(status = SubagentStatus.RUNNING, hasStarted = true)
             } else it
         }
     }
 
     fun finishActiveTasks(status: SubagentStatus) {
-        items = items.map { if (it is RunEntry.TaskEntry && it.status.isActive) it.copy(status = status) else it }
+        items = items.map {
+            if (it is RunEntry.TaskEntry && it.status.isActive) {
+                expandedTasks.remove(it.id)
+                it.copy(status = status, finishedAt = System.nanoTime(),
+                    summary = it.summary?.copy(tokens = runningTokens(it.id)))
+            } else it
+        }
+        controls.clear()
     }
 
     fun addEntry(entry: RunEntry) {
+        if (entry is RunEntry.TaskEntry && entry.status.isActive) expandedTasks.add(entry.id)
         items = items + entry
     }
 
@@ -165,21 +207,20 @@ class AgentRunViewModel {
                     val children = items.filter { it.parentId == existing.id }
                     val calls = children.size
 
-                    val totalTokens = when (val taskResult = result as? TaskTool.Result) {
-                        null -> TokenCounter.countForEntries(children)
-                        else -> if (taskResult.totalTokens > 0) taskResult.totalTokens else TokenCounter.countForEntries(
-                            children
-                        )
-                    }.toLong()
-
                     val taskResult = result as? TaskTool.Result
+                    val totalTokens = taskResult?.totalTokens ?: runningTokens(id)
                     val completedStatus = when {
-                        existing.status == SubagentStatus.WAITING || taskResult == null ||
+                        taskResult?.stopped == true -> SubagentStatus.STOPPED
+                        taskResult?.incomplete == true -> SubagentStatus.INCOMPLETE
+                        !existing.hasStarted || taskResult == null ||
                             taskResult.output.startsWith("Error:") -> SubagentStatus.FAILED
                         else -> SubagentStatus.COMPLETED
                     }
 
+                    controls.remove(id)
+                    expandedTasks.remove(id)
                     existing.copy(
+                        finishedAt = System.nanoTime(),
                         result = taskResult,
                         status = completedStatus,
                         summary = existing.summary?.copy(

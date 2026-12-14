@@ -168,15 +168,12 @@ class TodoListPanel : BorderLayoutPanel() {
     private fun currentLine(current: TodoWriteTool.TodoItem?): String {
         return current?.let {
             val total = currentTodos.size
-            val pos = currentTodos.indexOf(it) + 1
+            val completed = currentTodos.count { todo -> todo.status == TodoWriteTool.TodoStatus.COMPLETED }
             buildString {
-                append(taskText(it))
-                if (total > 0) {
-                    append("  (")
-                    append(pos)
-                    append('/')
-                    append(total)
-                    append(')')
+                append("Plan: $completed/$total completed")
+                if (completed < total) {
+                    append("  ")
+                    append(taskText(it))
                 }
             }
         } ?: "No tasks"
