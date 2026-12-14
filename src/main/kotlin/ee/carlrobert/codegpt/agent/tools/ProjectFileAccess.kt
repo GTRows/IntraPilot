@@ -7,6 +7,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.encoding.EncodingProjectManager
 import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.WinBase
 import com.sun.jna.platform.win32.WinDef
@@ -14,6 +15,8 @@ import com.sun.jna.platform.win32.WinNT
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
@@ -84,35 +87,52 @@ internal class ProjectFileAccess(basePath: String?) {
         if (attrs.isRegularFile) ModelFileAccess.requireSingleLink(path)
     }
 
-    internal class Revision(val exists: Boolean, val key: Any?, val modified: FileTime?, val bytes: ByteArray)
-    fun revision(path: Path): Revision {
+    fun <T> readChecked(path: Path, read: (Long) -> T): T {
+        resolve(path.toString())
+        val before = requireNotNull(attributes(path)) { "File does not exist" }
+        require(before.isRegularFile && before.size() <= MAX_BYTES) { "Only text files up to 1 MiB are supported" }
+        val result = read(before.size())
+        resolve(path.toString())
+        checkUnchanged(path, before)
+        return result
+    }
+
+    private fun checkUnchanged(path: Path, before: BasicFileAttributes) {
+        val after = requireNotNull(attributes(path))
+        require(before.fileKey() == after.fileKey() && before.lastModifiedTime() == after.lastModifiedTime() &&
+            before.size() == after.size()) { "File changed while reading" }
+    }
+
+    internal class Revision(val exists: Boolean, val key: Any?, val modified: FileTime?, val bytes: ByteArray, val charset: Charset)
+    fun revision(path: Path, charset: Charset = Charsets.UTF_8): Revision {
         resolve(path.toString(), true)
-        val before = attributes(path) ?: return Revision(false, null, null, ByteArray(0))
+        val before = attributes(path) ?: return Revision(false, null, null, ByteArray(0), Charsets.UTF_8)
         require(before.isRegularFile && before.size() <= MAX_BYTES) { "Only bounded text files are supported" }
         val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_BYTES + 1) }
         require(bytes.size <= MAX_BYTES) { "File is too large" }
-        decode(bytes)
-        val after = requireNotNull(attributes(path))
-        require(before.fileKey() == after.fileKey() && before.lastModifiedTime() == after.lastModifiedTime() && before.size() == after.size()) { "File changed while reading" }
-        return Revision(true, before.fileKey(), before.lastModifiedTime(), bytes)
+        decode(bytes, charset)
+        checkUnchanged(path, before)
+        return Revision(true, before.fileKey(), before.lastModifiedTime(), bytes, charset)
     }
 
     fun matches(path: Path, expected: Revision): Boolean = runCatching {
-        val current = revision(path)
+        val current = revision(path, expected.charset)
         current.exists == expected.exists && current.key == expected.key && current.modified == expected.modified && current.bytes.contentEquals(expected.bytes)
     }.getOrDefault(false)
 
     fun capture(project: Project, requested: String, args: Any, creating: Boolean, replacement: (String) -> String): Mutation {
         val path = resolve(requested, creating)
-        val disk = revision(path)
+        val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
+        val disk = revision(path, fileCharset(project, vf))
         require(creating || disk.exists) { "File does not exist" }
-        val vf = if (disk.exists) LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path) else null
+        require(disk.exists == (vf != null)) { "File changed while preparing approval" }
         val document = vf?.let { runReadAction { FileDocumentManager.getInstance().getDocument(it) } }
         require(!disk.exists || document != null) { "File cannot be edited as text" }
         val (before, stamp) = runReadAction { (document?.text ?: "") to document?.modificationStamp }
-        encode(before)
+        require(vf == null || vf.charset == disk.charset) { "File encoding changed while loading. Read the file again." }
+        encode(before, disk.charset)
         val after = normalizeText(replacement(before))
-        encode(after)
+        encode(after, disk.charset)
         require(matches(path, disk)) { "File changed while preparing approval" }
         return Mutation(path, args, disk, document, stamp, before, after)
     }
@@ -123,25 +143,45 @@ internal class ProjectFileAccess(basePath: String?) {
     }
 
     fun unchanged(mutation: Mutation): Boolean = matches(mutation.path, mutation.disk) && runReadAction {
-        mutation.document?.let { it.modificationStamp == mutation.stamp && it.text == mutation.before } ?: !mutation.disk.exists
+        mutation.document?.let {
+            FileDocumentManager.getInstance().getFile(it)?.charset == mutation.disk.charset &&
+                it.modificationStamp == mutation.stamp && it.text == mutation.before
+        } ?: !mutation.disk.exists
     }
 
     private fun attributes(path: Path): BasicFileAttributes? = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: NoSuchFileException) { null }
-    fun encode(text: String): ByteArray {
+    fun encode(text: String, charset: Charset = Charsets.UTF_8): ByteArray {
         require(text.length <= MAX_BYTES && '\u0000' !in text) { "Only bounded text files are supported" }
-        val buffer = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(text))
+        val buffer = try {
+            charset.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(text))
+        } catch (_: CharacterCodingException) {
+            throw IllegalArgumentException("Text cannot be saved using the file encoding ($charset).")
+        }
         require(buffer.remaining() <= MAX_BYTES) { "File is too large" }
         return ByteArray(buffer.remaining()).also { buffer.get(it) }
     }
 
-    fun decode(bytes: ByteArray): String {
+    fun decode(bytes: ByteArray, charset: Charset = Charsets.UTF_8): String {
         require(bytes.none { it == 0.toByte() }) { "Binary files are not supported" }
-        return Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+        return try {
+            charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            throw IllegalArgumentException("Cannot decode file as $charset. Check the file encoding in IntelliJ before retrying.")
+        }
     }
 
     companion object {
         const val MAX_BYTES = 1024 * 1024
+
+        fun fileCharset(project: Project, file: VirtualFile?): Charset {
+            if (file == null) return Charsets.UTF_8
+            if (file.isCharsetSet) return file.charset
+            val encodings = EncodingProjectManager.getInstance(project)
+            return encodings.getEncoding(file, true) ?: encodings.defaultCharset
+        }
+
         fun normalizeText(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
         suspend fun <T> onEdt(action: () -> T): T = suspendCancellableCoroutine { continuation ->
             ApplicationManager.getApplication().invokeLater {

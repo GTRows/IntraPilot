@@ -14,6 +14,8 @@ internal enum class IntegrationProvider(val label: String, val scopeExample: Str
     GITHUB("GitHub", "owner/repository"),
     GITLAB("GitLab", "group/project");
 
+    val supportsDiscovery: Boolean get() = this == BITBUCKET || this == CONFLUENCE
+
     val credentialKey: CredentialKey
         get() = CredentialKey.InternalIntegration(name)
 
@@ -25,10 +27,19 @@ internal data class IntegrationConnection(
     val baseUrl: String = "",
     val scope: String = "",
     val readResource: Boolean = true,
-    val searchSpace: Boolean = true
+    val searchSpace: Boolean = true,
+    val readDiff: Boolean = true,
+    val searchRepositories: Boolean = false
 ) {
     fun allowsRead(provider: IntegrationProvider, search: Boolean): Boolean =
-        enabled && if (search) provider == IntegrationProvider.CONFLUENCE && searchSpace else readResource
+        enabled && when {
+            search -> provider == IntegrationProvider.CONFLUENCE && searchSpace
+            provider == IntegrationProvider.CONFLUENCE -> readResource
+            else -> readResource || readDiff
+        }
+
+    fun canBrowse(provider: IntegrationProvider) =
+        enabled && provider == IntegrationProvider.BITBUCKET && scope.isEmpty() && searchRepositories
 }
 
 internal class IntegrationConnectionState : BaseState() {
@@ -38,7 +49,13 @@ internal class IntegrationConnectionState : BaseState() {
     var readResource by property(true)
     var searchSpace by property(true)
 
-    fun snapshot() = IntegrationConnection(enabled, baseUrl.orEmpty(), scope.orEmpty(), readResource, searchSpace)
+    var diffEnabled by string()
+    var searchRepositories by property(false)
+    var tokenOrigin by string()
+    var tokenBinding by string()
+
+    fun snapshot() = IntegrationConnection(enabled, baseUrl.orEmpty(), scope.orEmpty(), readResource, searchSpace,
+        diffEnabled?.toBooleanStrictOrNull() ?: readResource, searchRepositories)
 
     fun set(connection: IntegrationConnection) {
         enabled = connection.enabled
@@ -46,6 +63,8 @@ internal class IntegrationConnectionState : BaseState() {
         scope = connection.scope.takeIf(String::isNotEmpty)
         readResource = connection.readResource
         searchSpace = connection.searchSpace
+        diffEnabled = connection.readDiff.toString()
+        searchRepositories = connection.searchRepositories
     }
 }
 
@@ -71,7 +90,23 @@ internal class IntegrationSettings : SimplePersistentStateComponent<IntegrationS
     fun connection(provider: IntegrationProvider): IntegrationConnection = state[provider].snapshot()
 
     @Synchronized
-    fun save(connections: Map<IntegrationProvider, IntegrationConnection>) {
-        connections.forEach { (provider, connection) -> state[provider].set(connection) }
+    fun localBinding(provider: IntegrationProvider, connection: IntegrationConnection): String? {
+        val entry = state[provider]
+        return entry.tokenBinding?.takeIf { entry.snapshot() == connection && entry.tokenOrigin == connection.baseUrl }
+    }
+
+    @Synchronized
+    fun save(
+        connections: Map<IntegrationProvider, IntegrationConnection>,
+        updatedBindings: Map<IntegrationProvider, String?> = emptyMap()
+    ) {
+        connections.forEach { (provider, connection) ->
+            val entry = state[provider]
+            if (provider in updatedBindings || entry.baseUrl.orEmpty() != connection.baseUrl) {
+                entry.tokenBinding = updatedBindings[provider]
+                entry.tokenOrigin = connection.baseUrl.takeIf { entry.tokenBinding != null }
+            }
+            entry.set(connection)
+        }
     }
 }

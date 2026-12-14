@@ -131,6 +131,107 @@ class IntegrationReaderTest {
         assertEquals(1, calls)
     }
 
+    private val server = "https://fixture.internal.example/service"
+
+    private fun local(kind: IntegrationProvider) = IntegrationPolicy.localApproval(
+        kind, IntegrationConnection(true, server), "synthetic-binding"
+    ) { listOf("10.20.30.40") }
+
+    @Test
+    fun localSetupRejectsMixedAddressesAndMissingBindings() {
+        val connection = IntegrationConnection(true, server)
+        for (addresses in listOf(emptyList(), listOf("10.0.0.1", "203.0.113.8"), listOf("127.0.0.1"))) {
+            assertThrows(IntegrationIssue::class.java) {
+                IntegrationPolicy.localApproval(BITBUCKET, connection, "synthetic-binding") { addresses }
+            }
+        }
+        assertThrows(IntegrationIssue::class.java) {
+            IntegrationPolicy.localApproval(CONFLUENCE, connection, null) { error("Unexpected DNS") }
+        }
+        for (kind in listOf(GITHUB, GITLAB)) assertThrows(Exception::class.java) { local(kind) }
+        assertEquals(server, IntegrationPolicy.parseBase("HTTPS://FIXTURE.internal.example:443/service/").toString())
+        assertThrows(Exception::class.java) { IntegrationPolicy.parseBase("https://203.0.113.8") }
+    }
+
+    @Test
+    fun blankRepositoryUsesExactLinkOrSelectedRepository() {
+        val approval = local(BITBUCKET)
+        val link = "$server/projects/TEAM/repos/repo/pull-requests/7/diff"
+        val target = IntegrationReader.resolveTarget(approval, link, "OTHER/project")
+        assertEquals("TEAM/repo", target.scope)
+        val plan = IntegrationReader.plan(target, link)
+        assertEquals(plan, IntegrationReader.plan(IntegrationReader.resolveTarget(approval, "7", "TEAM/repo"), "7"))
+        assertThrows(IntegrationIssue::class.java) { IntegrationReader.resolveTarget(approval, "7", null) }
+        assertThrows(Exception::class.java) { IntegrationReader.plan(target, link.replace("fixture.", "other.")) }
+        assertThrows(Exception::class.java) { IntegrationReader.resolveTarget(approval, "7", "TEAM/../repo") }
+        val managed = approve(BITBUCKET, "TEAM/repo", "/service", configured = IntegrationConnection(true, server))
+        assertEquals("TEAM/repo", managed.scope)
+        assertThrows(Exception::class.java) { IntegrationReader.plan(managed, link.replace("TEAM", "OTHER")) }
+        assertThrows(Exception::class.java) { IntegrationReader.repositoryRequest(managed, "") }
+    }
+
+    @Test
+    fun discoveryUsesOnlyMatchingGitRemotesAndBoundedRepositoryNames() {
+        val approval = local(BITBUCKET)
+        val base = approval.base
+        assertEquals("TEAM/repo", IntegrationReader.remoteRepository(base, "$server/scm/TEAM/repo.git"))
+        assertEquals("TEAM/repo", IntegrationReader.remoteRepository(base, "ssh://git@fixture.internal.example:7999/TEAM/repo.git"))
+        assertNull(IntegrationReader.remoteRepository(base, "$server/other/scm/TEAM/repo.git"))
+        assertNull(IntegrationReader.remoteRepository(base, "https://other.example/service/scm/TEAM/repo.git"))
+        assertEquals("$server/rest/api/1.0/repos?limit=25&name=demo+lib",
+            IntegrationReader.repositoryRequest(approval, "demo lib").uri.toString())
+        assertThrows(Exception::class.java) { IntegrationReader.repositoryRequest(approval, "x&limit=100") }
+        val values = """{"values":[{"project":{"key":"TEAM"},"slug":"repo"},{"project":{"key":"TEAM"},"slug":"../repo"}]}"""
+        assertEquals(listOf("TEAM/repo"), IntegrationReader.repositoryNames(values.toByteArray()))
+        val saved = IntegrationConnection(true, server, readResource = false, readDiff = false, searchRepositories = true)
+        assertTrue(saved.canBrowse(BITBUCKET))
+        assertFalse(saved.copy(scope = "TEAM/repo").canBrowse(BITBUCKET))
+        assertFalse(saved.copy(enabled = false).canBrowse(BITBUCKET))
+        assertFalse(saved.allowsRead(BITBUCKET, false))
+    }
+
+    @Test
+    fun detailsAndDiffUseOnlyTheSelectedRequest() = runBlocking {
+        val target = IntegrationReader.resolveTarget(local(BITBUCKET), "7", "TEAM/repo")
+        val connection = IntegrationConnection(true, server, readDiff = false)
+        val details = IntegrationReader.plan(target, "7", connection = connection)
+        assertTrue(details.requests.single().uri.path.endsWith("/pull-requests/7"))
+        val result = IntegrationReader.execute(target, details) { """{"id":7,"title":"Summary"}""".toByteArray() }
+        assertTrue(result.contains("Summary"))
+        val diff = IntegrationReader.plan(target, "7", connection = connection.copy(readResource = false, readDiff = true))
+        assertTrue(diff.requests.single().uri.path.endsWith("/pull-requests/7.diff"))
+        assertTrue(IntegrationReader.execute(target, diff) { "diff --git a/file b/file".toByteArray() }.contains("diff --git"))
+        assertThrows(Exception::class.java) {
+            IntegrationReader.plan(target, "7", connection = connection.copy(readResource = false))
+        }
+        Unit
+    }
+
+    @Test
+    fun confluenceWorksWithoutSpaceAndEnforcesPageAndSearchIndependently() = runBlocking {
+        val approval = local(CONFLUENCE)
+        val searchOnly = IntegrationConnection(true, server, readResource = false)
+        val search = IntegrationReader.plan(approval, "notes", true, searchOnly)
+        assertFalse(URLDecoder.decode(search.requests.single().uri.rawQuery, StandardCharsets.UTF_8).contains("space ="))
+        val results = IntegrationReader.execute(approval, search) {
+            """{"results":[{"type":"page","id":"7","space":{"key":"ONE"}},{"type":"page","id":"8","space":{"key":"TWO"}}]}""".toByteArray()
+        }
+        assertTrue(results.contains("Page 7") && results.contains("Page 8"))
+        assertThrows(Exception::class.java) { IntegrationReader.plan(approval, "7", false, searchOnly) }
+        assertThrows(Exception::class.java) {
+            IntegrationReader.plan(approval, "notes", true, searchOnly.copy(readResource = true, searchSpace = false))
+        }
+        val page = IntegrationReader.plan(approval, "7")
+        val body = """{"id":"7","type":"page","space":{"key":"ONE"},"body":{"storage":{"value":"<p>Text</p>"}}}"""
+        assertTrue(IntegrationReader.execute(approval, page) { body.toByteArray() }.contains("Text"))
+        val link = "$server/spaces/TWO/pages/7"
+        val scoped = IntegrationReader.resolveTarget(approval, link, null)
+        assertThrows(Exception::class.java) {
+            runBlocking { IntegrationReader.execute(scoped, IntegrationReader.plan(scoped, link)) { body.toByteArray() } }
+        }
+        Unit
+    }
+
     private suspend fun readChange(
         approval: ApprovedIntegration, link: String, metadataPath: String, diffPath: String, idField: String,
         metadataAccept: String = "application/json", diffAccept: String

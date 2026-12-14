@@ -52,3 +52,9 @@ The standard Agent uses the project-root `PROXYAI.md` when present. Use
 **New Agent with AGENTS.md** in the Agent toolbar to open a separate session
 with the project's root `AGENTS.md` as its instruction source. The source
 is shown in the session controls.
+
+## Optional internal context
+
+Open **Settings > Tools > IntraPilot > Connections > Internal Integrations**. Enable Bitbucket Data Center or Confluence Data Center, enter the HTTPS server base URL including its context path, and enter your HTTP access token or personal access token. Select the required read, search or diff permissions and click **Apply**. **Test Connection** is optional. The Bitbucket test checks server availability. Use **Preview** to check access to the resource.
+
+Leave the repository or space key blank to use the resources available to your token, subject to any installed policy. To limit access, enter a repository in PROJECT/repository format or a space key. In Chat or Agent, open **Internal Context** to preview a PR link or Confluence page. A numeric PR ID requires a repository. Use a matching Git remote or enable repository search and select the repository. Review the result before attaching it to your draft.

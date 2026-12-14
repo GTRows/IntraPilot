@@ -229,9 +229,13 @@ object ToolCallDescriptorFactory {
 
         val lineBadge = when (result) {
             is ReadTool.Result.Success -> {
-                Badge(
-                    "[${result.lineCount} lines]",
-                    action = { showTextDialog(result.content, "File Content: $fileName") })
+                val first = result.startLine ?: 1
+                val label = when (result.lineCount) {
+                    0 -> "[0 lines]"
+                    1 -> "[L$first]"
+                    else -> "[L$first-L${first + result.lineCount - 1}]"
+                }
+                Badge(label, action = { showTextDialog(result.content, "File Content: $fileName") })
             }
 
             else -> null
@@ -246,7 +250,8 @@ object ToolCallDescriptorFactory {
             fileLink = FileLink(
                 path = linkPath,
                 displayName = fileName,
-                enabled = true
+                enabled = true,
+                line = (result as? ReadTool.Result.Success)?.takeIf { it.lineCount > 0 }?.let { it.startLine ?: 1 }
             ),
             secondaryBadges = listOfNotNull(lineBadge),
             args = args,

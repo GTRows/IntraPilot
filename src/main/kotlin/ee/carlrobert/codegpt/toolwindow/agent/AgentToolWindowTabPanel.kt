@@ -342,11 +342,13 @@ class AgentToolWindowTabPanel(
 
     fun submitMessage(message: MessageWithContext) {
         if (message.text.isBlank() || compactJob != null || undoInProgress) return
+        val selectedModel = service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
+        if (selectedModel == null) {
+            OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
+            return
+        }
         compactStatus.text = ""
         clearLandingView()
-
-        val selectedModel = service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
-        if (selectedModel == null) {OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"),NotificationType.ERROR);return}
         selectedModel.let {
             agentSession.serviceType = it.provider
             agentSession.modelCode = it.selectionId

@@ -27,7 +27,7 @@ IPv4 addresses for the exact HTTPS route and selected model. This record stays
 in non-roaming IDE settings. Model requests use the recorded addresses without
 performing a new DNS lookup.
 
-Optional context integrations read from separately approved self-hosted Bitbucket, Confluence, GitHub Enterprise Server, or GitLab instances. When you attach an integration result to a request, that context can be sent to your approved model service. The integration credential authenticates only to its integration service and is not part of the model request.
+Optional internal integrations start disabled. Bitbucket and Confluence can use the HTTPS address and token you save in the IDE. User-initiated requests resolve that host and accept only private IPv4 destinations. Without a configured repository or space restriction, the token and server determine which resources are accessible. Search terms go to the selected service. The picker can use matching project Git remotes locally to identify a repository. An installed managed integration policy takes precedence. GitHub Enterprise Server and GitLab still require a managed policy. Interactive Bitbucket and Confluence connections use the IDE certificate settings. Automatically accepting untrusted certificates can allow server impersonation. When you attach an integration result to a request, that context can be sent to your approved model service. The integration credential authenticates only to its integration service and is not part of the model request.
 
 IntraPilot has no public model provider, fallback service, publisher telemetry, or publisher account. The IDE, the model host, and any enabled integration service have their own data and network policies.
 

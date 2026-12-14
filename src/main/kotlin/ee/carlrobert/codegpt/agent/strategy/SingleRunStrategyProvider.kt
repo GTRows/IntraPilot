@@ -34,6 +34,9 @@ import ee.carlrobert.codegpt.agent.normalizeToolArgumentsJson
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
+import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorSelectionTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
 import java.util.*
 import java.util.concurrent.atomic.AtomicInteger
@@ -356,7 +359,16 @@ private fun promptTokenCount(
 internal fun buildTagContext(project: Project, tags: List<TagDetails>): String {
     val contextBuilder = StringBuilder()
     val tempMessage = ChatMessage("")
-    tags.filter(TagDetails::selected).forEach { tagDetails ->
+    val selected = tags.filter(TagDetails::selected)
+    val snippets = selected.mapNotNull { tag ->
+        when (tag) {
+            is SelectionTagDetails -> tag.virtualFile.takeUnless { tag.selectedText.isNullOrEmpty() }
+            is EditorSelectionTagDetails -> tag.virtualFile.takeUnless { tag.selectedText.isNullOrEmpty() }
+            else -> null
+        }
+    }.toSet()
+    selected.forEach { tagDetails ->
+        if (tagDetails is EditorTagDetails && tagDetails.virtualFile in snippets) return@forEach
         val processor = TagProcessorFactory.getProcessor(project, tagDetails)
         processor.process(tempMessage, contextBuilder)
     }

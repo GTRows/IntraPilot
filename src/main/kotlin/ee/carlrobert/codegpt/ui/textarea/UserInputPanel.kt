@@ -658,6 +658,12 @@ class UserInputPanel @JvmOverloads constructor(
 
     private fun handleSubmit(text: String) {
         if (text.isNotEmpty() && submitButton.isEnabled && !promptTextField.isExpandingProjectCommand) {
+            if (featureType == FeatureType.AGENT &&
+                ModelSettings.getInstance().getTabModelSelection(featureType, getTabModelSelectionId()) == null
+            ) {
+                OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
+                return
+            }
             onSubmit(text)
             promptTextField.clear()
         }

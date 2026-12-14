@@ -37,8 +37,8 @@ class RollbackService(private val project: Project) {
     ) {
         val run = activeRunsBySession[sessionId] ?: return
         val current = runCatching {
-            access.revision(mutation.path).takeIf { revision ->
-                val diskText = ProjectFileAccess.normalizeText(access.decode(revision.bytes)).removePrefix("\uFEFF")
+            access.revision(mutation.path, mutation.disk.charset).takeIf { revision ->
+                val diskText = ProjectFileAccess.normalizeText(access.decode(revision.bytes, revision.charset)).removePrefix("\uFEFF")
                 revision.exists && diskText == mutation.after.removePrefix("\uFEFF") &&
                     (mutation.document?.text ?: mutation.after) == mutation.after
             }
@@ -46,7 +46,7 @@ class RollbackService(private val project: Project) {
         val path = mutation.path.toString().replace('\\', '/')
         run.changes.compute(path) { _, older ->
             val continuous = older == null || (older.applied?.let { applied ->
-                applied.key == mutation.disk.key &&
+                applied.key == mutation.disk.key && applied.charset == mutation.disk.charset &&
                     applied.modified == mutation.disk.modified &&
                     applied.bytes.contentEquals(mutation.disk.bytes) &&
                     older.afterText == mutation.before
@@ -166,7 +166,7 @@ class RollbackService(private val project: Project) {
 
     private fun matches(access: ProjectFileAccess, file: VirtualFile, change: Change): Boolean {
         val revision = change.applied ?: return false
-        return file.isValid && access.matches(file.toNioPath(), revision) &&
+        return file.isValid && file.charset == revision.charset && access.matches(file.toNioPath(), revision) &&
             FileDocumentManager.getInstance().getDocument(file)?.text == change.afterText
     }
 

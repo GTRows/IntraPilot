@@ -263,9 +263,9 @@ class IntelliJSearchTool(
             val content = runCatching {
                 val path = access.resolve(file.path)
                 if (file.fileType.isBinary) return true
-                val revision = access.revision(path)
+                val revision = access.revision(path, ProjectFileAccess.fileCharset(project, file))
                 if (!revision.exists) return true
-                access.decode(revision.bytes)
+                access.decode(revision.bytes, revision.charset).removePrefix("\uFEFF")
             }.getOrNull() ?: return true
 
             for ((lineIndex, line) in content.lineSequence().withIndex()) {
@@ -360,6 +360,54 @@ class IntelliJSearchTool(
             tokens.map { t -> NameUtil.buildMatcher("*$t*").build() }
         }
 
+        fun addElements(name: String, elements: Iterable<PsiElement>) {
+            for (psi in elements) {
+                checkCancelled()
+                val target = psi.navigationElement ?: psi
+                val psiFile = target.containingFile
+                val vf = psiFile?.virtualFile ?: continue
+                if (!vf.isInLocalFileSystem || !scope.contains(vf)) continue
+                if (!matchesFileType(vf, args.fileType)) continue
+                if (runCatching { ProjectFileAccess(project.basePath).resolve(vf.path) }.isFailure) continue
+                val svc = project.service<ProxyAISettingsService>()
+                if (svc.isPathIgnored(vf.path)) continue
+
+                val offset = when (target) {
+                    is PsiNameIdentifierOwner -> target.nameIdentifier?.textOffset
+                        ?: target.textOffset
+
+                    else -> target.textOffset
+                }.coerceAtLeast(0)
+
+                val document = PsiDocumentManager.getInstance(project).getDocument(psiFile)
+                val (line, col) = computeLineCol(document, offset)
+                val snippet = getContextText(psiFile, offset)
+                val context = if (target is PsiMethod && document != null) {
+                    val declaration = target.children.firstOrNull {
+                        it !is PsiComment && it !is PsiWhiteSpace && it.textLength > 0
+                    }?.textRange?.startOffset ?: offset
+                    val first = document.getLineNumber(declaration) + 1
+                    val end = target.body?.textRange?.endOffset ?: target.textRange.endOffset
+                    val last = document.getLineNumber(maxOf(offset, end - 1)) + 1
+                    val count = minOf(last - first + 1, ReadTool.MAX_PAGE_LINES)
+                    "Read(offset=$first, limit=$count) $snippet"
+                } else snippet
+
+                if (results.any { it.file == vf.path && it.line == line && it.column == col }) continue
+                results.add(
+                    SearchMatch(
+                        file = vf.path,
+                        line = line,
+                        column = col,
+                        text = (target as? PsiNamedElement)?.name ?: name,
+                        context = context
+                    )
+                )
+
+                if (results.size >= max) return
+            }
+        }
+
         fun addFromModel(model: ChooseByNameModel) {
             checkCancelled()
             val names: Array<String> = when (model) {
@@ -384,46 +432,19 @@ class IntelliJSearchTool(
                     else -> emptyArray()
                 }.filterIsInstance<PsiElement>()
 
-                for (psi in elements) {
-                    checkCancelled()
-                    val target = psi.navigationElement ?: psi
-                    val psiFile = target.containingFile
-                    val vf = psiFile?.virtualFile
-                    if (vf == null || !vf.isInLocalFileSystem || !scope.contains(vf)) continue
-                    if (!matchesFileType(vf, args.fileType)) continue
-                    if (runCatching { ProjectFileAccess(project.basePath).resolve(vf.path) }.isFailure) continue
-                    val svc = project.service<ProxyAISettingsService>()
-                    if (svc.isPathIgnored(vf.path)) continue
-
-                    val offset = when (target) {
-                        is PsiNameIdentifierOwner -> target.nameIdentifier?.textOffset
-                            ?: target.textOffset
-
-                        else -> target.textOffset
-                    }.coerceAtLeast(0)
-
-                    val document =
-                        psiFile?.let { PsiDocumentManager.getInstance(project).getDocument(it) }
-                    val (line, col) = computeLineCol(document, offset)
-                    val context = if (psiFile != null) getContextText(psiFile, offset) else null
-
-                    val displayFile = vf?.path ?: (psiFile?.name ?: psi.toString())
-
-                    results.add(
-                        SearchMatch(
-                            file = displayFile,
-                            line = line,
-                            column = col,
-                            text = (target as? PsiNamedElement)?.name ?: name,
-                            context = context
-                        )
-                    )
-
-                    if (results.size >= max) return
-                }
+                addElements(name, elements)
+                if (results.size >= max) return
             }
         }
 
+        val methodName = pattern.trim().removeSuffix("()")
+        if (methodName.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*")) &&
+            (args.fileType.isNullOrBlank() || args.fileType.trimStart('.').equals("java", true))
+        ) {
+            val methods = PsiShortNamesCache.getInstance(project).getMethodsByName(methodName, scope)
+            addElements(methodName, methods.asIterable())
+            if (results.isNotEmpty()) return results
+        }
         addFromModel(GotoFileModel(project))
         if (results.size >= max) return results.distinctBy { Triple(it.file, it.line, it.column) }
         addFromModel(GotoClassModel2(project))

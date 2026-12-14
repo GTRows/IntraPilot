@@ -6,6 +6,9 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import ee.carlrobert.codegpt.credentials.CredentialsStore
+import com.intellij.util.xmlb.XmlSerializer
+import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JPasswordField
 import javax.swing.JTabbedPane
@@ -51,6 +54,63 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         }
     }
 
+    fun testUrlAndTokenSaveWithoutRepositoryOrSpaceAndChangesCannotReuseTheToken() {
+        val settings = service<IntegrationSettings>()
+        val original = settings.state
+        val providers = listOf(IntegrationProvider.BITBUCKET, IntegrationProvider.CONFLUENCE)
+        val configurable = IntegrationsConfigurable()
+        val secret = java.util.UUID.randomUUID().toString()
+        check(providers.all { CredentialsStore.bindingId(it.credentialKey) == null })
+        try {
+            settings.loadState(IntegrationSettingsState())
+            val tabs = configurable.createComponent() as JTabbedPane
+            providers.forEachIndexed { index, provider ->
+                val ui = UIUtil.uiTraverser(tabs.getComponentAt(index))
+                ui.filter(JBTextField::class.java).toList().first().text = "https://fixture.internal.example/service/"
+                ui.filter(JPasswordField::class.java).toList().single().text = "Bearer $secret"
+                val toggles = ui.filter(JCheckBox::class.java).toList()
+                toggles.single { it.text == "Enable " + provider.label }.isSelected = true
+                if (index == 0) {
+                    toggles.single { it.text == "Read diffs" }.isSelected = false
+                    toggles.single { it.text.startsWith("Search repositories") }.isSelected = true
+                }
+                ui.filter(JButton::class.java).single { it.text == "Test Connection" }.doClick()
+            }
+            configurable.apply()
+            assertFalse(configurable.isModified)
+            val xml = XmlSerializer.serialize(settings.state)
+            assertFalse(com.intellij.openapi.util.JDOMUtil.writeElement(xml).contains(secret))
+            val restored = XmlSerializer.deserialize(xml, IntegrationSettingsState::class.java)
+            settings.loadState(restored)
+            for (provider in providers) {
+                val connection = settings.connection(provider)
+                assertTrue(connection.enabled && connection.scope.isEmpty())
+                assertEquals("https://fixture.internal.example/service", connection.baseUrl)
+                val binding = requireNotNull(settings.localBinding(provider, connection))
+                assertTrue(secret == CredentialsStore.getApprovedCredential(provider.credentialKey, binding))
+                if (provider == IntegrationProvider.BITBUCKET) {
+                    assertTrue(connection.readResource && !connection.readDiff && connection.canBrowse(provider))
+                }
+            }
+            UIUtil.uiTraverser(tabs.getComponentAt(0)).filter(JBTextField::class.java).toList().first().text =
+                "https://other.internal.example"
+            org.junit.Assert.assertThrows(com.intellij.openapi.options.ConfigurationException::class.java) {
+                configurable.apply()
+            }
+            assertEquals("https://fixture.internal.example/service", settings.connection(providers.first()).baseUrl)
+        } finally {
+            configurable.disposeUIResources()
+            providers.forEach { CredentialsStore.setCredential(it.credentialKey, null) }
+            settings.loadState(original)
+        }
+    }
+
+    fun testLegacyDisabledReadsDoNotGainDiffAccess() {
+        val legacy = IntegrationConnectionState().apply { enabled = true; readResource = false }
+        assertFalse(legacy.snapshot().allowsRead(IntegrationProvider.BITBUCKET, false))
+        assertFalse(legacy.snapshot().canBrowse(IntegrationProvider.BITBUCKET))
+    }
+
     fun testConfluenceReadAndSearchCanBeSelectedSeparately() {
         val settings = service<IntegrationSettings>()
         val provider = IntegrationProvider.CONFLUENCE
@@ -60,7 +120,7 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
             settings.save(mapOf(provider to IntegrationConnection(true, "https://fixture.internal.example", "DOCS")))
             val tabs = configurable.createComponent() as JTabbedPane
             val permissions = UIUtil.uiTraverser(tabs.getComponentAt(1)).filter(JCheckBox::class.java).toList()
-            permissions.single { it.text == "Read approved pages" }.isSelected = false
+            permissions.single { it.text == "Read pages" }.isSelected = false
             assertTrue(configurable.isModified)
             configurable.apply()
             val saved = settings.connection(provider)

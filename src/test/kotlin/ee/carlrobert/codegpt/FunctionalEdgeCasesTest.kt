@@ -61,6 +61,10 @@ import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
 import ee.carlrobert.codegpt.agent.MessageWithContext
+import ee.carlrobert.codegpt.agent.ToolSpecs
+import ee.carlrobert.codegpt.agent.rollback.RollbackResult
+import ee.carlrobert.codegpt.agent.rollback.RollbackService
+import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.koogJsonSerializer
 import com.intellij.openapi.components.service
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
@@ -1464,6 +1468,82 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         })
     }
 
+    fun testAgentKeepsDraftAndLandingWithoutModel() {
+        val models = service<ModelSettings>()
+        val saved = models.state.modelSelections.remove(FeatureType.AGENT.name)
+        try {
+            for (landing in listOf(true, false)) {
+                var opened = false
+                val session = AgentSession("no-model-$landing", Conversation())
+                val panel = AgentToolWindowTabPanel(project, session,
+                    initialMessageSubmitHandler = if (landing) ({ _ -> opened = true }) else null)
+                try {
+                    val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+                    input.setTextAndFocus("Keep this draft")
+                    val send = settingsComponents(input).filterIsInstance<IconActionButton>()
+                        .single { it.getClientProperty("actionCode") == "SUBMIT" }
+                    assertTrue(send.isEnabled)
+                    send.click()
+                    assertFalse(opened)
+                    assertEquals("Keep this draft", input.currentPromptText())
+                    panel.submitMessage(MessageWithContext("Direct invocation"))
+                    assertTrue(settingsComponents(panel).any { it is ee.carlrobert.codegpt.toolwindow.agent.ui.AgentToolWindowLandingPanel })
+                    assertTrue(session.conversation.messages.isEmpty())
+                } finally {
+                    Disposer.dispose(panel)
+                }
+            }
+        } finally {
+            if (saved != null) models.state.modelSelections[FeatureType.AGENT.name] = saved
+        }
+    }
+
+    fun testTodoCanUpdateWithoutRenamingTheTab() {
+        val payload = """{"todos":[{"content":"Inspect sample","activeForm":"Inspecting sample","status":"IN_PROGRESS"}]}"""
+        val args = ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, payload) as TodoWriteTool.Args
+        assertTrue(args.title.isBlank())
+        val result = runBlocking { TodoWriteTool(project, "todo-fixture", HookManager(project)).execute(args) }
+        assertTrue(result.contains("Inspecting sample"))
+        assertNull(ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, """{"title":"Missing list"}"""))
+    }
+
+    fun testAgentUsesIdeEncodingForReadSearchApprovedEditAndUndo() {
+        val root = useSearchContentRoot()
+        val path = root.resolve("CharsetSample.java")
+        val encoding = charset("windows-1254")
+        val text = "class CharsetSample {\r\n    int count = 1; // \u011f\u0131\u015f\r\n}\r\n"
+        Files.write(path, text.toByteArray(encoding))
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        file.charset = encoding
+        val session = "charset-sample"
+        val read = ReadTool(project, session, HookManager(project))
+        val edit = EditTool(project, session, HookManager(project))
+        val rollback = RollbackService.getInstance(project)
+        fun <T> background(action: suspend () -> T): T =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { action() } })
+        fun checkRead() {
+            val result = background { read.execute(ReadTool.Args(file.name, 2, 1)) }
+            assertThat(result).isInstanceOf(ReadTool.Result.Success::class.java)
+            assertEquals("2\t    int count = 1; // \u011f\u0131\u015f", (result as ReadTool.Result.Success).content)
+        }
+        checkRead()
+        assertEquals(1, runSearch(IntelliJSearchTool.Args("count = 1", path = file.name, mode = "text")).totalMatches)
+        myFixture.openFileInEditor(file)
+        checkRead()
+        val args = EditTool.Args(file.path, "count = 1", "count = 2", "Change count")
+        val invalid = args.copy(newString = "count = 2 /* \u4e00 */")
+        assertTrue(runCatching { background { edit.prepareApproval(invalid) } }.isFailure)
+        val mutation = background { edit.prepareApproval(args) }
+        assertTrue(Files.readAllBytes(path).contentEquals(text.toByteArray(encoding)))
+        rollback.startSession(session)
+        val result = background { edit.executeApproved(args, mutation) }
+        assertThat(result).isInstanceOf(EditTool.Result.Success::class.java)
+        assertTrue(Files.readAllBytes(path).contentEquals(text.replace("count = 1", "count = 2").toByteArray(encoding)))
+        rollback.finishSession(session)
+        assertThat(background { rollback.rollbackSession(session) }).isInstanceOf(RollbackResult.Success::class.java)
+        assertTrue(Files.readAllBytes(path).contentEquals(text.toByteArray(encoding)))
+    }
+
     fun testReadUsesTheSameDenyRuleForRelativeAndAbsolutePaths() {
         val root = useSearchContentRoot()
         val file = addSearchFile(root, "ReadPolicy.txt", "synthetic read witness")
@@ -1490,6 +1570,78 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
         val descriptor = ToolCallDescriptorFactory.create(project, ReadTool.NAME, args, result)
         assertThat(descriptor.fileLink?.path).isEqualTo(file.path)
+    }
+
+    fun testSelectionCarriesLineRangeWithoutDuplicatingEditorFile() {
+        val file = addSearchFile(useSearchContentRoot(), "SelectionRange.txt", "OUTSIDE_START\nfirst\nsecond\nOUTSIDE_END")
+        myFixture.openFileInEditor(file)
+        val editor = myFixture.editor
+        val selection = editor.selectionModel
+        selection.setSelection(editor.document.getLineStartOffset(1), editor.document.getLineStartOffset(3))
+        val snapshot = SelectionTagDetails(file, selection)
+        val current = EditorSelectionTagDetails(file, selection)
+        selection.removeSelection()
+        for (snippet in listOf(snapshot, current)) {
+            val editorFile = ee.carlrobert.codegpt.ui.textarea.header.tag.EditorTagDetails(file)
+            val context = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, listOf(snippet, editorFile))
+            assertThat(context).contains("Selected lines 2-3", "first\nsecond").doesNotContain("OUTSIDE_")
+            val explicit = ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(file)
+            val complete = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, listOf(snippet, explicit))
+            assertThat(complete).contains("OUTSIDE_START", "OUTSIDE_END")
+        }
+    }
+
+    fun testMethodLookupAndReadTargetOnlyTheDeclarationInALargeFile() {
+        val root = Files.createDirectories(useSearchContentRoot().resolve("method-range"))
+        PsiTestUtil.addSourceRoot(myFixture.module,
+            requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(root)))
+        val name = "computeWindowValue"
+        val source = buildString {
+            appendLine("class RangeFixture {")
+            repeat(3000) { appendLine("    // unrelated $name") }
+            appendLine("    int $name() {")
+            appendLine("        return 42;")
+            appendLine("    }")
+            appendLine("    void otherMethod() {}")
+            appendLine("}")
+        }
+        val file = addSearchFile(root, "RangeFixture.java", source)
+        val hit = runSearch(IntelliJSearchTool.Args(name, mode = "names", fileType = "java"))
+        assertThat(hit.matches).describedAs(hit.output).hasSize(1)
+        assertEquals(3002, hit.matches.single().line)
+        assertThat(hit.output).contains("Read(offset=3002, limit=3)")
+        myFixture.openFileInEditor(file)
+        val document = myFixture.editor.document
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+            val index = document.getLineStartOffset(3002)
+            document.replaceString(index, document.getLineEndOffset(3002), "        return 43;")
+        }
+        val tool = ReadTool(project, "range-fixture", HookManager(project))
+        val args = ReadTool.Args(file.path, 3002, 3)
+        val result = runBlocking { tool.execute(args) } as ReadTool.Result.Success
+        assertEquals(3, result.lineCount)
+        assertFalse(result.truncated)
+        assertThat(tool.encodeResultToString(result, koogJsonSerializer))
+            .contains("3002\t    int $name()", "3003\t        return 43;", "3004\t    }")
+            .doesNotContain("unrelated", "otherMethod", "return 42", "continue with")
+        val card = ToolCallDescriptorFactory.create(project, ReadTool.NAME, args, result)
+        assertEquals(3002, card.fileLink?.line)
+        assertEquals("[L3002-L3004]", card.secondaryBadges.single().text)
+    }
+
+    fun testDiskRangeStopsBeforeUnrelatedTailAndRejectsInvalidTextInRange() {
+        val path = useSearchContentRoot().resolve("RangeDisk.txt")
+        val prefix = "first\r\nsecond\r\nthird\r\n" + "padding\r\n".repeat(3500)
+        Files.write(path, prefix.toByteArray() + byteArrayOf(0xc3.toByte(), 0x28))
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        file.charset = Charsets.UTF_8
+        assertNull(com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getCachedDocument(file))
+        val tool = ReadTool(project, "disk-range", HookManager(project))
+        val result = runBlocking { tool.execute(ReadTool.Args(file.name, 2, 1)) } as ReadTool.Result.Success
+        assertEquals("2\tsecond", result.content)
+        assertFalse(result.truncated)
+        val bad = runBlocking { tool.execute(ReadTool.Args(file.name, 3504, 1)) } as ReadTool.Result.Error
+        assertThat(bad.error).contains("UTF-8")
     }
 
     fun testReadPagesLargeRangesWithoutSkippingLines() {

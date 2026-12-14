@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-14
+
+### Fixed
+
+- Use the IntelliJ file encoding for Agent reads, text search, approved edits and rollback. Target selected line ranges and Java method declarations.
+- Preserve the Agent draft when a model is missing, tolerate older service settings and handle task updates without a title.
+
+### Changed
+
+- Bitbucket and Confluence support direct HTTPS server and token setup with optional repository and space restrictions. Existing managed policies take precedence.
+- Choose read, search and diff permissions separately where applicable. Find Bitbucket repositories from matching Git remotes, PR links or a repository search.
+
 ## [0.1.3] - 2026-12-12
 
 ### Changed

@@ -46,6 +46,34 @@ import javax.swing.JPanel
 
 class CustomServiceListFormTest : BasePlatformTestCase() {
 
+    fun testUnsupportedLegacyServiceDoesNotBreakModelInitialization() {
+        val xml = XmlSerializer.serialize(CustomServicesState(CustomServiceSettingsState().apply { name = "Legacy" }))
+        val option = xml.getChildren("option").single { it.getAttributeValue("name") == "services" }
+        val legacy = """{"template":"RETIRED_PROVIDER","id":"old"}"""
+        for (payload in listOf("[$legacy]", "null", "[]", "[null]", "{", """[{"template":"INTERNAL","contextWindowSize":"invalid"}]""")) {
+            option.setAttribute("value", payload)
+            val state = XmlSerializer.deserialize(xml, CustomServicesState::class.java)
+            val empty = state.services.single()
+            assertThat(empty.id).isNotEqualTo("old")
+            assertThat(empty.chatCompletionSettings.url).isNullOrEmpty()
+            assertThat(empty.chatCompletionSettings.body["model"]).isNull()
+        }
+    }
+
+    fun testValidInternalServiceSurvivesAnUnsupportedNeighbor() {
+        val saved = CustomServiceSettingsState().apply {
+            name = "Saved model"
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        val xml = XmlSerializer.serialize(CustomServicesState(saved))
+        val option = xml.getChildren("option").single { it.getAttributeValue("name") == "services" }
+        val json = option.getAttributeValue("value").removePrefix("[")
+        option.setAttribute("value", """[{"template":"RETIRED_PROVIDER"},null,$json""")
+        val state = XmlSerializer.deserialize(xml, CustomServicesState::class.java)
+        assertThat(state.services.single().id).isEqualTo(saved.id)
+        assertThat(state.services.single().chatCompletionSettings.body["model"]).isEqualTo("synthetic-model")
+    }
+
     fun testResetDiscardsTheFirstConnectionsDraft() = withConnectionForm { form, name ->
         name.text = "Discarded edit"
         assertThat(form.isModified()).isTrue()

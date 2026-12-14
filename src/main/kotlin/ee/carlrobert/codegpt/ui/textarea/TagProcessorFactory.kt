@@ -26,8 +26,8 @@ object TagProcessorFactory {
     fun getProcessor(project: Project, tagDetails: TagDetails): TagProcessor {
         return when (tagDetails) {
             is FileTagDetails -> FileTagProcessor(project, tagDetails)
-            is SelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText)
-            is EditorSelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText)
+            is SelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText, tagDetails.lines)
+            is EditorSelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText, tagDetails.lines)
             is ComposerSymbolTagDetails -> TagProcessor { _, builder ->
                 if (tagDetails.selected) builder.append(renderComposerSymbol(project, tagDetails))
             }
@@ -54,12 +54,15 @@ object TagProcessorFactory {
         }
     }
 
-    private fun selectionProcessor(project: Project, file: VirtualFile, selectedText: String?) =
+    private fun selectionProcessor(project: Project, file: VirtualFile, selectedText: String?, lines: IntRange?) =
         TagProcessor { _, builder ->
             if (!selectedText.isNullOrEmpty() && file.isValid && file.isInLocalFileSystem &&
                 project.service<ProxyAISettingsService>().isVirtualFileVisible(file) &&
                 ModelFileAccess.projectPath(project, file.path) != null
             ) {
+                if (lines != null) {
+                    builder.append("Selected lines ").append(lines.first).append('-').append(lines.last).append("\n")
+                }
                 builder.append(CompletionRequestUtil.formatCode(selectedText, file.path))
             }
         }

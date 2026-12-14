@@ -86,6 +86,12 @@ class FileTagDetails(val virtualFile: VirtualFile) :
         31 * virtualFile.hashCode() + type.hashCode()
 }
 
+private fun SelectionModel.selectedLines(): IntRange? {
+    if (!hasSelection() || editor.isDisposed || editor.caretModel.caretCount != 1 || selectionEnd <= selectionStart) return null
+    val document = editor.document
+    return (document.getLineNumber(selectionStart) + 1)..(document.getLineNumber(selectionEnd - 1) + 1)
+}
+
 data class SelectionTagDetails(
     var virtualFile: VirtualFile,
     var selectionModel: SelectionModel
@@ -95,6 +101,7 @@ data class SelectionTagDetails(
 ) {
     var selectedText: String? = selectionModel.selectedText
         private set
+    internal val lines = selectionModel.selectedLines()
 
     override fun getTooltipText(): String = virtualFile.path
 }
@@ -112,6 +119,7 @@ class EditorSelectionTagDetails(
 ) {
     var selectedText: String? = selectionModel.selectedText
         private set
+    internal val lines = selectionModel.selectedLines()
 
     override fun getTooltipText(): String = virtualFile.path
 

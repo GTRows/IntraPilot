@@ -4,7 +4,9 @@ import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.intellij.openapi.components.service
 import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
+import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
 import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
@@ -16,13 +18,16 @@ internal data class ApprovedIntegration(
     val addresses: List<ByteArray>,
     val credentialVersion: String,
     val pageIds: Set<String>,
-    val digest: String
+    val digest: String,
+    val local: Boolean = false
 ) {
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
         return addresses.map { InetAddress.getByAddress(host, it.copyOf()) }.toTypedArray()
     }
 }
+
+internal class IntegrationIssue(val key: String, val status: Int? = null) : IllegalStateException(key)
 
 internal object IntegrationPolicy {
     private const val POLICY_FILE = "approved-integrations.json"
@@ -35,19 +40,54 @@ internal object IntegrationPolicy {
 
     fun approve(provider: IntegrationProvider, connection: IntegrationConnection): ApprovedIntegration {
         check(connection.enabled) { "Integration is disabled" }
-        return parse(ConnectionPolicy.readApprovalFile(POLICY_FILE), provider, connection)
+        val managed = managedPolicy()
+        if (managed != null) return parse(managed, provider, connection)
+        val binding = service<IntegrationSettings>().localBinding(provider, connection)
+        return localApproval(provider, connection, binding) { host ->
+            InetAddress.getAllByName("$host.").map { it.hostAddress }
+        }
     }
 
-    fun verify(approval: ApprovedIntegration) {
-        check(digest(ConnectionPolicy.readApprovalFile(POLICY_FILE)) == approval.digest) {
-            "Integration approval changed"
+    private fun managedPolicy(): ByteArray? = try {
+        ConnectionPolicy.readApprovalFile(POLICY_FILE)
+    } catch (_: MissingConnectionApprovalFile) {
+        null
+    }
+
+    internal fun localApproval(provider: IntegrationProvider, connection: IntegrationConnection,
+                               binding: String?, resolve: (String) -> List<String>): ApprovedIntegration {
+        require(provider.supportsDiscovery && connection.enabled)
+        if (binding.isNullOrBlank()) throw IntegrationIssue("tokenRequired")
+        val base = parseBase(connection.baseUrl)
+        val scope = connection.scope
+        if (scope.isNotEmpty()) validateScope(provider, scope)
+        val host = base.host
+        val addresses = if (host.all { it.isDigit() || it == '.' }) listOf(host) else resolve(host)
+        val pins = try {
+            require(addresses.size in 1..32)
+            addresses.distinct().map(ConnectionPolicy::parseAddress)
+        } catch (_: IllegalArgumentException) {
+            throw IntegrationIssue("privateOnly")
+        }
+        return ApprovedIntegration(provider, base, scope, pins, binding, emptySet(), "", local = true)
+    }
+
+    fun verify(approval: ApprovedIntegration, connection: IntegrationConnection) {
+        if (approval.local) {
+            check(managedPolicy() == null && service<IntegrationSettings>().localBinding(approval.provider, connection) ==
+                approval.credentialVersion) { "Integration settings changed" }
+        } else {
+            check(digest(ConnectionPolicy.readApprovalFile(POLICY_FILE)) == approval.digest) {
+                "Integration approval changed"
+            }
         }
     }
 
     fun parse(bytes: ByteArray, provider: IntegrationProvider, connection: IntegrationConnection): ApprovedIntegration {
         require(connection.enabled && bytes.size in 1..65_536)
         val base = parseBase(connection.baseUrl)
-        val scope = validateScope(provider, connection.scope)
+        val scope = connection.scope
+        if (!provider.supportsDiscovery || scope.isNotEmpty()) validateScope(provider, scope)
         val root = mapper.readTree(bytes)
         require(root.isObject && root.fieldNames().asSequence().toSet() == setOf("version", "integrations"))
         val version = root["version"]
@@ -69,14 +109,18 @@ internal object IntegrationPolicy {
             }.orEmpty()
             ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes))
         }
-        return approvals.singleOrNull { it.provider == provider && it.base == base && it.scope == scope }
+        return approvals.singleOrNull { it.provider == provider && it.base == base && (scope.isEmpty() || it.scope == scope) }
             ?: error("This internal integration has not been approved")
     }
 
     fun parseBase(value: String): URI {
         require(value.length in 1..512)
-        val trimmed = value.removeSuffix("/")
-        val verified = ConnectionPolicy.parseUri("$trimmed/intrapilot-boundary")
+        val input = URI(value.removeSuffix("/"))
+        require(input.scheme.equals("https", true) && input.host != null && input.rawUserInfo == null &&
+            input.rawQuery == null && input.rawFragment == null && !input.rawAuthority.endsWith(':'))
+        val portPart = if (input.port == -1) "" else ":" + input.port
+        val verified = ConnectionPolicy.parseUri("https://" + input.host.lowercase() + portPart + input.rawPath + "/intrapilot-boundary")
+        if (verified.host.all { it.isDigit() || it == '.' }) ConnectionPolicy.parseAddress(verified.host)
         val path = verified.rawPath.removeSuffix("/intrapilot-boundary")
         require(path.isEmpty() || path.drop(1).split('/').all(segment::matches))
         require(publicHosts.none { verified.host == it || verified.host.endsWith(".$it") })

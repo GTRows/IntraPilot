@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
@@ -55,8 +57,8 @@ NOTE that you should not use this tool if there is only one trivial task to do. 
 
     @Serializable
     data class Args(
-        @property:LLMDescription("Short task title (4 words max) in imperative form (e.g., 'Fix user authentication bug')")
-        val title: String,
+        @property:LLMDescription("Optional task title (4 words max) in imperative form (e.g., 'Fix user authentication bug')")
+        val title: String = "",
         @property:LLMDescription("The updated todo list")
         val todos: List<TodoItem>
     )

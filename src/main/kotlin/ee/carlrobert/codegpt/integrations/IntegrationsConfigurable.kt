@@ -11,6 +11,15 @@ import com.intellij.ui.components.JBTabbedPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import ee.carlrobert.codegpt.credentials.CredentialsStore
+import com.intellij.ui.DocumentAdapter
+import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import javax.swing.event.DocumentEvent
 import java.awt.datatransfer.StringSelection
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -31,35 +40,19 @@ class IntegrationsConfigurable : Configurable {
         }
     }
 
-    override fun isModified(): Boolean = fields.any { (provider, form) ->
-        form.connection() != settings.connection(provider) || form.token.password.isNotEmpty() || form.removeToken.isSelected
-    }
+    override fun isModified() = fields.values.any { it.modified() }
 
     override fun apply() {
-        val connections = fields.mapValues { (provider, form) ->
-            val connection = form.connection()
-            try {
-                if (connection.enabled || connection.baseUrl.isNotEmpty()) IntegrationPolicy.parseBase(connection.baseUrl)
-                if (connection.enabled || connection.scope.isNotEmpty()) IntegrationPolicy.validateScope(provider, connection.scope)
-                require(!form.removeToken.isSelected || form.token.password.isEmpty())
-            } catch (_: Exception) {
-                throw ConfigurationException(CodeGPTBundle.get("ui.integration.invalidConnection", provider.label))
-            }
-            connection
-        }
+        val connections = fields.mapValues { (_, form) -> form.validated() }
+        val bindings = mutableMapOf<IntegrationProvider, String?>()
         fields.forEach { (provider, form) ->
-            val password = form.token.password
-            try {
-                if (form.removeToken.isSelected) {
-                    CredentialsStore.setCredential(provider.credentialKey, null)
-                } else if (password.isNotEmpty()) {
-                    CredentialsStore.setCredential(provider.credentialKey, String(password))
-                }
-            } finally {
-                password.fill('\u0000')
+            val value = form.newToken()
+            if (value.isNotEmpty() || form.removeToken.isSelected) {
+                CredentialsStore.setCredential(provider.credentialKey, value.ifEmpty { null })
+                bindings[provider] = if (value.isEmpty()) null else CredentialsStore.bindingId(provider.credentialKey)
             }
         }
-        settings.save(connections)
+        settings.save(connections, bindings)
         reset()
     }
 
@@ -68,30 +61,119 @@ class IntegrationsConfigurable : Configurable {
     }
 
     override fun disposeUIResources() {
-        fields.values.forEach { it.token.text = "" }
+        fields.values.forEach { it.dispose() }
         fields = emptyMap()
     }
 
-    private class ConnectionFields(private val provider: IntegrationProvider) {
+    private inner class ConnectionFields(private val provider: IntegrationProvider) {
         private val enabled = JCheckBox(CodeGPTBundle.get("ui.integration.enable", provider.label))
         private val baseUrl = JBTextField(32)
         private val scope = JBTextField(32)
         private val readResource = JCheckBox(when (provider) {
-            IntegrationProvider.BITBUCKET, IntegrationProvider.GITHUB -> CodeGPTBundle.get("ui.integration.readPullRequestsAndDiffs")
-            IntegrationProvider.CONFLUENCE -> CodeGPTBundle.get("ui.integration.readApprovedPages")
-            IntegrationProvider.GITLAB -> CodeGPTBundle.get("ui.integration.readMergeRequestsAndDiffs")
+            IntegrationProvider.BITBUCKET, IntegrationProvider.GITHUB -> CodeGPTBundle.get("ui.integration.readPullRequests")
+            IntegrationProvider.CONFLUENCE -> CodeGPTBundle.get("ui.integration.readPages")
+            IntegrationProvider.GITLAB -> CodeGPTBundle.get("ui.integration.readMergeRequests")
         })
-        private val searchSpace = JCheckBox(CodeGPTBundle.get("ui.integration.searchTheApprovedSpace"))
+        private val searchSpace = JCheckBox(CodeGPTBundle.get("ui.integration.searchPages"))
+        private val readDiff = JCheckBox(CodeGPTBundle.get("ui.integration.readDiff"))
+        private val searchRepositories = JCheckBox(CodeGPTBundle.get("ui.integration.searchRepositories"))
         val token = JBPasswordField().apply { columns = 32 }
         val removeToken = JCheckBox(CodeGPTBundle.get("ui.integration.removeSavedToken"))
         private val bindingStatus = JBLabel()
 
+        private val tasks = CoroutineScope(SupervisorJob())
+        private var testJob: Job? = null
+        private val testButton = JButton(CodeGPTBundle.get("ui.integration.test")).apply {
+            addActionListener { testConnection() }
+        }
+
         init {
-            enabled.addItemListener { updatePermissionAvailability() }
+            listOf(enabled, readResource, searchSpace, readDiff, searchRepositories, removeToken).forEach {
+                it.addItemListener { changed() }
+            }
+            listOf(baseUrl, scope, token).forEach {
+                it.document.addDocumentListener(object : DocumentAdapter() {
+                    override fun textChanged(event: DocumentEvent) = changed()
+                })
+            }
+        }
+
+        private fun changed() {
+            testJob?.cancel()
+            bindingStatus.text = ""
+            updatePermissionAvailability()
+        }
+
+        fun modified() = connection() != settings.connection(provider) || token.document.length > 0 || removeToken.isSelected
+
+        fun newToken(): String {
+            val password = token.password
+            return try {
+                val raw = String(password).trim()
+                if (provider.supportsDiscovery && raw.startsWith("Bearer ", true)) raw.substring(7).trim() else raw
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+
+        fun validated(): IntegrationConnection {
+            val current = connection()
+            val value = newToken()
+            if (token.document.length > 0 && (removeToken.isSelected ||
+                    value.length !in 8..4096 || value.any { it !in '!'..'~' })) {
+                throw ConfigurationException(CodeGPTBundle.get("ui.integration.invalidToken", provider.label))
+            }
+            val url = if (current.enabled || current.baseUrl.isNotEmpty() || value.isNotEmpty()) {
+                try {
+                    IntegrationPolicy.parseBase(current.baseUrl).toASCIIString()
+                } catch (_: Exception) {
+                    throw ConfigurationException(CodeGPTBundle.get("ui.integration.invalidUrl", provider.label))
+                }
+            } else ""
+            if (current.scope.isNotEmpty() || current.enabled && !provider.supportsDiscovery) {
+                try {
+                    IntegrationPolicy.validateScope(provider, current.scope)
+                } catch (_: IllegalArgumentException) {
+                    throw ConfigurationException(CodeGPTBundle.get("ui.integration.invalidScope", provider.label, provider.scopeExample))
+                }
+            }
+            val old = settings.connection(provider)
+            if (provider.supportsDiscovery && current.enabled && value.isEmpty() && !removeToken.isSelected &&
+                old.baseUrl != url && settings.localBinding(provider, old) != null) {
+                throw ConfigurationException(CodeGPTBundle.get("ui.integration.reenterToken", provider.label))
+            }
+            return current.copy(baseUrl = url)
+        }
+
+        private fun testConnection() {
+            if (modified()) {
+                bindingStatus.text = CodeGPTBundle.get("ui.connection.applyBeforeTesting")
+                return
+            }
+            testButton.isEnabled = false
+            bindingStatus.text = CodeGPTBundle.get("ui.integration.testing")
+            testJob = tasks.launch(EdtDispatchers.Current) {
+                try {
+                    IntegrationReader.test(provider)
+                    ensureActive()
+                    bindingStatus.text = CodeGPTBundle.get("ui.integration.reachable")
+                } catch (error: Exception) {
+                    ensureActive()
+                    bindingStatus.text = IntegrationReader.diagnostic(error)
+                } finally {
+                    if (coroutineContext[Job]?.isActive == true) updatePermissionAvailability()
+                }
+            }
+        }
+
+        fun dispose() {
+            tasks.cancel()
+            token.text = ""
         }
 
         fun connection() = IntegrationConnection(
-            enabled.isSelected, baseUrl.text.trim(), scope.text.trim(), readResource.isSelected, searchSpace.isSelected
+            enabled.isSelected, baseUrl.text.trim(), scope.text.trim(), readResource.isSelected, searchSpace.isSelected,
+            readDiff.isSelected, searchRepositories.isSelected
         )
 
         fun reset(connection: IntegrationConnection) {
@@ -100,15 +182,21 @@ class IntegrationsConfigurable : Configurable {
             scope.text = connection.scope
             readResource.isSelected = connection.readResource
             searchSpace.isSelected = connection.searchSpace
-            updatePermissionAvailability()
+            readDiff.isSelected = connection.readDiff
+            searchRepositories.isSelected = connection.searchRepositories
+            changed()
             token.text = ""
             removeToken.isSelected = false
-            bindingStatus.text = ""
+            token.emptyText.text = if (settings.localBinding(provider, connection) != null)
+                CodeGPTBundle.get("ui.integration.savedToken") else ""
         }
 
         private fun updatePermissionAvailability() {
             readResource.isEnabled = enabled.isSelected
             searchSpace.isEnabled = enabled.isSelected
+            readDiff.isEnabled = enabled.isSelected
+            searchRepositories.isEnabled = enabled.isSelected && scope.text.isBlank()
+            testButton.isEnabled = enabled.isSelected
         }
 
         fun panel(): JPanel {
@@ -126,17 +214,34 @@ class IntegrationsConfigurable : Configurable {
             return FormBuilder.createFormBuilder()
                 .addComponent(enabled)
                 .addLabeledComponent(CodeGPTBundle.get("ui.integration.serverUrl"), baseUrl)
-                .addLabeledComponent(if (provider == IntegrationProvider.CONFLUENCE) CodeGPTBundle.get("ui.integration.spaceKey") else CodeGPTBundle.get("ui.integration.repository"), scope)
-                .addComponentToRightColumn(JBLabel(CodeGPTBundle.get("ui.integration.scopeFormat", provider.scopeExample)))
+                .addLabeledComponent(CodeGPTBundle.get(when (provider) {
+                    IntegrationProvider.BITBUCKET -> "ui.integration.httpToken"
+                    IntegrationProvider.CONFLUENCE -> "ui.integration.personalToken"
+                    else -> "ui.integration.newReadOnlyToken"
+                }), token)
+                .addComponentToRightColumn(removeToken)
+                .addLabeledComponent(CodeGPTBundle.get(when (provider) {
+                    IntegrationProvider.BITBUCKET -> "ui.integration.optionalRepository"
+                    IntegrationProvider.CONFLUENCE -> "ui.integration.optionalSpace"
+                    else -> "ui.integration.repository"
+                }), scope)
+                .addComponentToRightColumn(JBLabel(when (provider) {
+                    IntegrationProvider.BITBUCKET -> CodeGPTBundle.get("ui.integration.repoHelp")
+                    IntegrationProvider.CONFLUENCE -> CodeGPTBundle.get("ui.integration.spaceHelp")
+                    else -> CodeGPTBundle.get("ui.integration.scopeFormat", provider.scopeExample)
+                }))
                 .addLabeledComponent(CodeGPTBundle.get("ui.integration.allowedActions"), readResource)
                 .apply {
                     if (provider == IntegrationProvider.CONFLUENCE) addComponentToRightColumn(searchSpace)
+                    else addComponentToRightColumn(readDiff)
+                    if (provider == IntegrationProvider.BITBUCKET) addComponentToRightColumn(searchRepositories)
+                    if (provider.supportsDiscovery) addComponentToRightColumn(testButton)
+                    else {
+                        addComponentToRightColumn(binding)
+                        addComponent(JBLabel(CodeGPTBundle.get("ui.integration.theServerScopeAndCredentialBindingRequireAdministratorApproval")))
+                    }
                 }
-                .addLabeledComponent(CodeGPTBundle.get("ui.integration.newReadOnlyToken"), token)
-                .addComponentToRightColumn(removeToken)
-                .addComponentToRightColumn(binding)
                 .addComponentToRightColumn(bindingStatus)
-                .addComponent(JBLabel(CodeGPTBundle.get("ui.integration.theServerScopeAndCredentialBindingRequireAdministratorApproval")))
                 .addComponentFillVertically(JPanel(), 0).panel
         }
     }

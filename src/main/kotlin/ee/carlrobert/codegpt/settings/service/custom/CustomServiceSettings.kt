@@ -3,7 +3,10 @@
 package ee.carlrobert.codegpt.settings.service.custom
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.openapi.components.*
 import com.intellij.util.xmlb.annotations.OptionTag
 import ee.carlrobert.codegpt.codecompletions.InfillPromptTemplate
@@ -64,7 +67,30 @@ class CustomServicesSettings :
 
 private class CustomServiceSettingsListConverter : BaseConverter<List<CustomServiceSettingsState>>(
     object : TypeReference<List<CustomServiceSettingsState>>() {}
-)
+) {
+    private val mapper = ObjectMapper()
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+
+    override fun fromString(value: String): List<CustomServiceSettingsState> {
+        val entries = try {
+            mapper.readTree(value)
+        } catch (_: JsonProcessingException) {
+            null
+        }
+        val services = entries?.takeIf { it.isArray }?.mapNotNull { entry ->
+            if (!entry.isObject || entry.path("template").asText() != CustomServiceTemplate.INTERNAL.name) {
+                return@mapNotNull null
+            }
+            try {
+                mapper.treeToValue(entry, CustomServiceSettingsState::class.java)
+            } catch (_: JsonProcessingException) {
+                null
+            }
+        }.orEmpty()
+        return services.ifEmpty { listOf(CustomServiceSettingsState()) }
+    }
+}
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 class CustomServicesState(
