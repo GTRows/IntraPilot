@@ -5,9 +5,9 @@ import org.junit.Test
 
 class AgentProjectRuleSourceTest {
     @Test
-    fun `only the explicit known source can select AGENTS rules`() {
-        assertEquals(AgentProjectRuleSource.PROXYAI, AgentProjectRuleSource.fromFileName(null))
-        assertEquals(AgentProjectRuleSource.PROXYAI, AgentProjectRuleSource.fromFileName("../AGENTS.md"))
-        assertEquals(AgentProjectRuleSource.AGENTS, AgentProjectRuleSource.fromFileName("AGENTS.md"))
+    fun rootRulesAreUsedForNewAndRestoredSessions() {
+        for (source in listOf(null, "AGENTS.md", "PROXYAI.md", "../AGENTS.md")) {
+            assertEquals(AgentProjectRuleSource.AGENTS, AgentProjectRuleSource.fromFileName(source))
+        }
     }
 }

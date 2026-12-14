@@ -18,13 +18,13 @@ class HooksTest : IntegrationTest() {
 
     fun testBeforeToolUseHookDeniesToolExecution() {
         val logFile =
-            File(project.basePath, ".proxyai/hooks/pretool_deny.log").apply { parentFile.mkdirs() }
+            File(project.basePath, ".intrapilot/hooks/pretool_deny.log").apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "pretool_deny.sh",
-            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.proxyai/hooks/pretool_deny.log\"\necho '{\"reason\":\"Denied by preToolUse\"}'\nexit 2\n"
+            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.intrapilot/hooks/pretool_deny.log\"\necho '{\"reason\":\"Denied by preToolUse\"}'\nexit 2\n"
         )
         val settings =
-            """{"beforeToolUse":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"beforeToolUse":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
         val tool = BashTool(
             project,
@@ -52,14 +52,14 @@ class HooksTest : IntegrationTest() {
         val logFile =
             File(
                 project.basePath,
-                ".proxyai/hooks/pretool_update.log"
+                ".intrapilot/hooks/pretool_update.log"
             ).apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "pretool_update.sh",
-            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.proxyai/hooks/pretool_update.log\"\necho '{\"updated_input\":{\"command\":\"echo REWRITTEN_BY_HOOK\",\"timeout\":60000,\"description\":\"test\",\"run_in_background\":null}}'\nexit 0\n"
+            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.intrapilot/hooks/pretool_update.log\"\necho '{\"updated_input\":{\"command\":\"echo REWRITTEN_BY_HOOK\",\"timeout\":60000,\"description\":\"test\",\"run_in_background\":null}}'\nexit 0\n"
         )
         val settings =
-            """{"beforeToolUse":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"beforeToolUse":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
         val tool = BashTool(
             project,
@@ -87,20 +87,20 @@ class HooksTest : IntegrationTest() {
         val logFile =
             File(
                 project.basePath,
-                ".proxyai/hooks/posttool_update.log"
+                ".intrapilot/hooks/posttool_update.log"
             ).apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "posttool_update.sh",
             $$"""
                        #!/usr/bin/env sh
                        payload="$(cat)"
-                       echo "$payload" >> "$PWD/.proxyai/hooks/posttool_update.log"
+                       echo "$payload" >> "$PWD/.intrapilot/hooks/posttool_update.log"
                        echo '{"updated_output":{"command":"echo ORIGINAL","exitCode":0,"output":"REWRITTEN_BY_AFTER_HOOK","bashId":null}}'
                        exit 0
                        """.trimIndent()
         )
         val settings =
-            """{"afterToolUse":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"afterToolUse":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
         val tool = BashTool(
             project,
@@ -126,13 +126,13 @@ class HooksTest : IntegrationTest() {
 
     fun testBeforeShellExecutionHookDeniesCommand() {
         val logFile =
-            File(project.basePath, ".proxyai/hooks/deny.log").apply { parentFile.mkdirs() }
+            File(project.basePath, ".intrapilot/hooks/deny.log").apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "deny.sh",
-            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.proxyai/hooks/deny.log\"\necho '{\"reason\":\"Denied by hook\"}'\nexit 2\n"
+            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.intrapilot/hooks/deny.log\"\necho '{\"reason\":\"Denied by hook\"}'\nexit 2\n"
         )
         val settings =
-            """{"beforeShellExecution":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"beforeShellExecution":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
         val tool = BashTool(
             project,
@@ -154,19 +154,19 @@ class HooksTest : IntegrationTest() {
 
     fun testBeforeShellExecutionDeniesGradlewViaBash() {
         val logFile =
-            File(project.basePath, ".proxyai/hooks/bash_gradlew.log").apply { parentFile.mkdirs() }
+            File(project.basePath, ".intrapilot/hooks/bash_gradlew.log").apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "block_bash_gradlew.sh",
             $$"""
                        #!/usr/bin/env sh
                        json="$(cat)"
-                       echo "$json" >> "$PWD/.proxyai/hooks/bash_gradlew.log"
+                       echo "$json" >> "$PWD/.intrapilot/hooks/bash_gradlew.log"
                        echo '{"reason":"Blocked bash gradlew"}'
                        exit 2
                        """.trimIndent()
         )
         val settings =
-            """{"beforeShellExecution":[{"command":".proxyai/hooks/${hookScript.name}","matcher":"gradlew"}]}"""
+            """{"beforeShellExecution":[{"command":".intrapilot/hooks/${hookScript.name}","matcher":"gradlew"}]}"""
         writeSettings(settings)
         val tool = BashTool(
             project,
@@ -198,15 +198,15 @@ class HooksTest : IntegrationTest() {
             writeText("hello")
         }
         val logFile =
-            File(project.basePath, ".proxyai/hooks/edit.log").apply {
+            File(project.basePath, ".intrapilot/hooks/edit.log").apply {
                 parentFile.mkdirs()
             }
         val hookScript = writeHookScript(
             "edit.sh",
-            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$PROXYAI_HOOK_EVENT|$payload\" >> \"$PWD/.proxyai/hooks/edit.log\"\nexit 0\n"
+            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$PROXYAI_HOOK_EVENT|$payload\" >> \"$PWD/.intrapilot/hooks/edit.log\"\nexit 0\n"
         )
         val settings =
-            """{"afterFileEdit":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"afterFileEdit":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
 
         val result = runBlocking {
@@ -237,7 +237,7 @@ class HooksTest : IntegrationTest() {
             "#!/usr/bin/env sh\ncat >/dev/null\necho '{\"reason\":\"Read blocked\"}'\nexit 2\n"
         )
         val settings =
-            """{"beforeReadFile":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+            """{"beforeReadFile":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
 
         val result = runBlocking {
@@ -257,12 +257,12 @@ class HooksTest : IntegrationTest() {
             writeText("hello")
         }
         val logFile =
-            File(project.basePath, ".proxyai/hooks/simple.log").apply { parentFile.mkdirs() }
+            File(project.basePath, ".intrapilot/hooks/simple.log").apply { parentFile.mkdirs() }
         val hookScript = writeHookScript(
             "simple.sh",
-            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.proxyai/hooks/simple.log\"\nexit 0\n"
+            $$"#!/usr/bin/env sh\npayload=\"$(cat)\"\necho \"$payload\" >> \"$PWD/.intrapilot/hooks/simple.log\"\nexit 0\n"
         )
-        val settings = """{"afterFileEdit":[{"command":".proxyai/hooks/${hookScript.name}"}]}"""
+        val settings = """{"afterFileEdit":[{"command":".intrapilot/hooks/${hookScript.name}"}]}"""
         writeSettings(settings)
 
         val result = runBlocking {
@@ -290,7 +290,7 @@ class HooksTest : IntegrationTest() {
     }
 
     private fun writeHookScript(name: String, content: String): File {
-        val file = File(project.basePath, ".proxyai/hooks/$name")
+        val file = File(project.basePath, ".intrapilot/hooks/$name")
         file.parentFile.mkdirs()
         file.writeText(content)
         file.setExecutable(true)
@@ -298,7 +298,7 @@ class HooksTest : IntegrationTest() {
     }
 
     private fun writeSettings(content: String): File {
-        val file = File(project.basePath, ".proxyai/settings.json")
+        val file = File(project.basePath, ".intrapilot/settings.json")
         file.parentFile.mkdirs()
         file.writeText("""{"ignore":[],"permissions":{"allow":[]},"hooks":$content}""")
         Files.setLastModifiedTime(

@@ -306,7 +306,7 @@ class IgnoreRulesTagManagerIntegrationTest : IntegrationTest() {
 
     private fun writeSettings(ignoreEntries: List<String>): File {
         val ignoreJson = ignoreEntries.joinToString(",") { "\"$it\"" }
-        val file = File(project.basePath, ".proxyai/settings.json")
+        val file = File(project.basePath, ".intrapilot/settings.json")
         file.parentFile.mkdirs()
         file.writeText(
             """{"ignore":[$ignoreJson],"permissions":{"allow":[],"ask":[],"deny":[]},"hooks":{}}"""

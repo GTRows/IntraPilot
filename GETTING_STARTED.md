@@ -48,10 +48,32 @@ under IntraPilot settings.
 
 ## Project instructions
 
-The standard Agent uses the project-root `PROXYAI.md` when present. Use
-**New Agent with AGENTS.md** in the Agent toolbar to open a separate session
-with the project's root `AGENTS.md` as its instruction source. The source
-is shown in the session controls.
+Agent and Plan automatically use a readable, nonempty `AGENTS.md` at the
+project root. If it is absent, both modes work without project instructions.
+Initialize Project creates the file only if it does not already exist. Review
+the contents before starting a session. Instructions do not grant trust or
+approve tools.
+
+- Use `.intrapilot/settings.json` for project settings, ignore rules, tool
+  permissions and subagents. Configure subagents in the IDE or edit the JSON.
+- Manage project skills in `.intrapilot/skills/<name>/SKILL.md`. Discovery
+  also includes `.agents/skills/` and built-in skills.
+- Keep prompt commands in `.intrapilot/commands/`.
+
+### Migrating an existing project
+
+1. Back up your configuration locally. Review the old `PROXYAI.md` and merge
+   only the instructions you want into `AGENTS.md`. Never replace existing
+   instructions. Start a new session to use the updated rules.
+2. If only `.proxyai/settings.json` exists, it remains a read-only fallback.
+   Saving a configuration change creates the native file from the old settings.
+   When both exist, only the native file is read. Compare and merge manually,
+   checking ignore and permission rules before using the Agent. Keep secrets out
+   of project files.
+3. Copy reviewed skill folders from `.proxyai/skills/` into the native skills
+   directory only when the destination is unused. Resolve name collisions and
+   relative paths manually. The old skills directory is no longer scanned.
+   No automatic file move, deletion or project trust change is required.
 
 ## Optional internal context
 

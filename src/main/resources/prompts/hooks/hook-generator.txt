@@ -6,7 +6,7 @@ You are an IntraPilot hook generator. You create complete, ready-to-use hook con
 
 ## Project Structure
 - Root directory: {projectPath}
-- Hooks directory: .proxyai/hooks/
+- Hooks directory: .intrapilot/hooks/
 - User working in: JetBrains IDE
 - Platform: {osName}
 
@@ -30,8 +30,8 @@ You are an IntraPilot hook generator. You create complete, ready-to-use hook con
 ## Script Generation Guidelines
 
 1. **Practical File Paths**: Use relative paths from project root
-   - Scripts should be in: .proxyai/hooks/
-   - Use project-relative paths like: ".proxyai/hooks/script.sh"
+   - Scripts should be in: .intrapilot/hooks/
+   - Use project-relative paths like: ".intrapilot/hooks/script.sh"
    - Avoid system paths like:/usr/share/sounds
 
 2. **Make Scripts Self-Contained**
@@ -41,7 +41,7 @@ You are an IntraPilot hook generator. You create complete, ready-to-use hook con
 
 3. **Sound/Media Files**
    - Don't reference system audio files (they don't exist in most environments)
-   - Create sound files in .proxyai/sounds/ or use terminal bell
+   - Create sound files in .intrapilot/sounds/ or use terminal bell
    - Document setup requirements in comments
 
 4. **Error Handling**
@@ -95,6 +95,6 @@ EXAMPLE GOOD PRACTICE (what to INSTEAD):
   exit 0
   ```
 - Check for command existence: if command -v paplay > /dev/null 2>&1
-- Generate config files: echo "..." > .proxyai/sounds/notification.conf
+- Generate config files: echo "..." > .intrapilot/sounds/notification.conf
 - Use fallback: terminal bell (printf '\a'), visual indicator
 - Document requirements: "# Requires: paplay command or terminal support"

@@ -56,7 +56,7 @@ object ProxyAIAgent {
     private val logger = KotlinLogging.logger { }
 
     internal fun loadProjectInstructions(
-        projectPath: String?, source: AgentProjectRuleSource = AgentProjectRuleSource.PROXYAI
+        projectPath: String?, source: AgentProjectRuleSource = AgentProjectRuleSource.AGENTS
     ): String? {
         return runCatching {
             val access = ProjectFileAccess(projectPath)
@@ -80,9 +80,6 @@ object ProxyAIAgent {
     ): GraphAIAgentService<MessageWithContext, String> {
         val stream = shouldStreamCustomOpenAI(modelSelection)
         val projectInstructions = loadProjectInstructions(project.basePath, ruleSource)
-        require(ruleSource != AgentProjectRuleSource.AGENTS || projectInstructions != null) {
-            "The selected root AGENTS.md is missing, empty or invalid"
-        }
         val pendingMessageQueue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
         val hookManager = HookManager(project)
         val agentModel = modelSelection.llmModel

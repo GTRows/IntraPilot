@@ -4,14 +4,14 @@ package ee.carlrobert.codegpt.settings
 
 import ai.koog.agents.core.tools.Tool
 import com.intellij.openapi.components.Service
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.settings.agents.SubagentDefaults
 import ee.carlrobert.codegpt.settings.hooks.HookConfiguration
 import ee.carlrobert.codegpt.settings.service.ServiceType
-import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -21,29 +21,24 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
-import kotlin.io.path.inputStream
-import kotlin.io.path.notExists
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 @Service(Service.Level.PROJECT)
 class ProxyAISettingsService(private val project: Project) {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = true
-        explicitNulls = false
-    }
-    private val logger = thisLogger()
-    private val settingsFile: Path by lazy {
-        Paths.get(project.basePath ?: "", ".proxyai", "settings.json")
-    }
-    private val store: ProxyAISettingsStore by lazy {
-        ProxyAISettingsStore(settingsFile, json, logger)
+    private val store by lazy {
+        project.basePath?.takeIf { it.isNotBlank() }?.let { ProxyAISettingsStore(Path.of(it)) }
     }
     private val isWindows = System.getProperty("os.name")?.lowercase()?.contains("windows") == true
 
@@ -62,11 +57,11 @@ class ProxyAISettingsService(private val project: Project) {
 
     fun saveSubagents(subagents: List<ProxyAISubagent>) {
         val normalized = SubagentDefaults.ensureBuiltIns(subagents)
-        updateSettings { it.copy(subagents = normalized) }
+        updateSettings { saveSubagents(normalized) }
     }
 
     fun saveHooks(configuration: HookConfiguration?) {
-        updateSettings { it.copy(hooks = configuration) }
+        updateSettings { saveHooks(configuration) }
     }
 
     fun evaluateToolPermission(tool: Tool<*, *>, target: String): ToolPermissionPolicy.Decision =
@@ -149,15 +144,17 @@ class ProxyAISettingsService(private val project: Project) {
     }
 
     private fun snapshot(): SettingsSnapshot {
-        val settings = (store.load() ?: ProxyAISettings.default()).normalized()
+        val settings = (store?.load() ?: ProxyAISettings.default()).normalized()
         val ignoreMatcher = IgnoreMatcher.from(settings.ignore, isWindows)
         return SettingsSnapshot(settings, ignoreMatcher)
     }
 
-    private fun updateSettings(transform: (ProxyAISettings) -> ProxyAISettings) {
-        val current = snapshot().settings
-        val updated = transform(current)
-        store.save(updated)
+    private fun updateSettings(save: ProxyAISettingsStore.() -> Unit) {
+        try {
+            requireNotNull(store).save()
+        } catch (_: Exception) {
+            throw ConfigurationException("Cannot save project settings. Check the project directory and settings JSON.")
+        }
     }
 }
 
@@ -166,43 +163,64 @@ private data class SettingsSnapshot(
     val ignoreMatcher: IgnoreMatcher
 )
 
-private class ProxyAISettingsStore(
-    private val settingsFile: Path,
-    private val json: Json,
-    private val logger: Logger
-) {
-    @OptIn(ExperimentalSerializationApi::class)
-    fun load(): ProxyAISettings? {
-        if (settingsFile.notExists()) return null
-        return try {
-            settingsFile.inputStream().use { inputStream ->
-                json.decodeFromStream<ProxyAISettings>(inputStream)
-            }
-        } catch (e: Exception) {
-            logger.warn("Failed to load IntraPilot settings from $settingsFile", e)
-            null
-        }
+internal class ProxyAISettingsStore(root: Path) {
+    private val settingsFile = root.resolve(".intrapilot/settings.json")
+    private val legacyFile = root.resolve(".proxyai/settings.json")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        explicitNulls = false
     }
 
-    @OptIn(ExperimentalSerializationApi::class)
-    fun save(settings: ProxyAISettings): Boolean {
-        return try {
-            settingsFile.parent?.let { Files.createDirectories(it) }
-            Files.newOutputStream(
-                settingsFile,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE
-            ).use { outputStream ->
-                json.encodeToStream(settings, outputStream)
-            }
-            true
-        } catch (e: Exception) {
-            logger.warn("Failed to write IntraPilot settings to $settingsFile", e)
-            false
-        }
+    private fun present(path: Path): Boolean {
+        ModelFileAccess.requireAllowed(path.toString())
+        return !Files.notExists(path, NOFOLLOW_LINKS)
     }
 
+    private fun source(): Path? = when {
+        present(settingsFile) -> settingsFile
+        present(legacyFile) -> legacyFile
+        else -> null
+    }
+
+    fun load(): ProxyAISettings? = try {
+        source()?.let { json.decodeFromString<ProxyAISettings>(Files.readString(it)) }
+    } catch (_: Exception) {
+        thisLogger().warn("Cannot read IntraPilot project settings")
+        null
+    }
+
+    fun saveSubagents(subagents: List<ProxyAISubagent>) =
+        save("subagents", json.encodeToJsonElement(subagents))
+
+    fun saveHooks(hooks: HookConfiguration?) = save("hooks", hooks?.let { json.encodeToJsonElement(it) })
+
+    @Synchronized
+    private fun save(key: String, value: JsonElement?) {
+        val source = source()
+        val original = source?.let { Files.readString(it) }
+        val fields = original?.let {
+            val raw = json.parseToJsonElement(it).jsonObject
+            json.decodeFromJsonElement<ProxyAISettings>(raw)
+            raw.toMutableMap()
+        } ?: mutableMapOf()
+        if (value == null) fields.remove(key) else fields[key] = value
+        val updated = json.encodeToString(JsonObject.serializer(), JsonObject(fields))
+        Files.createDirectories(settingsFile.parent)
+        if (source != settingsFile) {
+            Files.writeString(settingsFile, updated, StandardOpenOption.CREATE_NEW)
+            return
+        }
+
+        val temp = Files.createTempFile(settingsFile.parent, ".settings-", ".tmp")
+        try {
+            Files.writeString(temp, updated)
+            check(present(settingsFile) && Files.readString(settingsFile) == original)
+            Files.move(temp, settingsFile, ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
 }
 
 private class IgnoreMatcher(

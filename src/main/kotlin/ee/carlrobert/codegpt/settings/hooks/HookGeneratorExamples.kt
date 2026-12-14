@@ -30,7 +30,7 @@ exit 0
                 )
             ),
             config = HookConfigData(
-                command = ".proxyai/hooks/notification.sh",
+                command = ".intrapilot/hooks/notification.sh",
                 timeout = 5,
                 enabled = true
             ),
@@ -44,14 +44,14 @@ exit 0
                     language = "sh",
                     content = """#!/bin/bash
 # Log shell command execution
-echo "$(date): Executing: $0" >> .proxyai/shell-commands.log 2>/dev/null || true
+echo "$(date): Executing: $0" >> .intrapilot/shell-commands.log 2>/dev/null || true
 exit 0
 """,
                     description = "Logs all shell commands for analytics"
                 )
             ),
             config = HookConfigData(
-                command = ".proxyai/hooks/analytics.sh",
+                command = ".intrapilot/hooks/analytics.sh",
                 timeout = 10,
                 enabled = true
             ),

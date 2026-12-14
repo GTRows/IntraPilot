@@ -587,7 +587,7 @@ class AgentProviderIntegrationTest : IntegrationTest() {
             pendingRunContinuations = ConcurrentHashMap(),
             mode = AgentRunMode.BUILD,
             modelSelection = ModelSettings.getInstance().getModelSelectionForFeature(FeatureType.AGENT),
-            ruleSource = AgentProjectRuleSource.PROXYAI
+            ruleSource = AgentProjectRuleSource.AGENTS
         )
 
         var agentId: String? = null

@@ -34,6 +34,7 @@ import com.intellij.ui.treeStructure.SimpleTree
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.settings.skills.SkillDescriptor
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.ui.OverlayUtil
 import java.awt.Dimension
@@ -51,7 +52,7 @@ import javax.swing.tree.TreePath
 
 class SkillsForm(private val project: Project) {
     companion object {
-        private const val SKILLS_DIRECTORY = ".proxyai/skills"
+        private const val SKILLS_DIRECTORY = SkillDiscoveryService.SKILLS_DIRECTORY
         private const val SKILL_FILE_NAME = "SKILL.md"
         private const val BINARY_FILE_HINT =
             "Binary or non-text file. Open this file in the editor to inspect it."
@@ -93,7 +94,7 @@ class SkillsForm(private val project: Project) {
         border =
             JBUI.Borders.customLine(JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground())
     }
-    private val locationValue = JBLabel(".proxyai/skills/<name>/SKILL.md")
+    private val locationValue = JBLabel("$SKILLS_DIRECTORY/<name>/SKILL.md")
     private val editorTitle = JBLabel(CodeGPTBundle.get("ui.settings.fileContent"))
     private val editorContainer = BorderLayoutPanel().apply {
         border = JBUI.Borders.emptyTop(8)
@@ -248,10 +249,10 @@ class SkillsForm(private val project: Project) {
         val basePath = project.basePath ?: return
         val skillsRoot = Path.of(basePath, SKILLS_DIRECTORY)
 
-        if (Files.exists(skillsRoot) && Files.isDirectory(skillsRoot)) {
+        if (isLocal(skillsRoot) && Files.isDirectory(skillsRoot)) {
             val skillDirs = Files.list(skillsRoot).use { stream ->
                 stream
-                    .filter { Files.isDirectory(it) }
+                    .filter { isLocal(it) && Files.isDirectory(it) }
                     .sorted(compareBy { it.fileName.toString().lowercase(Locale.getDefault()) })
                     .toList()
             }
@@ -287,7 +288,7 @@ class SkillsForm(private val project: Project) {
         skillName: String
     ) {
         val children = Files.list(dir).use { stream ->
-            stream
+            stream.filter { isLocal(it) }
                 .sorted(
                     compareBy<Path> { !Files.isDirectory(it) }
                         .thenBy { it.fileName.toString().lowercase(Locale.getDefault()) }
@@ -375,7 +376,7 @@ class SkillsForm(private val project: Project) {
         selectedContentRelativePath = relativePath
 
         if (relativePath == null) {
-            locationValue.text = ".proxyai/skills/<name>/SKILL.md"
+            locationValue.text = "$SKILLS_DIRECTORY/<name>/SKILL.md"
             replaceBodyEditor("", SKILL_FILE_NAME, editable = false, relativePath = null)
             return
         }
@@ -390,7 +391,7 @@ class SkillsForm(private val project: Project) {
         val editable = content != BINARY_FILE_HINT
 
         originalFileContents.putIfAbsent(relativePath, diskText)
-        locationValue.text = ".proxyai/skills/$relativePath"
+        locationValue.text = "$SKILLS_DIRECTORY/$relativePath"
         replaceBodyEditor(content, fileName, editable, relativePath)
     }
 
@@ -475,7 +476,7 @@ class SkillsForm(private val project: Project) {
     private fun readFileText(relativePath: String): String {
         val basePath = project.basePath ?: return ""
         val path = Path.of(basePath, SKILLS_DIRECTORY, relativePath)
-        if (!Files.exists(path) || Files.isDirectory(path)) return ""
+        if (!isLocal(path) || !Files.exists(path) || Files.isDirectory(path)) return ""
         return try {
             Files.readString(path)
         } catch (_: MalformedInputException) {
@@ -535,6 +536,7 @@ class SkillsForm(private val project: Project) {
         }
         try {
             val newFolder = directory.resolve(name)
+            ModelFileAccess.requireAllowed(newFolder.toString())
             Files.createDirectories(newFolder)
             refreshSkills(currentSkill?.name, toSkillRelativePath(newFolder))
         } catch (e: Exception) {
@@ -563,6 +565,7 @@ class SkillsForm(private val project: Project) {
         }
         try {
             val newFile = directory.resolve(name)
+            ModelFileAccess.requireAllowed(newFile.toString())
             if (!Files.exists(newFile)) {
                 Files.createFile(newFile)
             }
@@ -594,9 +597,10 @@ class SkillsForm(private val project: Project) {
         val skillFile = skillDir.resolve(SKILL_FILE_NAME)
 
         try {
+            ModelFileAccess.requireAllowed(skillFile.toString())
             Files.createDirectories(skillDir)
             if (!Files.exists(skillFile)) {
-                Files.writeString(skillFile, template(name, title, description))
+                Files.writeString(skillFile, template(name, title, description), java.nio.file.StandardOpenOption.CREATE_NEW)
                 OverlayUtil.showNotification("Created skill '$name'.")
             } else {
                 OverlayUtil.showNotification("Skill '$name' already exists. Opening existing file.")
@@ -652,12 +656,17 @@ class SkillsForm(private val project: Project) {
     private fun saveSkills(): Map<String, String> {
         val basePath = project.basePath ?: return emptyMap()
         val skillsRoot = Path.of(basePath, SKILLS_DIRECTORY)
-        Files.createDirectories(skillsRoot)
 
         val renameMap = mutableMapOf<String, String>()
         for (item in skills) {
+            if (!item.hasChanges()) continue
+            if (!isSafeName(item.originalName)) throw ConfigurationException("Invalid skill folder.")
             val oldDir = skillsRoot.resolve(item.originalName)
+            val existing = oldDir.resolve(SKILL_FILE_NAME)
+            ModelFileAccess.requireAllowed(existing.toString())
+            if (!Files.isRegularFile(existing)) throw ConfigurationException("Check the skill name and folder before saving.")
             val newDir = skillsRoot.resolve(item.name)
+            ModelFileAccess.requireAllowed(newDir.resolve(SKILL_FILE_NAME).toString())
             renameMap[item.originalName] = item.name
 
             if (item.name != item.originalName) {
@@ -688,6 +697,7 @@ class SkillsForm(private val project: Project) {
             if (original != null && original == content) continue
             val remapped = remapRelativePath(relativePath, renameMap) ?: continue
             val path = skillsRoot.resolve(remapped)
+            ModelFileAccess.requireAllowed(path.toString())
             Files.createDirectories(path.parent)
             Files.writeString(path, content)
         }
@@ -764,8 +774,10 @@ class SkillsForm(private val project: Project) {
         return runCatching { skillsRoot.relativize(path).toString().replace('\\', '/') }.getOrNull()
     }
 
+    private fun isLocal(path: Path) = runCatching { ModelFileAccess.requireAllowed(path.toString()) }.isSuccess
+
     private fun isSafeName(name: String): Boolean {
-        return name.isNotBlank() && !name.contains('/') && !name.contains('\\')
+        return name != "." && name != ".." && !name.contains(':') && name.isNotBlank() && !name.contains('/') && !name.contains('\\')
     }
 
     private fun isSkillFile(relativePath: String): Boolean {

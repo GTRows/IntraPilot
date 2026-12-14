@@ -78,7 +78,7 @@ class HooksForm(private val project: Project) {
                     }
             }
             row {
-                comment("Hooks are stored in .proxyai/settings.json and apply to this project only.")
+                comment("Hooks are stored in .intrapilot/settings.json and apply to this project only.")
             }
         }
     }
@@ -195,7 +195,7 @@ class HooksForm(private val project: Project) {
                     saveGeneratedScripts(hook.scripts)
                     addHookToTable(hook.event, hook.config)
                     selectLastRow()
-                    OverlayUtil.showNotification("Hook generated and added. Scripts saved to .proxyai/hooks/")
+                    OverlayUtil.showNotification("Hook generated and added. Scripts saved to .intrapilot/hooks/")
                 }
             } else if (error != null) {
                 OverlayUtil.showNotification(
@@ -216,8 +216,9 @@ class HooksForm(private val project: Project) {
             return
         }
 
-        val hooksDir = File(basePath, ".proxyai/hooks")
+        val hooksDir = File(basePath, ".intrapilot/hooks")
 
+        ee.carlrobert.codegpt.agent.tools.ModelFileAccess.requireAllowed(hooksDir.absolutePath)
         if (!hooksDir.exists()) {
             if (!hooksDir.mkdirs()) {
                 OverlayUtil.showNotification(
@@ -234,7 +235,8 @@ class HooksForm(private val project: Project) {
         scripts.forEach { script ->
             try {
                 val scriptFile = File(hooksDir, script.name)
-                scriptFile.writeText(script.content)
+                require(scriptFile.parentFile == hooksDir && script.name.matches(Regex("[A-Za-z0-9_-]+[.][A-Za-z0-9]+")))
+                java.nio.file.Files.writeString(scriptFile.toPath(), script.content, java.nio.file.StandardOpenOption.CREATE_NEW)
 
                 val filePermissions = mutableSetOf<PosixFilePermission>()
                 filePermissions.add(PosixFilePermission.OWNER_READ)

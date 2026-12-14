@@ -20,10 +20,10 @@ import kotlin.io.path.relativeToOrNull
 class SkillDiscoveryService(private val project: Project) {
 
     companion object {
-        private const val SKILLS_DIRECTORY = ".proxyai/skills"
+        internal const val SKILLS_DIRECTORY = ".intrapilot/skills"
         private const val SKILL_FILE_NAME = "SKILL.md"
         private const val BUNDLED_SOURCE = "IntraPilot built-in"
-        private val projectSkillDirectories = listOf(SKILLS_DIRECTORY, ".intrapilot/skills", ".agents/skills")
+        private val projectSkillDirectories = listOf(SKILLS_DIRECTORY, ".agents/skills")
         private val builtInSkills = listOf(
             SkillDescriptor("project-overview", "Project overview", "Explain the project with source evidence.",
                 "Read the README and relevant build manifests. Explain what the project does, its framework and entry points. Cite the files inspected.", BUNDLED_SOURCE),

@@ -82,7 +82,7 @@ object HookGenerator {
                 system(
                     systemPrompt
                         .replace("{workspaceInfo}", workspaceInfo)
-                        .replace("{projectPath}", project?.basePath ?: "~/.proxyai")
+                        .replace("{projectPath}", project?.basePath ?: ".")
                         .replace("{osName}", System.getProperty("os.name"))
                 )
                 user(query)
@@ -103,7 +103,7 @@ object HookGenerator {
 
                 if (output.scripts.isNotEmpty()) {
                     val command = output.config.command.ifEmpty {
-                        ".proxyai/hooks/${output.scripts.firstOrNull()?.name ?: "hook.sh"}"
+                        ".intrapilot/hooks/${output.scripts.firstOrNull()?.name ?: "hook.sh"}"
                     }
 
                     val config = HookConfig(
@@ -143,12 +143,12 @@ echo "Hook triggered: $safe" >&2
 printf '\\a' 2>/dev/null || true
 
 # Log execution time
-echo "Executed at: $(date)" >> .proxyai/hooks/execution.log 2>/dev/null || true
+echo "Executed at: $(date)" >> .intrapilot/hooks/execution.log 2>/dev/null || true
 
 exit 0
 """
         val script = HookScript(scriptName, "sh", content, "Custom hook generated from: $safe")
-        val config = HookConfig(".proxyai/hooks/$scriptName", null, 5, null, true)
+        val config = HookConfig(".intrapilot/hooks/$scriptName", null, 5, null, true)
         return GeneratedHookResult(
             HookEventType.BEFORE_BASH_EXECUTION,
             listOf(script),
@@ -170,7 +170,7 @@ exit 0
             OS: $os
             Architecture: $arch
             Java: ${System.getProperty("java.version")}
-            Working Directory: ~/.proxyai
+            Working Directory: .
             User Home: ${System.getProperty("user.home")}
             """.trimIndent()
         }

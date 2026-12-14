@@ -1,4 +1,6 @@
 IntraPilot is derived from ProxyAI 3.8.1 by Carl-Robert Linnupuu and contributors.
+IntraPilot contributors modified project instruction loading, settings storage,
+skill management, hook setup, prompt resources, tests and documentation.
 Original source: https://github.com/carlrobertoh/ProxyAI
 Upstream baseline: 21a3b291f9dbbc4f8d8788446a85d127fbdcdca0
 

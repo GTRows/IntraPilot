@@ -25,7 +25,7 @@ data class AgentSession(
     val createdAt: Long = System.currentTimeMillis(),
     var lastActiveAt: Long = System.currentTimeMillis(),
     val mode: AgentRunMode = AgentRunMode.BUILD,
-    val ruleSource: AgentProjectRuleSource = AgentProjectRuleSource.PROXYAI
+    val ruleSource: AgentProjectRuleSource = AgentProjectRuleSource.AGENTS
 ) {
     init {
         require(mode != AgentRunMode.PLAN || conversation.isTemporary) { "Plan sessions must use temporary history" }

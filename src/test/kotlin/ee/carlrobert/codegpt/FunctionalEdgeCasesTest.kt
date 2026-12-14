@@ -949,12 +949,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         )
         try {
             assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
-                "agent-project-skill", "find-callers", "known-project-skill", "project-overview",
+                "agent-project-skill", "find-callers", "project-overview",
                 "review-changes", "special-project-skill"
             )
             assertThat(catalog.slashCommands("sp").single().relativePath)
                 .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
-            assertThat(catalog.listSkills().map { it.name }).containsExactly("known-project-skill")
+            assertThat(catalog.listSkills().map { it.name }).containsExactly("special-project-skill")
         } finally {
             com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
                 created.forEach { it.delete(this) }
@@ -1485,22 +1485,23 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     fun testProjectInstructionsReadOnlyTheBoundedProjectRecipe() {
         val directory = FileUtil.createTempDirectory("intrapilot-project-instructions", null, true).toPath()
-        val file = directory.resolve("PROXYAI.md")
-        Files.writeString(file, "Synthetic instructions")
-        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString()))
-            .isEqualTo("Synthetic instructions")
+        val root = directory.toString()
+        val rules = ee.carlrobert.codegpt.agent.AgentProjectRuleSource
+        for (mode in ee.carlrobert.codegpt.agent.AgentRunMode.entries) {
+            val session = AgentSession("instructions-$mode", Conversation().apply { isTemporary = true }, mode = mode)
+            assertThat(session.ruleSource.fileName).isEqualTo("AGENTS.md")
+            assertThat(ProxyAIAgent.loadProjectInstructions(root, session.ruleSource)).isNull()
+        }
+        Files.writeString(directory.resolve("PROXYAI.md"), "Legacy text")
+        assertThat(ProxyAIAgent.loadProjectInstructions(root)).isNull()
         val agentsFile = directory.resolve("AGENTS.md")
-        Files.writeString(agentsFile, "Synthetic AGENTS rules")
-        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString()))
-            .isEqualTo("Synthetic instructions")
-        val agents = ee.carlrobert.codegpt.agent.AgentProjectRuleSource.AGENTS
-        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString(), agents))
-            .isEqualTo("Synthetic AGENTS rules")
+        assertThat(rules.initialize(agentsFile, "Synthetic AGENTS rules")).isTrue()
+        assertThat(rules.initialize(agentsFile, "Replacement")).isFalse()
+        assertThat(ProxyAIAgent.loadProjectInstructions(root)).isEqualTo("Synthetic AGENTS rules")
+        Files.writeString(agentsFile, "  ")
+        assertThat(ProxyAIAgent.loadProjectInstructions(root)).isNull()
         Files.writeString(agentsFile, "x".repeat(1024 * 1024 + 1))
-        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString(), agents)).isNull()
-
-        Files.writeString(file, "x".repeat(1024 * 1024 + 1))
-        assertThat(ProxyAIAgent.loadProjectInstructions(directory.toString())).isNull()
+        assertThat(ProxyAIAgent.loadProjectInstructions(root)).isNull()
     }
 
     fun testPlanRendersProposedCodeChangesWithoutAnEditor() {
@@ -1807,7 +1808,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val root = useSearchContentRoot()
         val file = addSearchFile(root, "ReadPolicy.txt", "synthetic read witness")
         val absolutePath = Path.of(file.path).toRealPath().toString().replace('\\', '/')
-        val settings = root.resolve(".proxyai/settings.json")
+        val settings = root.resolve(".intrapilot/settings.json")
         Files.createDirectories(settings.parent)
         val denyRule = JsonPrimitive("Read($absolutePath)")
         Files.writeString(settings, """{"permissions":{"deny":[$denyRule]}}""")

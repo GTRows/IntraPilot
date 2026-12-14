@@ -297,7 +297,7 @@ class AgentToolWindowTabPanel(
                 add(branchLink)
             }
             add(pinnedContextLink)
-            if (agentSession.ruleSource == AgentProjectRuleSource.AGENTS) {
+            if (loadProjectInstructions(project.basePath, agentSession.ruleSource) != null) {
                 add(JBLabel(CodeGPTBundle.get("ui.agent.projectRuleSource", agentSession.ruleSource.fileName)))
             }
             add(ActionLink(CodeGPTBundle.get("ui.history.findInConversation")) {

@@ -133,7 +133,7 @@ class IgnoreRulesTest : IntegrationTest() {
 
     private fun writeSettings(ignoreEntries: List<String>): File {
         val ignoreJson = ignoreEntries.joinToString(",") { "\"$it\"" }
-        val file = File(project.basePath, ".proxyai/settings.json")
+        val file = File(project.basePath, ".intrapilot/settings.json")
         file.parentFile.mkdirs()
         file.writeText("""{"ignore":[$ignoreJson],"permissions":{"allow":[],"ask":[],"deny":[]},"hooks":{}}""")
         Files.setLastModifiedTime(
@@ -144,7 +144,7 @@ class IgnoreRulesTest : IntegrationTest() {
     }
 
     private fun writeSettingsRaw(rawJson: String): File {
-        val file = File(project.basePath, ".proxyai/settings.json")
+        val file = File(project.basePath, ".intrapilot/settings.json")
         file.parentFile.mkdirs()
         file.writeText(rawJson)
         Files.setLastModifiedTime(

@@ -4,7 +4,6 @@ package ee.carlrobert.codegpt.toolwindow.agent.ui
 
 import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -13,8 +12,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
+import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.JBColor
@@ -50,8 +49,6 @@ import com.intellij.openapi.Disposable
 import java.awt.Color
 import java.awt.Desktop
 import java.net.URI
-import java.nio.charset.StandardCharsets
-import java.nio.file.Path
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JPanel
@@ -188,16 +185,16 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         container.border = JBUI.Borders.emptyLeft(16)
         container.alignmentX = LEFT_ALIGNMENT
 
-        val vf = findProxyAiFile()
+        val vf = findInstructionsFile()
         if (vf == null) {
             container.add(createLabel(CodeGPTBundle.get("ui.agent.projectInstructionsNotFound")))
             container.add(Box.createVerticalStrut(6))
-            container.add(createLink(CodeGPTBundle.get("ui.agent.initializeProject")) { createProxyAiFile() })
+            container.add(createLink(CodeGPTBundle.get("ui.agent.initializeProject")) { createInstructionsFile() })
         } else {
             val topRow = JPanel()
             topRow.layout = BoxLayout(topRow, BoxLayout.X_AXIS)
             topRow.alignmentX = LEFT_ALIGNMENT
-            topRow.add(createLink(CodeGPTBundle.get("ui.agent.projectInstructions")) { openProxyAiFile() })
+            topRow.add(createLink(CodeGPTBundle.get("ui.agent.projectInstructions")) { openInstructionsFile() })
 
             topRow.add(JBLabel(" • "))
 
@@ -208,46 +205,47 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
             topRow.add(JBLabel(" • "))
 
-            val tokens = countFileTokens(vf)
+            val tokens = countFileTokens()
             topRow.add(JBLabel(CodeGPTBundle.get("ui.agent.tokens")))
             val tokensLabel = JBLabel(formatTokens(tokens))
             tokensLabel.foreground = healthColor(tokens)
             topRow.add(tokensLabel)
 
-            val settingsService = project.service<ProxyAISettingsService>()
-            val skills = project.service<SkillDiscoveryService>().listSkills()
-            val subagents = settingsService.getSubagents()
-            val hookEntries = collectHookEntries(settingsService.getHooks())
-            val enabledHooksCount = hookEntries.count { it.hook.enabled }
-
-            val detailsRow = JPanel()
-            detailsRow.layout = BoxLayout(detailsRow, BoxLayout.X_AXIS)
-            detailsRow.alignmentX = LEFT_ALIGNMENT
-            detailsRow.add(
-                createHoverDetailsLabel(
-                    text = "Skills ${skills.size}",
-                    tooltip = buildSkillsTooltip(skills)
-                )
-            )
-            detailsRow.add(createDetailsSeparator())
-            detailsRow.add(
-                createHoverDetailsLabel(
-                    text = "Hooks $enabledHooksCount",
-                    tooltip = buildHooksTooltip(hookEntries)
-                )
-            )
-            detailsRow.add(createDetailsSeparator())
-            detailsRow.add(
-                createHoverDetailsLabel(
-                    text = "Subagents ${subagents.size}",
-                    tooltip = buildSubagentsTooltip(subagents)
-                )
-            )
-
             container.add(topRow)
-            container.add(Box.createVerticalStrut(2))
-            container.add(detailsRow)
         }
+
+        val settingsService = project.service<ProxyAISettingsService>()
+        val skills = project.service<SkillDiscoveryService>().listSkills()
+        val subagents = settingsService.getSubagents()
+        val hookEntries = collectHookEntries(settingsService.getHooks())
+        val enabledHooksCount = hookEntries.count { it.hook.enabled }
+
+        val detailsRow = JPanel()
+        detailsRow.layout = BoxLayout(detailsRow, BoxLayout.X_AXIS)
+        detailsRow.alignmentX = LEFT_ALIGNMENT
+        detailsRow.add(
+            createHoverDetailsLabel(
+                text = "Skills ${skills.size}",
+                tooltip = buildSkillsTooltip(skills)
+            )
+        )
+        detailsRow.add(createDetailsSeparator())
+        detailsRow.add(
+            createHoverDetailsLabel(
+                text = "Hooks $enabledHooksCount",
+                tooltip = buildHooksTooltip(hookEntries)
+            )
+        )
+        detailsRow.add(createDetailsSeparator())
+        detailsRow.add(
+            createHoverDetailsLabel(
+                text = "Subagents ${subagents.size}",
+                tooltip = buildSubagentsTooltip(subagents)
+            )
+        )
+
+        container.add(Box.createVerticalStrut(2))
+        container.add(detailsRow)
 
         panel.add(container)
         return panel
@@ -268,25 +266,21 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         return panel
     }
 
-    private fun findProxyAiFile() =
-        project.basePath?.let {
-            LocalFileSystem.getInstance().findFileByPath(Path.of(it, "PROXYAI.md").toString())
+    private fun findInstructionsFile() =
+        ModelFileAccess.projectPath(project, AgentProjectRuleSource.AGENTS.fileName)?.let {
+            LocalFileSystem.getInstance().findFileByNioFile(it)
         }
 
-    private fun createProxyAiFile() {
-        val basePath = project.basePath ?: return
-        WriteCommandAction.runWriteCommandAction(project) {
-            val dir = LocalFileSystem.getInstance().refreshAndFindFileByPath(basePath)
-                ?: return@runWriteCommandAction
-            val existing = dir.findChild("PROXYAI.md")
-            val vf = existing ?: dir.createChildData(this, "PROXYAI.md")
-            vf.setBinaryContent(defaultProxyAiContent().toByteArray(StandardCharsets.UTF_8))
-        }
+    private fun createInstructionsFile() {
+        val path = ModelFileAccess.projectPath(project, AgentProjectRuleSource.AGENTS.fileName, creating = true)
+            ?: return
+        AgentProjectRuleSource.initialize(path, defaultInstructionsContent())
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
         refresh()
     }
 
-    private fun openProxyAiFile() {
-        val vf = findProxyAiFile() ?: return
+    private fun openInstructionsFile() {
+        val vf = findInstructionsFile() ?: return
         FileEditorManager.getInstance(project).openFile(vf, true)
     }
 
@@ -431,14 +425,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         """.trimIndent()
     }
 
-    private fun defaultProxyAiContent() = """
+    private fun defaultInstructionsContent() = """
         # IntraPilot Instructions
 
         Describe goals, conventions, risky areas, and review rules here.
     """.trimIndent()
 
-    private fun countFileTokens(vf: VirtualFile): Int {
-        val text = runCatching { VfsUtilCore.loadText(vf) }.getOrNull() ?: ""
+    private fun countFileTokens(): Int {
+        val text = loadProjectInstructions(project.basePath).orEmpty()
         return TokenComputationService.getInstance().countTextTokens(text)
     }
 
@@ -490,7 +484,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
     private fun buildSkillsTooltip(skills: List<SkillDescriptor>): String {
         if (skills.isEmpty()) {
-            return tooltipHtml("Skills", listOf("No skills discovered in .proxyai/skills"))
+            return tooltipHtml("Skills", listOf("No skills discovered in .intrapilot/skills"))
         }
 
         val lines = skills.take(5).map { "• ${it.name} — ${it.title}" }.toMutableList()

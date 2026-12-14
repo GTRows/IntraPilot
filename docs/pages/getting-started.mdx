@@ -18,6 +18,10 @@ Interactive model connections use IntelliJ IDEA server certificate settings. If 
 
 See [Getting Started in the source repository](https://github.com/GTRows/IntraPilot/blob/development/GETTING_STARTED.md) for Autocomplete configuration. Read [Privacy and Security](/privacy) for data handling details.
 
+## Project instructions
+
+Agent and Plan read `AGENTS.md` at the project root when present. Both work without it. Use `.intrapilot/settings.json` for settings and subagents, `.intrapilot/skills/` for project skills and `.intrapilot/commands/` for prompt commands. Skills under `.agents/skills/` are also discovered.
+
 ## Reading internal links
 
 Enable Read for the integration in Connections. Paste a supported HTTPS link into Agent and send your question. IntraPilot reads the resource and supplies the result to the selected approved model before it responds. For a long URL, paste the link by itself and type your question separately in the same message. Chat still lets you preview the content before attaching it.

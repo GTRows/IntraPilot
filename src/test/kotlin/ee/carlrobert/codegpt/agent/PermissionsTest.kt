@@ -137,7 +137,7 @@ class PermissionsTest : IntegrationTest() {
         val allowJson = allowEntries.joinToString(",") { "\"$it\"" }
         val askJson = askEntries.joinToString(",") { "\"$it\"" }
         val denyJson = denyEntries.joinToString(",") { "\"$it\"" }
-        val file = File(project.basePath, ".proxyai/settings.json")
+        val file = File(project.basePath, ".intrapilot/settings.json")
         file.parentFile.mkdirs()
         file.writeText("""{"ignore":[],"permissions":{"allow":[$allowJson],"ask":[$askJson],"deny":[$denyJson]},"hooks":{}}""")
         Files.setLastModifiedTime(

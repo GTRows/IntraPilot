@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-14
+
+### Changed
+
+- Agent and Plan automatically read optional instructions from AGENTS.md at the project root. Both work without the file. Initialize Project preserves an existing file.
+- Manage project settings and subagents in .intrapilot/settings.json and skills in .intrapilot/skills/. Existing .agents/skills/ and .intrapilot/commands/ remain supported.
+- If native settings are absent, existing legacy settings are read without modifying the original file. Review the migration guide before moving project instructions or skills.
+
 ## [0.1.7] - 2026-12-14
 
 ### Changed

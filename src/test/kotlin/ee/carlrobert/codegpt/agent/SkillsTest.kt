@@ -20,6 +20,7 @@ import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.tools.LoadSkillTool
 import ee.carlrobert.codegpt.agent.tools.TaskTool
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ProxyAISettingsStore
 import ee.carlrobert.codegpt.settings.hooks.HookConfig
 import ee.carlrobert.codegpt.settings.hooks.HookConfiguration
 import ee.carlrobert.codegpt.settings.hooks.HookManager
@@ -36,6 +37,42 @@ import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class SkillsTest : BasePlatformTestCase() {
+
+    fun testProjectSettingsSaveOnlyToNativeFileAndKeepLegacyData() {
+        val root = com.intellij.openapi.util.io.FileUtil.createTempDirectory("settings-migration", null, true).toPath()
+        val store = ProxyAISettingsStore(root)
+        val native = root.resolve(".intrapilot/settings.json").toFile()
+        val legacy = root.resolve(".proxyai/settings.json").toFile()
+        assertThat(store.load()).isNull()
+        assertThat(native).doesNotExist()
+        legacy.parentFile.mkdirs()
+        val original = """{"ignore":["private/"],"permissions":{"deny":["Read(secret)"]},"other":42}"""
+        legacy.writeText(original)
+        assertThat(store.load()!!.ignore).containsExactly("private/")
+        assertThat(native).doesNotExist()
+        val agent = ee.carlrobert.codegpt.settings.ProxyAISubagent(77, "Test", "Explain", listOf("Read"))
+        store.saveSubagents(listOf(agent))
+        assertThat(legacy.readText()).isEqualTo(original)
+        assertThat(native.readText()).contains("other", "42")
+        legacy.writeText("{}")
+        store.saveHooks(HookConfiguration())
+        val saved = store.load()!!
+        assertThat(saved.subagents).containsExactly(agent)
+        assertThat(saved.permissions.deny).containsExactly("Read(secret)")
+        assertThat(saved.ignore).containsExactly("private/")
+        assertThat(native.readText()).contains("other", "42")
+        assertThat(legacy.readText()).isEqualTo("{}")
+    }
+
+    fun testInvalidNativeSettingsAreNeverReplacedWithDefaults() {
+        val root = com.intellij.openapi.util.io.FileUtil.createTempDirectory("settings-invalid", null, true).toPath()
+        val native = root.resolve(".intrapilot/settings.json").toFile()
+        native.parentFile.mkdirs()
+        native.writeText("""{"ignore":false}""")
+        val store = ProxyAISettingsStore(root)
+        assertThat(runCatching { store.saveSubagents(emptyList()) }.isFailure).isTrue()
+        assertThat(native.readText()).isEqualTo("""{"ignore":false}""")
+    }
 
     fun testDiscoversSkillFromFilesystemAndLoadsIt() {
         clearSkillsDirectory()
@@ -76,7 +113,7 @@ class SkillsTest : BasePlatformTestCase() {
             name: kotlin-test-writer
             title: Kotlin Test Writer
             description: Write focused Kotlin tests.
-            source: .proxyai/skills/kotlin-test-writer/SKILL.md
+            source: .intrapilot/skills/kotlin-test-writer/SKILL.md
 
             # Kotlin Test Writer
 
@@ -220,7 +257,7 @@ class SkillsTest : BasePlatformTestCase() {
 
         assertThat(capturedTitle).isEqualTo("Load skill humanizer into context")
         assertThat(capturedDetails).isEqualTo(
-            "Source: .proxyai/skills/humanizer/SKILL.md\nRemove signs of AI-generated writing."
+            "Source: .intrapilot/skills/humanizer/SKILL.md\nRemove signs of AI-generated writing."
         )
     }
 
@@ -420,14 +457,14 @@ class SkillsTest : BasePlatformTestCase() {
     )
 
     private fun clearSkillsDirectory() {
-        val skillsDir = File(requireNotNull(project.basePath), ".proxyai/skills")
+        val skillsDir = File(requireNotNull(project.basePath), ".intrapilot/skills")
         if (skillsDir.exists()) {
             skillsDir.deleteRecursively()
         }
     }
 
     private fun writeSkillFile(folder: String, content: String): File {
-        val skillFile = File(requireNotNull(project.basePath), ".proxyai/skills/$folder/SKILL.md")
+        val skillFile = File(requireNotNull(project.basePath), ".intrapilot/skills/$folder/SKILL.md")
         skillFile.parentFile.mkdirs()
         skillFile.writeText(content)
         return skillFile
