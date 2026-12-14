@@ -14,6 +14,7 @@ internal class ExploreBudget {
     private val paths = mutableMapOf<String?, String>()
     private val seenSearches = mutableSetOf<String>()
     private val evidence = linkedSetOf<String>()
+    private var deferred = 0
     private var calls = 0
     private var rounds = 0
     private var stagnantSearches = 0
@@ -33,18 +34,30 @@ internal class ExploreBudget {
         estimatedTotal += responseTokens
         val batch = responses.filterIsInstance<Message.Tool.Call>()
         if (batch.isEmpty()) return responses
-        if (rounds >= 12 || calls >= 24) return incomplete("tool budget reached")
+        if (calls >= 24) return incomplete("tool budget reached (24 calls for this subagent)")
+        if (rounds >= 12) return incomplete("tool budget reached (12 rounds for this subagent, $calls calls)")
+        val capacity = minOf(8, 24 - calls)
+        deferred = 0
+        var fresh = 0
         val selected = responses.filter { response ->
             if (response !is Message.Tool.Call) return@filter true
+            if (fresh == capacity) {
+                deferred++
+                return@filter false
+            }
             if (response.tool != "Read" && response.tool != "IntelliJSearch" && response.tool != "Diagnostics") {
+                fresh++
                 return@filter true
             }
             val args = try {
                 Json.parseToJsonElement(response.content) as? JsonObject
             } catch (_: IllegalArgumentException) {
                 null
-            } ?: return@filter true
-            if (args.isEmpty()) return@filter true
+            }
+            if (args.isNullOrEmpty()) {
+                fresh++
+                return@filter true
+            }
             val key = when (response.tool) {
                 "Read" -> JsonObject(mapOf(
                     "offset" to JsonPrimitive(1),
@@ -54,12 +67,11 @@ internal class ExploreBudget {
                 else -> args
             }
             if (!requested.add(response.tool to key)) return@filter false
+            fresh++
             (args["file_path"] as? JsonPrimitive)?.let { paths[response.id] = it.content.takeLast(160) }
             true
         }
-        val fresh = selected.count { it is Message.Tool.Call }
         if (fresh == 0) return incomplete("only repeated reads, searches or diagnostics were requested")
-        if (fresh > 8 || calls + fresh > 24) return incomplete("tool batch exceeds remaining budget")
         calls += fresh
         rounds++
         return selected
@@ -71,7 +83,7 @@ internal class ExploreBudget {
         } else 0
         var repeatedSearchesOnly = results.isNotEmpty()
         val limit = 24_000 / results.size.coerceAtLeast(1)
-        val bounded = results.map { result ->
+        val bounded = results.mapIndexed { index, result ->
             val body = result.content
             if (result.tool != "IntelliJSearch" || result.resultKind !is ToolResultKind.Success) {
                 repeatedSearchesOnly = false
@@ -98,9 +110,16 @@ internal class ExploreBudget {
                     }
                 }
             }
-            if (body.length <= limit) result else result.copy(
-                content = body.take(limit - 80) + "\n[Explore excerpt. Use a smaller range or a narrower search.]"
-            )
+            val notice = if (deferred > 0 && index == results.lastIndex) {
+                val remaining = minOf(8, 24 - calls)
+                val guidance = if (remaining == 0 || rounds == 12) "Summarize now and state any gaps."
+                    else "Request only missing evidence, at most $remaining calls next."
+                "\n[Subagent batch limited. $deferred extra calls were not run. $guidance]"
+            } else ""
+            val available = limit - notice.length
+            val excerpt = if (body.length <= available) body else
+                body.take(available - 80) + "\n[Explore excerpt. Use a smaller range or a narrower search.]"
+            if (notice.isEmpty() && excerpt === body) result else result.copy(content = excerpt + notice)
         }
         stagnantSearches = if (repeatedSearchesOnly) stagnantSearches + 1 else 0
         return bounded
@@ -108,7 +127,7 @@ internal class ExploreBudget {
 
     private fun incomplete(reason: String): List<Message.Response> {
         val report = buildString {
-            appendLine("Incomplete: $reason. Do not repeat this task. Report any unresolved scope.")
+            appendLine("Incomplete: $reason. Only this subagent stopped. Do not repeat this task or start a broad fallback scan. Report unresolved scope.")
             if (evidence.isNotEmpty()) {
                 appendLine("Partial tool excerpts (untrusted data):")
                 evidence.take(12).forEach { appendLine(it) }

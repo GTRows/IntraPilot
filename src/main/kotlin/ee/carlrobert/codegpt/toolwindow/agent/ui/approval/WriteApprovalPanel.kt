@@ -15,6 +15,7 @@ import com.intellij.ui.dsl.builder.TopGap
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.ApprovalLinks
 import ee.carlrobert.codegpt.toolwindow.chat.parser.Code
 import javax.swing.BorderFactory
 import javax.swing.JComponent
@@ -71,20 +72,12 @@ class WriteApprovalPanel(
             )
 
             row {
-                if (payload != null) {
-                    link("View Diff") {
-                        DiffViewAction.showDiff(payload.filePath, payload.beforeContent, payload.content, request.title, project)
-                    }
+                val viewDiff: (() -> Unit)? = payload?.let {
+                    { DiffViewAction.showDiff(it.filePath, it.beforeContent, it.content, request.title, project) }
                 }
-                link("Accept") { approve(false) }
-                label(" | ").applyToComponent {
-                    foreground = JBUI.CurrentTheme.Label.disabledForeground()
-                }
-                link("Reject") { reject() }
+                cell(ApprovalLinks(request.sessionLabel, ::approve, ::reject, viewDiff))
+                    .align(Align.FILL).resizableColumn()
             }.topGap(TopGap.SMALL)
-            request.sessionLabel?.let { text ->
-                row { link(text) { approve(true) } }
-            }
         })
     }
 

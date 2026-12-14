@@ -6,6 +6,7 @@ import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.prompt.message.Message
 import ai.koog.serialization.JSONObject
+import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.tools.DiagnosticsTool
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
@@ -70,7 +71,22 @@ private fun normalizedRead(args: JsonObject): JsonObject? {
     return JsonObject(fields)
 }
 
+internal const val INVALID_EDIT_HINT =
+    "Edit requires file_path, a nonempty old_string, a different new_string and a nonblank short_description. " +
+        "Use strings for all four fields and a boolean for optional replace_all. No file changed."
+
+private fun validEdit(json: String, edit: EditTool.Args): Boolean {
+    val fields = agentJson.parseToJsonElement(json) as JsonObject
+    if (listOf("file_path", "old_string", "new_string", "short_description").any {
+            (fields[it] as? JsonPrimitive)?.isString != true
+        }) return false
+    if ("replace_all" in fields && fields["replace_all"] != JsonPrimitive(edit.replaceAll)) return false
+    return edit.filePath.isNotBlank() && edit.oldString.isNotEmpty() &&
+            edit.oldString != edit.newString && edit.shortDescription.isNotBlank()
+}
+
 private fun validationHint(tool: String): String? = when (tool) {
+    EditTool.NAME -> INVALID_EDIT_HINT
     DiagnosticsTool.NAME -> "Diagnostics requires file_path and an optional filter of errors_only or all."
     ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 250 lines)."
     TodoWriteTool.NAME -> "Each todo needs content, activeForm and status (PENDING, IN_PROGRESS or COMPLETED). No tasks changed."
@@ -86,7 +102,12 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
     } else json
     val safe = normalized?.takeIf {
         val decoded = ToolSpecs.decodeArgsOrNull(response.tool, it)
-        decoded != null && (decoded !is IntelliJSearchTool.Args || decoded.validationError() == null)
+        when (decoded) {
+            null -> false
+            is EditTool.Args -> validEdit(it, decoded)
+            is IntelliJSearchTool.Args -> decoded.validationError() == null
+            else -> true
+        }
     } ?: "{}"
     return if (safe == response.content) response else Message.Tool.Call(response.id, response.tool, safe, response.metaInfo)
 }

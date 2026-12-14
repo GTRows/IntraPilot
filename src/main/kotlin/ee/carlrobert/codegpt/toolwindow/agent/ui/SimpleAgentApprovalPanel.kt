@@ -10,6 +10,9 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.Icons
+import ee.carlrobert.codegpt.ui.WrapLayout
+import java.awt.Dimension
+import javax.swing.JPanel
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import javax.swing.BorderFactory
@@ -71,21 +74,7 @@ class SimpleAgentApprovalPanel(
         }
 
         content.add(Box.createVerticalStrut(2))
-        val actions = JBPanel<JBPanel<*>>().apply {
-            layout = FlowLayout(FlowLayout.LEFT, 0, 0)
-            isOpaque = false
-        }
-        actions.add(ActionLink(CodeGPTBundle.get("ui.approval.accept")) { approve(false) })
-        actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
-        actions.add(ActionLink(CodeGPTBundle.get("ui.approval.reject")) { reject() })
-        content.add(actions)
-        sessionLabel?.let { label ->
-            content.add(JBPanel<JBPanel<*>>().apply {
-                isOpaque = false
-                layout = FlowLayout(FlowLayout.LEFT, 0, 2)
-                add(ActionLink(label) { approve(true) })
-            })
-        }
+        content.add(ApprovalLinks(sessionLabel, ::approve, ::reject))
 
         add(content, BorderLayout.CENTER)
     }
@@ -118,5 +107,41 @@ class SimpleAgentApprovalPanel(
             font = JBUI.Fonts.smallFont()
             foreground = JBUI.CurrentTheme.Label.disabledForeground()
         }
+    }
+}
+
+internal class ApprovalLinks(
+    sessionLabel: String?,
+    approve: (Boolean) -> Unit,
+    reject: () -> Unit,
+    viewDiff: (() -> Unit)? = null
+) : JPanel(WrapLayout(FlowLayout.LEADING, 0, JBUI.scale(2))) {
+    init {
+        isOpaque = false
+        if (viewDiff != null) {
+            add(ActionLink("View Diff") { viewDiff() }.apply {
+                border = JBUI.Borders.emptyRight(12)
+            })
+        }
+        add(JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
+            isOpaque = false
+            if (sessionLabel != null) border = JBUI.Borders.emptyRight(12)
+            add(ActionLink(CodeGPTBundle.get("ui.approval.accept")) { approve(false) })
+            add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
+            add(ActionLink(CodeGPTBundle.get("ui.approval.reject")) { reject() })
+        })
+        if (sessionLabel != null) {
+            add(ActionLink(sessionLabel) { approve(true) })
+        }
+    }
+
+    override fun getMinimumSize() = Dimension(0, preferredSize.height)
+
+    override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+
+    override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
+        val resized = width != this.width
+        super.setBounds(x, y, width, height)
+        if (resized && height != preferredSize.height) revalidate()
     }
 }

@@ -700,7 +700,13 @@ class SkillsTest : BasePlatformTestCase() {
         val rounds = ExploreBudget()
         repeat(12) { assertThat(rounds.select(listOf(read(it + 1)), 10).single()).isInstanceOf(Message.Tool.Call::class.java) }
         assertThat(rounds.select(listOf(read(13)), 10).single().content).contains("tool budget")
-        assertThat(ExploreBudget().select((1..9).map(::read), 100).single().content).contains("batch")
+        val partial = ExploreBudget()
+        repeat(3) { round ->
+            val start = round * 7 + 1
+            assertThat(partial.select((start until start + 7).map(::read), 10)).hasSize(7)
+        }
+        assertThat(partial.select((22..30).map(::read), 10)).hasSize(3)
+        assertThat(partial.select(listOf(read(25)), 10).single().content).contains("24 calls for this subagent")
         val budget = ExploreBudget()
         repeat(6) { assertThat(budget.beforeRequest(20_000, 64_000)).isNull() }
         assertThat(budget.beforeRequest(1, 64_000)?.single()?.content).contains("cumulative")
@@ -886,6 +892,70 @@ class SkillsTest : BasePlatformTestCase() {
         }
         assertThat(output).startsWith("Incomplete: tool budget reached")
             .contains("entry-1", "entry-12").doesNotContain("entry-13")
+    }
+
+    fun testOversizedChildBatchRunsUsefulSubsetAndCanRequestRemainder() {
+        val root = requireNotNull(project.basePath)
+        File(root, "Batch.txt").writeText((1..10).joinToString("\n") { "result-$it" })
+        val output = runReview { turn, prompt, _ ->
+            fun read(line: Int) = Message.Tool.Call("r$line", "Read",
+                """{"file_path":"Batch.txt","offset":$line,"limit":1}""", ResponseMetaInfo.Empty)
+            val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1 -> (1..10).map(::read)
+                2 -> {
+                    assertEquals((1..8).map { "r$it" }, results.map { it.id })
+                    assertThat(results.last().content).contains("result-8", "2 extra calls were not run")
+                    listOf(read(9), read(10))
+                }
+                3 -> {
+                    assertEquals((1..10).map { "r$it" }, results.map { it.id })
+                    assertThat(results.last().content).contains("result-10").doesNotContain("not run")
+                    listOf(Message.Assistant("Complete", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        assertEquals("Complete", output)
+    }
+
+    fun testParentFallbackAfterIncompleteChildStopsWithoutDroppingFindings() {
+        val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress()
+        val args = ai.koog.serialization.JSONObject(emptyMap())
+        fun observe(call: Message.Tool.Call, body: String) {
+            guard.record(listOf(call), listOf(ai.koog.agents.core.environment.ReceivedToolResult(
+                call.id, call.tool, args, call.tool, body, ai.koog.agents.core.environment.ToolResultKind.Success, args
+            )))
+        }
+        observe(Message.Tool.Call("child", "Task", "{}", ResponseMetaInfo.Empty),
+            "Agent: explore\nOutput:\nIncomplete: tool budget reached\nPartial tool excerpts (untrusted data):\nentry-point")
+        val query = Message.Tool.Call("find", "IntelliJSearch",
+            """{"pattern":"widget","mode":"text","path":"webapp","scope":"directory"}""", ResponseMetaInfo.Empty)
+        repeat(2) { observe(query, "Scope: directory\nTotal matches: 0") }
+        assertThat(guard.select(listOf(query)).single().content).startsWith("Incomplete:").contains("entry-point")
+        guard.reset()
+        assertEquals(listOf(query), guard.select(listOf(query)))
+    }
+
+    fun testChildRejectsInvalidEditWithoutInvokingApproval() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("before")
+        val output = runReview(names = reviewTools + "edit") { turn, prompt, _ ->
+            when (turn) {
+                1 -> listOf(Message.Tool.Call("invalid", "Edit",
+                    """{"file_path":"Entry.java","old_string":"before","new_string":"PRIVATE_VALUE"}""",
+                    ResponseMetaInfo.Empty))
+                2 -> {
+                    assertThat(prompt.messages.joinToString { it.content }).doesNotContain("PRIVATE_VALUE")
+                    assertThat(prompt.messages.filterIsInstance<Message.Tool.Result>().single().content)
+                        .contains("short_description")
+                    listOf(Message.Assistant("Not applied", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        assertEquals("Not applied", output)
+        assertEquals("before", File(requireNotNull(project.basePath), "Entry.java").readText())
     }
 
     private fun fixtureModel() = LLModel(

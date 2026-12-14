@@ -17,6 +17,7 @@ import com.intellij.ui.dsl.builder.RightGap
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.ApprovalLinks
 import ee.carlrobert.codegpt.toolwindow.agent.ui.renderer.*
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.parser.ReplaceWaiting
@@ -93,14 +94,8 @@ class EditApprovalPanel(
                 }
 
                 row {
-                    link("Accept") { approve(false) }
-                    label(" | ").applyToComponent {
-                        foreground = JBUI.CurrentTheme.Label.disabledForeground()
-                    }
-                    link("Reject") { reject() }
-                }
-                request.sessionLabel?.let { text ->
-                    row { link(text) { approve(true) } }
+                    cell(ApprovalLinks(request.sessionLabel, ::approve, ::reject))
+                        .align(Align.FILL).resizableColumn()
                 }
             }.apply {
                 border = JBUI.Borders.empty(4, 8)

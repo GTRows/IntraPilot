@@ -3,6 +3,8 @@ IntraPilot contributors modified project instruction loading, settings storage,
 skill management, hook setup, prompt resources, tests and documentation.
 IntraPilot contributors updated subagent controls, permission prompts,
 command completion, tool validation, usage reporting, tests and documentation.
+IntraPilot contributors updated approval layout, the Changes panel, search
+progress checks, subagent call batching, Edit validation and tests.
 Original source: https://github.com/carlrobertoh/ProxyAI
 Upstream baseline: 21a3b291f9dbbc4f8d8788446a85d127fbdcdca0
 

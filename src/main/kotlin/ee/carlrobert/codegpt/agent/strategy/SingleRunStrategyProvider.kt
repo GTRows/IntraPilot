@@ -11,6 +11,12 @@ import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.extension.*
 import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.ToolResultKind
+import ai.koog.prompt.message.ResponseMetaInfo
+import ee.carlrobert.codegpt.agent.ToolSpecs
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import ai.koog.agents.core.environment.result
 import ai.koog.agents.ext.tool.ExitTool
 import ai.koog.agents.features.tokenizer.feature.tokenizer
@@ -88,12 +94,14 @@ internal class SingleRunStrategyProvider(
         strategy<MessageWithContext, String>("single_run") {
             val planCreated = AtomicBoolean(false)
             val clarificationAttempts = AtomicInteger()
+            val searches = ParentSearchProgress()
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
             ) { restored ->
                 // Checkpoint deserialization drops transient IDE tags. Use this run's original input.
                 val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 clarificationAttempts.set(0)
+                searches.reset()
                 planCreated.store(false)
                 llm.writeSession {
                     message.pinnedContext?.let { text ->
@@ -116,13 +124,17 @@ internal class SingleRunStrategyProvider(
                         sessionId,
                         provider,
                         stream,
-                        clarificationAttempts
+                        clarificationAttempts,
+                        searches
                     )
                 }
             }
 
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-                environment.executeCheckedTools(calls)
+                environment.executeCheckedTools(calls).also {
+                    currentCoroutineContext().ensureActive()
+                    searches.record(calls, it)
+                }
             }
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
@@ -165,6 +177,7 @@ internal class SingleRunStrategyProvider(
                         pendingMessageQueue.toList().also { pendingMessageQueue.clear() }
                     }
                     if (queuedMessages.isNotEmpty()) {
+                        searches.reset()
                         queuedMessages.forEach {
                             val input = it.promptText(project)
                             appendPrompt { user(input) }
@@ -184,7 +197,8 @@ internal class SingleRunStrategyProvider(
                         sessionId,
                         provider,
                         stream,
-                        clarificationAttempts
+                        clarificationAttempts,
+                        searches
                     )
                 }
             }
@@ -233,10 +247,12 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     sessionId: String,
     provider: ServiceType,
     stream: Boolean,
-    clarificationAttempts: AtomicInteger
+    clarificationAttempts: AtomicInteger,
+    searches: ParentSearchProgress
 ): List<Message.Response> {
     val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
-    val limited = limitAgentClarifications(modelResponses, clarificationAttempts)
+    currentCoroutineContext().ensureActive()
+    val limited = searches.select(limitAgentClarifications(modelResponses, clarificationAttempts))
     val exitResponse = resolveAgentExit(limited)
     val response = exitResponse?.let(::listOf) ?: limited
     appendableResponses(response, model.provider).forEach { appendPrompt { message(it) } }
@@ -250,6 +266,78 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     }
     publishUsageAndCredits(prompt, tokenizer, events, sessionId, provider, response)
     return response
+}
+
+internal class ParentSearchProgress {
+    private val previous = linkedMapOf<IntelliJSearchTool.Args, String>()
+    private val repeated = mutableSetOf<IntelliJSearchTool.Args>()
+    private val evidence = linkedSetOf<String>()
+
+    fun reset() {
+        previous.clear()
+        repeated.clear()
+        evidence.clear()
+    }
+
+    private fun key(call: Message.Tool.Call): IntelliJSearchTool.Args? {
+        if (call.tool != IntelliJSearchTool.NAME) return null
+        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? IntelliJSearchTool.Args ?: return null
+        val mode = args.mode.lowercase()
+        return args.copy(
+            pattern = if (mode == "text" && args.caseSensitive != true) args.pattern.lowercase() else args.pattern,
+            scope = args.scope?.lowercase() ?: "project",
+            fileType = args.fileType?.lowercase(),
+            caseSensitive = args.caseSensitive == true,
+            outputMode = args.outputMode?.lowercase() ?: "content",
+            limit = (args.limit ?: 10).coerceIn(1, 50),
+            mode = mode
+        )
+    }
+
+    fun record(calls: List<Message.Tool.Call>, results: List<ReceivedToolResult>) {
+        if (calls.any { it.tool == "Edit" || it.tool == "Write" || it.tool == "Task" }) reset()
+        for ((call, result) in calls.zip(results)) {
+            if (call.id != result.id || result.resultKind !is ToolResultKind.Success) continue
+            val body = result.content
+            when (call.tool) {
+                "Task" -> body.substringAfter("\nOutput:\n", "").takeIf { it.startsWith("Incomplete:") }
+                    ?.let { evidence.add(it.take(500)) }
+                "Read" -> body.lineSequence().firstOrNull { it.firstOrNull()?.isDigit() == true }
+                    ?.let { evidence.add("Read excerpt " + it.take(200)) }
+                IntelliJSearchTool.NAME -> {
+                    val query = key(call) ?: continue
+                    val matches = body.substringAfter("\nTotal matches: ", body)
+                    if (previous.size >= 64 && query !in previous) {
+                        val oldest = previous.keys.first()
+                        previous.remove(oldest)
+                        repeated.remove(oldest)
+                    }
+                    if (previous.put(query, matches) == matches) repeated.add(query) else repeated.remove(query)
+                    if (matches.isNotEmpty() && matches.first() in '1'..'9') evidence.add("Search matches " + matches.take(280))
+                }
+            }
+            if (evidence.size > 6) evidence.remove(evidence.first())
+        }
+    }
+
+    fun select(responses: List<Message.Response>): List<Message.Response> {
+        val batch = mutableSetOf<IntelliJSearchTool.Args>()
+        val selected = responses.filter { message ->
+            if (message !is Message.Tool.Call) return@filter true
+            val query = key(message) ?: return@filter true
+            query !in repeated && batch.add(query)
+        }
+        if (selected.size == responses.size) return responses
+        if (selected.any { it is Message.Tool.Call }) return selected
+        val report = buildString {
+            append("Incomplete: repeated searches returned no new results. Change the query or scope to continue.")
+            if (evidence.isNotEmpty()) {
+                append("\nPartial tool excerpts (untrusted data):\n")
+                append(evidence.joinToString("\n"))
+            }
+        }
+        return listOf(Message.Assistant(report, ResponseMetaInfo.Empty))
+    }
 }
 
 internal fun limitAgentClarifications(

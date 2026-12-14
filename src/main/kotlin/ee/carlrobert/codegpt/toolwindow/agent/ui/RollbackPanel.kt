@@ -49,10 +49,11 @@ class RollbackPanel(
     private val onRollbackComplete: () -> Unit
 ) : BorderLayoutPanel(), Disposable {
     private val rollbackService = RollbackService.getInstance(project)
-    private val titleLabel = JBLabel()
+    private val actionLinksPanel = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
     private val timeLabel = JBLabel()
     private val changesPanel = JPanel()
     private val scrollPane = JScrollPane(changesPanel)
+    private val titleLabel = ActionLink("Changes") { setExpanded(!scrollPane.isVisible) }
     private val rollbackAllLink = createRollbackAllLink()
     private val keepAllLink = createKeepAllLink()
     private val diffStatsCache = ConcurrentHashMap<String, Triple<Int, Int, Int>>()
@@ -81,7 +82,7 @@ class RollbackPanel(
 
         val topPanel = BorderLayoutPanel().apply {
             addToLeft(headerPanel)
-            val actionLinksPanel = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
+            actionLinksPanel.apply {
                 isOpaque = false
                 add(keepAllLink)
                 add(Box.createHorizontalStrut(16))
@@ -119,8 +120,22 @@ class RollbackPanel(
             JBUI.Borders.empty(0, 0, 8, 0)
         )
 
+        setExpanded(true)
         refreshOperations()
     }
+
+    private fun setExpanded(expanded: Boolean) {
+        scrollPane.isVisible = expanded
+        actionLinksPanel.isVisible = expanded
+        titleLabel.icon = UIManager.getIcon(if (expanded) "Tree.expandedIcon" else "Tree.collapsedIcon")
+        titleLabel.toolTipText = CodeGPTBundle.get(
+            if (expanded) "toolwindow.chat.editor.action.collapse" else "toolwindow.chat.editor.action.expand"
+        )
+        revalidate()
+        repaint()
+    }
+
+    override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
 
     fun refreshOperations() {
         refreshOperationsAsync()
@@ -424,7 +439,6 @@ class RollbackPanel(
         }
         scrollPane.preferredSize = Dimension(0, height)
         scrollPane.maximumSize = Dimension(Int.MAX_VALUE, height)
-        maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
     }
 
     private fun createRollbackAllLink(): JComponent {

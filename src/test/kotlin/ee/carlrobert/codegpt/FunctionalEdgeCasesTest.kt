@@ -53,6 +53,9 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypes
 import com.intellij.psi.JavaTokenType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
+import ee.carlrobert.codegpt.toolwindow.agent.ui.ApprovalLinks
+import ee.carlrobert.codegpt.toolwindow.agent.ui.RollbackPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.SimpleAgentApprovalPanel
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload
@@ -87,6 +90,8 @@ import ee.carlrobert.codegpt.integrations.IntegrationProvider
 import ee.carlrobert.codegpt.integrations.IntegrationReader
 import ee.carlrobert.codegpt.integrations.prepareIntegrationSubmission
 import ee.carlrobert.codegpt.agent.ToolSpecs
+import ee.carlrobert.codegpt.agent.rollback.ChangeKind
+import ee.carlrobert.codegpt.agent.rollback.FileChange
 import ee.carlrobert.codegpt.agent.rollback.RollbackResult
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.agent.tools.EditTool
@@ -1827,6 +1832,79 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testAgentChangesCollapseAcrossRefreshAndExpand() {
+        var decisions = 0
+        val panel = RollbackPanel(project, "folding-fixture") { decisions++ }
+        try {
+            val refresh = panel.javaClass.declaredMethods.single { it.name == "refreshOperationsUI" }
+                .apply { isAccessible = true }
+            fun show(count: Int) {
+                val changes = (1..count).map { FileChange("src/File$it.java", ChangeKind.ADDED, null) }
+                refresh.invoke(panel, changes, java.time.Instant.EPOCH, "sample-run")
+            }
+            show(8)
+            val header = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text == "Changes (8)" }
+            val list = panel.components.filterIsInstance<javax.swing.JScrollPane>().single()
+            val expanded = panel.preferredSize.height
+            val arrow = header.icon
+            assertNotNull(arrow)
+            assertTrue(list.isVisible)
+            header.doClick()
+            assertFalse(list.isVisible)
+            assertNotNull(header.icon)
+            assertNotSame(arrow, header.icon)
+            assertTrue(panel.preferredSize.height < expanded)
+            assertEquals(panel.preferredSize.height, panel.maximumSize.height)
+            show(9)
+            assertEquals("Changes (9)", header.text)
+            assertFalse(list.isVisible)
+            header.doClick()
+            assertTrue(list.isVisible)
+            assertEquals(expanded, panel.preferredSize.height)
+            assertEquals(9, (list.viewport.view as JPanel).components.count { it is JPanel })
+            show(0)
+            assertFalse(panel.isVisible)
+            assertEquals(0, decisions)
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testGenericApprovalWrapsAndKeepsSessionAction() {
+        var granted: Boolean? = null
+        val panel = SimpleAgentApprovalPanel("Skill", null, { granted = it }, { fail("Unexpected rejection") },
+            "Allow this skill in this chat")
+        val link = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text.startsWith("Allow") }
+        checkApprovalWrapping(link)
+        assertNull(granted)
+        link.doClick()
+        assertEquals(true, granted)
+    }
+
+    private fun checkApprovalWrapping(session: ActionLink) {
+        val row = session.parent as ApprovalLinks
+        val reject = settingsComponents(row).filterIsInstance<ActionLink>().single { it.text == "Reject" }
+        fun resizeTo(width: Int): java.awt.Rectangle {
+            row.setSize(width, row.preferredSize.height)
+            row.setSize(width, row.preferredSize.height)
+            row.doLayout()
+            reject.parent.doLayout()
+            assertTrue(session.x + session.width <= width)
+            assertTrue(session.y + session.height <= row.height)
+            return javax.swing.SwingUtilities.convertRectangle(reject.parent, reject.bounds, row)
+        }
+        val wide = row.components.sumOf { it.preferredSize.width } + 40
+        val right = resizeTo(wide)
+        assertTrue(session.x >= right.x + right.width)
+        assertTrue(right.centerY in session.y.toDouble()..(session.y + session.height).toDouble())
+        val height = row.height
+        val below = resizeTo(maxOf(session.preferredSize.width, row.components.dropLast(1).sumOf { it.preferredSize.width }))
+        assertTrue(session.y >= below.y + below.height)
+        assertTrue(row.height > height)
+        resizeTo(wide)
+        assertEquals(height, row.height)
+    }
+
     fun testAgentEditApprovalReleasesViewerAfterDecision() = checkPreviewReleased(true)
 
     fun testAgentWriteApprovalReleasesEditorAfterDecision() = checkPreviewReleased(false)
@@ -1858,6 +1936,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     val preview = factory.allEditors.single { it !in original && it.document.text.contains(if (edit) "int n" else "class Example") }
                     val sessionText = if (edit) "Allow edits in this chat" else "Allow writes in this chat"
                     val accept = settingsComponents(panel).filterIsInstance<ActionLink>().single { it.text == sessionText }
+                    checkApprovalWrapping(accept)
                     accept.doClick()
                     val repeat = kotlinx.coroutines.withTimeout(5000) { events.approveToolCall(request.copy()) }
                     assertTrue("Repeating the same operation should reuse the chat permission", repeat)
@@ -2442,6 +2521,171 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             runBlocking { agent.close() }
         }
         return requests.single().messages
+    }
+
+    private fun runParentFixture(
+        approve: (String) -> Boolean = { error("Unexpected edit approval") },
+        respond: (Int, Prompt) -> List<PromptMessage.Response>
+    ): String {
+        val session = "guard-fixture-" + java.util.UUID.randomUUID()
+        val model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
+            capabilities = emptyList(), contextLength = 16000)
+        val events = object : AgentEvents {
+            override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+        }
+        val executor = object : PromptExecutor() {
+            var turns = 0
+            override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>) =
+                respond(++turns, prompt)
+            override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                error("Unexpected streaming request")
+            override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                error("Unexpected moderation request")
+            override fun close() = Unit
+        }
+        val hooks = HookManager(project)
+        val service = AIAgentService<MessageWithContext, String>(
+            promptExecutor = executor,
+            strategy = SingleRunStrategyProvider().build(
+                project, executor, ArrayDeque(), HistoryCompressionConfig(
+                    isLimitExceeded = { _, _ -> false },
+                    compressionStrategy = codeAgentCompression(executor)
+                ), events, session, ServiceType.CUSTOM_OPENAI, stream = false
+            ),
+            agentConfig = AIAgentConfig(
+                prompt = prompt("guard-fixture") { system("Inspect the synthetic example.") },
+                model = model, maxAgentIterations = 20, serializer = koogJsonSerializer
+            ),
+            toolRegistry = ToolRegistry {
+                tool(IntelliJSearchTool(project, session, hooks))
+                tool(ReadTool(project, session, hooks))
+                tool(ee.carlrobert.codegpt.agent.tools.ConfirmingEditTool(EditTool(project, session, hooks)) {
+                    _, details -> approve(details)
+                })
+            }
+        ) {
+            install(MessageTokenizer) {
+                tokenizer = object : Tokenizer {
+                    override fun countTokens(text: String): Int = text.length
+                }
+                enableCaching = false
+            }
+        }
+        return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking {
+                val agent = service.createAgent()
+                try {
+                    withTimeout(15000) { agent.run(MessageWithContext("Inspect the sample.")) }
+                } finally {
+                    agent.close()
+                    ee.carlrobert.codegpt.agent.ToolRunContext.cleanupSession(session)
+                }
+            }
+        })
+    }
+
+    private fun searchCall(id: String, term: String = "widget", directory: String = "webapp", extra: String = "") =
+        PromptMessage.Tool.Call(id, "IntelliJSearch",
+            """{"pattern":"$term","path":"$directory","scope":"directory","mode":"text"$extra}""", ResponseMetaInfo.Empty)
+
+    fun testParentStopsEquivalentEmptySearchesWithEvidence() {
+        addSearchFile(useSearchContentRoot(), "webapp/example.txt", "initial finding")
+        val output = runParentFixture { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            val calls = prompt.messages.filterIsInstance<PromptMessage.Tool.Call>()
+            assertEquals(calls.map { it.id }, results.map { it.id })
+            when (turn) {
+                1 -> listOf(PromptMessage.Tool.Call("first", "Read", """{"file_path":"webapp/example.txt"}""",
+                    ResponseMetaInfo.Empty), searchCall("a"), searchCall("duplicate"))
+                2 -> {
+                    assertEquals(listOf("first", "a"), results.map { it.id })
+                    assertThat(results.last().content).contains("Total matches: 0").doesNotContain("failed", "timed out")
+                    listOf(searchCall("b", extra = ""","limit":10,"caseSensitive":false"""))
+                }
+                3 -> listOf(searchCall("c", "WIDGET"))
+                else -> error("The main agent should have stopped")
+            }
+        }
+        assertThat(output).startsWith("Incomplete: repeated searches").contains("initial finding")
+    }
+
+    fun testParentPreservesNewScopesAndFreshSearchAfterApprovedEdit() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "webapp/example.txt", "before")
+        addSearchFile(root, "other/example.txt", "widget")
+        var approvals = 0
+        val output = runParentFixture(approve = { details ->
+            assertThat(details).contains("before", "widget")
+            approvals++
+            approvals == 2
+        }) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            fun edit() = PromptMessage.Tool.Call("edit-$turn", "Edit",
+                """{"file_path":"webapp/example.txt","old_string":"before","new_string":"widget","short_description":"Update sample"}""",
+                ResponseMetaInfo.Empty)
+            when (turn) {
+                1, 2 -> listOf(searchCall("s-$turn"))
+                3 -> listOf(searchCall("skip"), searchCall("other", directory = "other"), searchCall("changed", "before"))
+                4 -> {
+                    assertEquals(listOf("s-1", "s-2", "other", "changed"), results.map { it.id })
+                    results.takeLast(2).forEach { assertThat(it.content).contains("Total matches: 1") }
+                    listOf(edit())
+                }
+                5 -> {
+                    assertEquals("before", Files.readString(root.resolve("webapp/example.txt")))
+                    listOf(edit())
+                }
+                6 -> listOf(searchCall("fresh"))
+                7 -> {
+                    assertEquals("fresh", results.last().id)
+                    assertThat(results.last().content).contains("Total matches: 1")
+                    listOf(PromptMessage.Assistant("Verified", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected additional request")
+            }
+        }
+        assertEquals("Verified", output)
+        assertEquals(2, approvals)
+        assertEquals("widget", Files.readString(root.resolve("webapp/example.txt")))
+    }
+
+    fun testInvalidEditIsSafeInGraphAndCard() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "docs/example.md", "before")
+        val marker = "PRIVATE_EDIT_MARKER"
+        val bad = """{"file_path":"docs/example.md","old_string":"before","new_string":"$marker"}"""
+        val edit = EditTool(project, "edit-schema", HookManager(project))
+        val schema = ee.carlrobert.codegpt.agent.clients.AgentToolSchemaGenerator().generate(edit.descriptor)
+        val required = schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
+        assertThat(required).containsExactlyInAnyOrder("file_path", "old_string", "new_string", "short_description")
+        assertTrue(schema.getValue("properties").jsonObject.keys.containsAll(required))
+        for (args in listOf(null, bad)) {
+            val card = ee.carlrobert.codegpt.toolwindow.agent.ui.ToolCallCard(project, "Edit", args)
+            card.complete(false, marker)
+            val descriptor = settingsComponents(card).filterIsInstance<ToolCallView>().single().getDescriptor()
+            assertThat(descriptor.titleMain).contains("Invalid arguments")
+            assertThat(descriptor.tooltip).contains("short_description")
+            assertNull(descriptor.fileLink)
+            assertTrue(descriptor.actions.isEmpty())
+            assertThat(descriptor.toString()).doesNotContain(marker, "example.md")
+        }
+        val output = runParentFixture { turn, prompt ->
+            when (turn) {
+                1 -> listOf(PromptMessage.Tool.Call("bad", "Edit", bad, ResponseMetaInfo.Empty),
+                    PromptMessage.Tool.Call("ok", "Read", """{"file_path":"docs/example.md"}""", ResponseMetaInfo.Empty))
+                2 -> {
+                    val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+                    assertEquals(listOf("bad", "ok"), results.map { it.id })
+                    assertThat(results.first().content).contains("short_description", "No file changed")
+                    assertThat(results.last().content).contains("before")
+                    assertThat(prompt.messages.joinToString { it.content }).doesNotContain(marker)
+                    listOf(PromptMessage.Assistant("Correction needed", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        assertEquals("Correction needed", output)
+        assertEquals("before", Files.readString(root.resolve("docs/example.md")))
     }
 
     fun testAutomaticCompactKeepsTheCompletedToolResultAndQueuedMessage() {

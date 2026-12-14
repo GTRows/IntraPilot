@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-14
+
+### Changed
+
+- Keep chat permissions on the same line as Accept and Reject when space allows. Narrow panels wrap them onto the next line.
+- Collapse the Changes list in Agent and keep the file count visible as changes arrive.
+- Stop repeated searches when the same query returns unchanged results. Keep partial findings and allow fresh searches after edits.
+- Show a safe correction for incomplete Edit requests without modifying files or breaking the tool card.
+- Run up to eight read-only subagent calls per batch and report any omitted requests so the agent can ask for the rest.
+
 ## [0.1.9] - 2026-12-14
 
 ### Changed

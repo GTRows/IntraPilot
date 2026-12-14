@@ -312,7 +312,15 @@ object ToolCallDescriptorFactory {
         result: Any?,
         projectId: String?
     ): ToolCallDescriptor {
-        val editArgs = args as? EditTool.Args ?: throw IllegalArgumentException("Invalid args")
+        val editArgs = args as? EditTool.Args ?: return ToolCallDescriptor(
+            kind = ToolKind.EDIT,
+            icon = AllIcons.General.Warning,
+            titlePrefix = "Edit:",
+            titleMain = "Invalid arguments. No file changed.",
+            tooltip = ee.carlrobert.codegpt.agent.INVALID_EDIT_HINT,
+            args = Unit,
+            projectId = projectId
+        )
         val displayName = extractBaseName(editArgs.filePath)
         val badges = mutableListOf<Badge>()
         val actions = mutableListOf<ToolAction>()

@@ -27,6 +27,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.ui.WrapLayout
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.Icons
@@ -169,7 +170,7 @@ class AgentApprovalManager(
         sessionAction: Pair<String, () -> Unit>?,
         onDecision: (Boolean) -> Unit
     ): JPanel =
-        JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), JBUI.scale(8))).apply {
+        JPanel(WrapLayout(FlowLayout.RIGHT, JBUI.scale(8), JBUI.scale(8))).apply {
             isOpaque = true
             border = JBUI.Borders.compound(
                 JBUI.Borders.customLine(JBColor.border(), 1, 0, 0, 0),
@@ -194,10 +195,10 @@ class AgentApprovalManager(
             }
 
             add(applyBtn)
+            add(rejectBtn)
             sessionAction?.let { (text, accept) ->
                 add(JButton(text).apply { addActionListener { accept() } })
             }
-            add(rejectBtn)
         }
 
     private fun closeDiffById(diffId: String) {

@@ -486,6 +486,10 @@ internal fun safeModelFailure(failure: Throwable): Throwable {
 internal class AgentToolSchemaGenerator : OpenAICompatibleToolDescriptorSchemaGenerator() {
     override fun generate(toolDescriptor: ToolDescriptor): JsonObject {
         val schema = super.generate(toolDescriptor)
+        if (toolDescriptor.name == "Edit") {
+            val fields = listOf("file_path", "old_string", "new_string", "short_description")
+            return JsonObject(schema + ("required" to JsonArray(fields.map { JsonPrimitive(it) })))
+        }
         if (toolDescriptor.name != "TodoWrite") return schema
         val properties = schema.getValue("properties").jsonObject
         val todos = properties.getValue("todos").jsonObject
