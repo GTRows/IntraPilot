@@ -12,7 +12,8 @@ import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.extension.*
 import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.environment.ToolResultKind
-import ai.koog.prompt.message.ResponseMetaInfo
+import ai.koog.agents.core.feature.model.AIAgentError
+import ai.koog.serialization.JSONObject
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import kotlinx.coroutines.currentCoroutineContext
@@ -131,6 +132,8 @@ internal class SingleRunStrategyProvider(
             }
 
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
+                currentCoroutineContext().ensureActive()
+                searches.skippedResult(calls)?.let { return@node listOf(it) }
                 environment.executeCheckedTools(calls).also {
                     currentCoroutineContext().ensureActive()
                     searches.record(calls, it)
@@ -271,12 +274,16 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
 internal class ParentSearchProgress {
     private val previous = linkedMapOf<IntelliJSearchTool.Args, String>()
     private val repeated = mutableSetOf<IntelliJSearchTool.Args>()
-    private val evidence = linkedSetOf<String>()
+    private var recoveries = 0
 
     fun reset() {
+        recoveries = 0
+        clearResults()
+    }
+
+    private fun clearResults() {
         previous.clear()
         repeated.clear()
-        evidence.clear()
     }
 
     private fun key(call: Message.Tool.Call): IntelliJSearchTool.Args? {
@@ -295,29 +302,29 @@ internal class ParentSearchProgress {
     }
 
     fun record(calls: List<Message.Tool.Call>, results: List<ReceivedToolResult>) {
-        if (calls.any { it.tool == "Edit" || it.tool == "Write" || it.tool == "Task" }) reset()
+        if (calls.any { it.tool == "Edit" || it.tool == "Write" || it.tool == "Task" }) clearResults()
         for ((call, result) in calls.zip(results)) {
             if (call.id != result.id || result.resultKind !is ToolResultKind.Success) continue
-            val body = result.content
-            when (call.tool) {
-                "Task" -> body.substringAfter("\nOutput:\n", "").takeIf { it.startsWith("Incomplete:") }
-                    ?.let { evidence.add(it.take(500)) }
-                "Read" -> body.lineSequence().firstOrNull { it.firstOrNull()?.isDigit() == true }
-                    ?.let { evidence.add("Read excerpt " + it.take(200)) }
-                IntelliJSearchTool.NAME -> {
-                    val query = key(call) ?: continue
-                    val matches = body.substringAfter("\nTotal matches: ", body)
-                    if (previous.size >= 64 && query !in previous) {
-                        val oldest = previous.keys.first()
-                        previous.remove(oldest)
-                        repeated.remove(oldest)
-                    }
-                    if (previous.put(query, matches) == matches) repeated.add(query) else repeated.remove(query)
-                    if (matches.isNotEmpty() && matches.first() in '1'..'9') evidence.add("Search matches " + matches.take(280))
-                }
+            val query = key(call) ?: continue
+            val matches = result.content.substringAfter("\nTotal matches: ", result.content)
+            if (previous.size >= 64 && query !in previous) {
+                val oldest = previous.keys.first()
+                previous.remove(oldest)
+                repeated.remove(oldest)
             }
-            if (evidence.size > 6) evidence.remove(evidence.first())
+            if (previous.put(query, matches) == matches) repeated.add(query) else repeated.remove(query)
         }
+    }
+
+    fun skippedResult(calls: List<Message.Tool.Call>): ReceivedToolResult? {
+        val call = calls.singleOrNull() ?: return null
+        val query = key(call) ?: return null
+        if (query !in repeated) return null
+        val hint = "Skipped an unchanged search. Do not repeat it. Mark this lookup unresolved if necessary. " +
+            "Use Read on known files, continue independent tasks, or summarize verified findings and remaining gaps."
+        val empty = JSONObject(emptyMap())
+        return ReceivedToolResult(call.id, call.tool, empty, call.tool, hint,
+            ToolResultKind.ValidationError(AIAgentError("Repeated search", hint, "")), empty)
     }
 
     fun select(responses: List<Message.Response>): List<Message.Response> {
@@ -329,14 +336,16 @@ internal class ParentSearchProgress {
         }
         if (selected.size == responses.size) return responses
         if (selected.any { it is Message.Tool.Call }) return selected
-        val report = buildString {
-            append("Incomplete: repeated searches returned no new results. Change the query or scope to continue.")
-            if (evidence.isNotEmpty()) {
-                append("\nPartial tool excerpts (untrusted data):\n")
-                append(evidence.joinToString("\n"))
-            }
+        // Keep one call ID for a paired skip result, without executing the search again.
+        val blocked = responses.filterIsInstance<Message.Tool.Call>().first()
+        if (recoveries < 2) {
+            recoveries++
+            return listOf(blocked)
         }
-        return listOf(Message.Assistant(report, ResponseMetaInfo.Empty))
+        return listOf(Message.Assistant(
+            "Incomplete: repeated searches made no progress. Some tasks may remain unfinished.",
+            blocked.metaInfo
+        ))
     }
 }
 

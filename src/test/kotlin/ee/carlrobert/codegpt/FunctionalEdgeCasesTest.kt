@@ -2588,25 +2588,70 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         PromptMessage.Tool.Call(id, "IntelliJSearch",
             """{"pattern":"$term","path":"$directory","scope":"directory","mode":"text"$extra}""", ResponseMetaInfo.Empty)
 
-    fun testParentStopsEquivalentEmptySearchesWithEvidence() {
-        addSearchFile(useSearchContentRoot(), "webapp/example.txt", "initial finding")
+    fun testParentSkipsRepeatedSearchAndContinuesWithKnownFile() {
+        addSearchFile(useSearchContentRoot(), "known-file/example.txt", "initial finding")
+        fun lookup(id: String, term: String = "widget", extra: String = "") =
+            searchCall(id, term, directory = "known-file", extra = extra)
         val output = runParentFixture { turn, prompt ->
             val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
             val calls = prompt.messages.filterIsInstance<PromptMessage.Tool.Call>()
             assertEquals(calls.map { it.id }, results.map { it.id })
             when (turn) {
-                1 -> listOf(PromptMessage.Tool.Call("first", "Read", """{"file_path":"webapp/example.txt"}""",
-                    ResponseMetaInfo.Empty), searchCall("a"), searchCall("duplicate"))
+                1 -> listOf(lookup("a"), lookup("duplicate"), lookup("other", "missing"))
                 2 -> {
-                    assertEquals(listOf("first", "a"), results.map { it.id })
-                    assertThat(results.last().content).contains("Total matches: 0").doesNotContain("failed", "timed out")
-                    listOf(searchCall("b", extra = ""","limit":10,"caseSensitive":false"""))
+                    assertEquals(listOf("a", "other"), results.map { it.id })
+                    results.forEach { assertThat(it.content).contains("Total matches: 0") }
+                    listOf(lookup("b", extra = ""","limit":10,"caseSensitive":false"""))
                 }
-                3 -> listOf(searchCall("c", "WIDGET"))
-                else -> error("The main agent should have stopped")
+                3 -> listOf(lookup("c", "WIDGET"))
+                4 -> {
+                    assertEquals("c", results.last().id)
+                    assertThat(results.last().content).contains("Skipped", "unresolved", "Read", "independent")
+                        .doesNotContain("Total matches", "known-file")
+                    listOf(lookup("blocked"), PromptMessage.Tool.Call("direct", "Read",
+                        """{"file_path":"known-file/example.txt"}""", ResponseMetaInfo.Empty))
+                }
+                5 -> {
+                    assertEquals(listOf("a", "other", "b", "c", "direct"), results.map { it.id })
+                    assertThat(results.last().content).contains("initial finding")
+                    listOf(PromptMessage.Assistant("Known file checked. Lookup unresolved.", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected additional request")
             }
         }
-        assertThat(output).startsWith("Incomplete: repeated searches").contains("initial finding")
+        assertEquals("Known file checked. Lookup unresolved.", output)
+    }
+
+    fun testParentBoundsRecoveryAcrossInterleavedBatchesWithoutDumpingEvidence() {
+        addSearchFile(useSearchContentRoot(), "loop-fixture/example.txt", "PRIVATE_SOURCE")
+        fun lookup(id: String, term: String = "widget", extra: String = "") =
+            searchCall(id, term, directory = "loop-fixture", extra = extra)
+        val output = runParentFixture { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1 -> listOf(PromptMessage.Tool.Call("first", "Read", """{"file_path":"loop-fixture/example.txt"}""",
+                    ResponseMetaInfo.Empty), lookup("a"), lookup("b", "missing"))
+                2 -> listOf(lookup("c", "missing"), lookup("d", "WIDGET"))
+                3 -> listOf(lookup("e"), lookup("f", "missing"))
+                4 -> {
+                    assertThat(results.last().content).contains("Skipped")
+                    assertThat(results.first().content).contains("PRIVATE_SOURCE")
+                    listOf(lookup("g", "different"), lookup("h"))
+                }
+                5 -> {
+                    assertEquals("g", results.last().id)
+                    listOf(lookup("i", "missing"))
+                }
+                6 -> {
+                    assertEquals(2, results.count { it.content.contains("Skipped") })
+                    listOf(lookup("j"), lookup("k", "missing"))
+                }
+                else -> error("Recovery must be bounded per turn")
+            }
+        }
+        assertThat(output).startsWith("Incomplete:").doesNotContain("PRIVATE_SOURCE", "loop-fixture", "example.txt",
+            "Partial tool excerpts", "widget", "missing", requireNotNull(project.basePath))
     }
 
     fun testParentPreservesNewScopesAndFreshSearchAfterApprovedEdit() {
@@ -2629,7 +2674,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 4 -> {
                     assertEquals(listOf("s-1", "s-2", "other", "changed"), results.map { it.id })
                     results.takeLast(2).forEach { assertThat(it.content).contains("Total matches: 1") }
-                    listOf(edit())
+                    listOf(searchCall("blocked-with-edit"), edit())
                 }
                 5 -> {
                     assertEquals("before", Files.readString(root.resolve("webapp/example.txt")))

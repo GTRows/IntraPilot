@@ -24,6 +24,15 @@ import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.agent.clients.ModelDiscovery
+import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
+import ee.carlrobert.codegpt.settings.service.custom.DetectedModelContext
+import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.ensureActive
 import ee.carlrobert.codegpt.credentials.CredentialsStore
 import ee.carlrobert.codegpt.credentials.CredentialsStore.CredentialKey
 import ee.carlrobert.codegpt.settings.service.custom.DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE
@@ -58,7 +67,8 @@ import javax.swing.event.DocumentEvent
 
 class CustomServiceForm(
     private val service: CustomServicesSettings,
-    private val coroutineScope: CoroutineScope
+    private val coroutineScope: CoroutineScope,
+    private val detectLimit: suspend (String, String, String) -> Long? = ModelDiscovery::detectContext
 ) {
 
     private var savedFormState = service.state.mapToData()
@@ -139,7 +149,12 @@ class CustomServiceForm(
     }
     private val contextWindowSizeSpinner =
         createTokenSpinner(DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE)
-    private val useDetectedContext = JBCheckBox(CodeGPTBundle.get("ui.connection.context.auto"))
+    private val detectContextButton = JButton(CodeGPTBundle.get("ui.connection.context.detect"))
+    private var detection: Job? = null
+    private var detectedContext: DetectedModelContext? = null
+    private var useDetectedContext = true
+    private var manualContext = DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE
+    private var displayingContext = false
     private val detectedContextStatus = JBLabel()
     private val templateHelpText = JBLabel(General.ContextHelp)
     private val templateComboBox = ComboBox(EnumComboBoxModel(CustomServiceTemplate::class.java))
@@ -159,12 +174,25 @@ class CustomServiceForm(
             )
         codeCompletionsForm =
             CustomServiceCodeCompletionForm(selectedItem.codeCompletionSettings, this::getSelectedServiceId)
-        chatCompletionsForm.onDetectedContextChanged = ::updateContextControls
-        useDetectedContext.addActionListener { updateContextControls() }
+        chatCompletionsForm.onTargetChanged = ::invalidateContext
+        detectContextButton.addActionListener {
+            if (detection == null) startDetection() else cancelDetection()
+        }
+        (contextWindowSizeSpinner.editor as JSpinner.DefaultEditor).textField.document
+            .addDocumentListener(object : DocumentAdapter() {
+                override fun textChanged(event: DocumentEvent) {
+                    if (!displayingContext) {
+                        cancelDetection()
+                        useDetectedContext = false
+                        detectedContext = null
+                        detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.manual")
+                    }
+                }
+            })
         apiKeyField.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 cancelConnectionTests()
-                chatCompletionsForm.detectedContext = null
+                invalidateContext()
             }
         })
         tabbedPane = JBTabbedPane().apply {
@@ -245,10 +273,10 @@ class CustomServiceForm(
 
             apiKeyField.text = selectedItem.apiKey ?: ""
             nameField.text = selectedItem.name
-            contextWindowSizeSpinner.value = selectedItem.contextWindowSize
-            useDetectedContext.isSelected = selectedItem.useDetectedContext
-            chatCompletionsForm.detectedContext = selectedItem.detectedContext
-            updateContextControls()
+            manualContext = selectedItem.contextWindowSize
+            useDetectedContext = selectedItem.useDetectedContext
+            detectedContext = selectedItem.detectedContext
+            displayContext()
             templateComboBox.selectedItem = selectedItem.template
             updateTemplateHelpTextTooltip(selectedItem.template)
             renderedServiceId = selectedItem.id
@@ -263,16 +291,15 @@ class CustomServiceForm(
             val editedItem = state.services[editedIndex]
             if (editedItem.id != renderedServiceId) return@update state
 
+            val entered = readSpinnerValue(contextWindowSizeSpinner, manualContext)
+            if (!useDetectedContext || detectedContext == null) manualContext = entered
             val updatedItem = editedItem.copy(
                 name = nameField.text,
                 template = templateComboBox.item,
                 apiKey = getApiKey(),
-                contextWindowSize = readSpinnerValue(
-                    contextWindowSizeSpinner,
-                    editedItem.contextWindowSize
-                ),
-                useDetectedContext = useDetectedContext.isSelected,
-                detectedContext = chatCompletionsForm.detectedContext,
+                contextWindowSize = manualContext,
+                useDetectedContext = useDetectedContext,
+                detectedContext = detectedContext,
                 chatCompletionSettings = editedItem.chatCompletionSettings.copy(
                     url = chatCompletionsForm.url.trim(),
                     body = chatCompletionsForm.body,
@@ -483,7 +510,8 @@ class CustomServiceForm(
             JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
                 isOpaque = false
                 add(contextWindowSizeSpinner)
-                add(useDetectedContext)
+                add(Box.createHorizontalStrut(JBUI.scale(8)))
+                add(detectContextButton)
             }
         )
         .addComponentToRightColumn(detectedContextStatus)
@@ -494,14 +522,83 @@ class CustomServiceForm(
 
     fun getApiKey() = String(apiKeyField.password).ifEmpty { null }
 
-    private fun updateContextControls() {
-        val tokens = chatCompletionsForm.detectedContext?.tokens
-        contextWindowSizeSpinner.isVisible = !useDetectedContext.isSelected || tokens == null
-        detectedContextStatus.text = when {
-            !useDetectedContext.isSelected -> CodeGPTBundle.get("ui.connection.context.manual")
-            tokens != null -> CodeGPTBundle.get("ui.connection.context.detected", tokens.toString())
-            else -> CodeGPTBundle.get("ui.connection.context.undetected")
+    private fun displayContext() {
+        val tokens = detectedContext?.tokens?.takeIf { useDetectedContext }
+        displayingContext = true
+        try {
+            contextWindowSizeSpinner.value = tokens ?: manualContext
+        } finally {
+            displayingContext = false
         }
+        detectedContextStatus.text = if (tokens != null) {
+            CodeGPTBundle.get("ui.connection.context.detected", tokens.toString())
+        } else CodeGPTBundle.get("ui.connection.context.manual")
+    }
+
+    private fun invalidateContext() {
+        cancelDetection()
+        if (detectedContext != null) {
+            detectedContext = null
+            displayContext()
+        }
+    }
+
+    private fun cancelDetection() {
+        detection?.cancel()
+        detection = null
+        detectContextButton.text = CodeGPTBundle.get("ui.connection.context.detect")
+        detectedContextStatus.text = ""
+    }
+
+    private fun startDetection() {
+        val id = getSelectedServiceId()
+        val endpoint = chatCompletionsForm.url.trim()
+        val model = chatCompletionsForm.modelId
+        if (id.isNullOrBlank() || endpoint.isEmpty() || model.isEmpty()) {
+            detectedContextStatus.text = CodeGPTBundle.get("ui.connection.enterAnEndpointAndModelId")
+            return
+        }
+        if (!isSavedChatConnection(id, endpoint, model)) {
+            detectedContextStatus.text = CodeGPTBundle.get("ui.connection.applyBeforeTesting")
+            return
+        }
+        if (!useDetectedContext || detectedContext == null) {
+            manualContext = readSpinnerValue(contextWindowSizeSpinner, manualContext)
+        }
+        detectContextButton.text = CodeGPTBundle.get("shared.cancel")
+        detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.detecting")
+        detection = coroutineScope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
+            try {
+                val tokens = detectLimit(id, endpoint, model)
+                ensureActive()
+                if (!isSavedChatConnection(id, endpoint, model) || getSelectedServiceId() != id ||
+                    chatCompletionsForm.url.trim() != endpoint || chatCompletionsForm.modelId != model) return@launch
+                if (tokens != null && tokens in 2L..Int.MAX_VALUE.toLong()) {
+                    detectedContext = DetectedModelContext(endpoint, model, tokens)
+                    useDetectedContext = true
+                    displayContext()
+                } else {
+                    detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.undetected")
+                }
+            } catch (_: TimeoutCancellationException) {
+                ensureActive()
+                detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.failed")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: MissingConnectionApprovalFile) {
+                ensureActive()
+                detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.testFirst")
+            } catch (_: Exception) {
+                ensureActive()
+                detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.failed")
+            } finally {
+                if (detection === coroutineContext[Job]) {
+                    detection = null
+                    detectContextButton.text = CodeGPTBundle.get("ui.connection.context.detect")
+                }
+            }
+        }
+        detection?.start()
     }
 
     fun isModified(): Boolean {
@@ -699,6 +796,7 @@ class CustomServiceForm(
     fun dispose() = cancelConnectionTests()
 
     private fun cancelConnectionTests() {
+        cancelDetection()
         chatCompletionsForm.cancelConnectionOperations()
         codeCompletionsForm.cancelConnectionTest()
     }

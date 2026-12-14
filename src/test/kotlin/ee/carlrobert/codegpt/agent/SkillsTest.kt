@@ -920,7 +920,7 @@ class SkillsTest : BasePlatformTestCase() {
         assertEquals("Complete", output)
     }
 
-    fun testParentFallbackAfterIncompleteChildStopsWithoutDroppingFindings() {
+    fun testParentFallbackAfterIncompleteChildKeepsRecoveryBoundedAndPrivate() {
         val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress()
         val args = ai.koog.serialization.JSONObject(emptyMap())
         fun observe(call: Message.Tool.Call, body: String) {
@@ -933,8 +933,20 @@ class SkillsTest : BasePlatformTestCase() {
         val query = Message.Tool.Call("find", "IntelliJSearch",
             """{"pattern":"widget","mode":"text","path":"webapp","scope":"directory"}""", ResponseMetaInfo.Empty)
         repeat(2) { observe(query, "Scope: directory\nTotal matches: 0") }
-        assertThat(guard.select(listOf(query)).single().content).startsWith("Incomplete:").contains("entry-point")
+        repeat(2) {
+            assertEquals(listOf(query), guard.select(listOf(query)))
+            assertThat(guard.skippedResult(listOf(query))!!.content).contains("Skipped").doesNotContain("entry-point")
+            observe(Message.Tool.Call("task-$it", "Task", "{}", ResponseMetaInfo.Empty),
+                "Agent: explore\nOutput:\nIncomplete: child\nentry-point")
+            assertNull(guard.skippedResult(listOf(query)))
+            repeat(2) { observe(query, "Scope: directory\\nTotal matches: 0") }
+        }
+        assertThat(guard.select(listOf(query)).single().content)
+            .startsWith("Incomplete:").doesNotContain("entry-point", "excerpts")
         guard.reset()
+        assertEquals(listOf(query), guard.select(listOf(query)))
+        assertNull(guard.skippedResult(listOf(query)))
+        repeat(2) { observe(query, "Scope: directory\\nTotal matches: 0") }
         assertEquals(listOf(query), guard.select(listOf(query)))
     }
 

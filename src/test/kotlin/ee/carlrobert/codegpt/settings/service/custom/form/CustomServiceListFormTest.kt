@@ -329,7 +329,6 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             assertThat(form.body["model"]).isEqualTo("manual-draft")
             choices.selectedIndex = 1
             assertThat(form.body["model"]).isEqualTo("approved-b")
-            assertThat(form.detectedContext?.tokens).isEqualTo(12_288L)
             assertThat(settings.body["model"]).isEqualTo("manual-draft")
 
             response = CompletableDeferred()
@@ -337,7 +336,7 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
             response.completeExceptionally(IllegalStateException("Synthetic unavailable catalog"))
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            assertThat(form.detectedContext).isNull()
+            assertThat(form.modelId).isEqualTo("approved-b")
 
             response = CompletableDeferred()
             load.doClick(0)
@@ -350,7 +349,6 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             assertThat(choices.isVisible).isFalse()
             assertThat(choices.itemCount).isZero()
             assertThat(form.body["model"]).isEqualTo("approved-b")
-            assertThat(form.detectedContext).isNull()
 
             response = CompletableDeferred()
             load.doClick(0)
@@ -372,6 +370,91 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
                 .any { it.text == "Model listing is not enabled for this connection." }).isTrue()
         } finally {
             form.cancelConnectionOperations()
+            scope.cancel()
+        }
+    }
+
+    fun testDetectContextFillsEditableFieldOnlyOnClickAndPreservesManualFallback() {
+        val scope = CoroutineScope(SupervisorJob() + EdtDispatchers.Default)
+        val settings = CustomServicesSettings()
+        val endpoint = "https://model.internal.example/v1/chat/completions"
+        val saved = settings.state.services.single().apply {
+            contextWindowSize = 8_192L
+            useDetectedContext = false
+            chatCompletionSettings.url = endpoint
+            chatCompletionSettings.body["model"] = "approved-a"
+        }
+        var requests = 0
+        var reply = CompletableDeferred<Long?>()
+        val form = CustomServiceForm(settings, scope) { id, url, model ->
+            assertEquals(saved.id, id)
+            assertEquals(endpoint, url)
+            assertEquals("approved-a", model)
+            requests++
+            reply.await()
+        }
+        fun drain() = PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        try {
+            val panel = form.getForm()
+            drain()
+            val ui = UIUtil.uiTraverser(panel)
+            val button = ui.filter(JButton::class.java).single { it.text == "Detect limit" }
+            val spinner = ui.filter(javax.swing.JSpinner::class.java).single { it.value == 8_192L }
+            val model = ui.filter(JBTextField::class.java).single { it.text == "approved-a" }
+            assertTrue(spinner.isVisible)
+            assertEquals(0, requests)
+            button.doClick(0)
+            drain()
+            assertEquals("Cancel", button.text)
+            reply.complete(12_288L)
+            drain()
+            assertEquals("Detect limit", button.text)
+            assertEquals(12_288L, spinner.value)
+            assertTrue(spinner.isVisible && spinner.isEnabled)
+            assertTrue(form.isModified())
+            assertNull(saved.detectedContextFor("approved-a"))
+            form.applyChanges()
+            form.resetForm()
+            drain()
+            assertEquals(12_288L, spinner.value)
+            assertEquals(12_288L, settings.state.services.single().detectedContextFor("approved-a"))
+            assertEquals(8_192L, settings.state.services.single().contextWindowSize)
+            assertFalse(form.isModified())
+            model.text = "unsaved"
+            assertEquals(8_192L, spinner.value)
+            button.doClick(0)
+            drain()
+            assertEquals(1, requests)
+            form.resetForm()
+            drain()
+            reply = CompletableDeferred()
+            button.doClick(0)
+            drain()
+            reply.complete(null)
+            drain()
+            assertEquals(12_288L, spinner.value)
+            reply = CompletableDeferred()
+            button.doClick(0)
+            drain()
+            button.doClick(0)
+            reply.complete(16_384L)
+            drain()
+            assertEquals(12_288L, spinner.value)
+            reply = CompletableDeferred()
+            button.doClick(0)
+            drain()
+            spinner.value = 10_240L
+            reply.complete(65_536L)
+            drain()
+            assertEquals(4, requests)
+            assertEquals(10_240L, spinner.value)
+            form.applyChanges()
+            form.resetForm()
+            drain()
+            assertEquals(10_240L, spinner.value)
+            assertNull(settings.state.services.single().detectedContextFor("approved-a"))
+        } finally {
+            form.dispose()
             scope.cancel()
         }
     }

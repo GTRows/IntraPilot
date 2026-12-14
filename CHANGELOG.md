@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-14
+
+### Changed
+
+- In Model Server, click Detect limit to fill the editable context length for the saved chat model. Load Models no longer changes this value.
+- Use the approved catalog first. If needed, send one short synthetic streaming probe to the approved chat endpoint. A high output ceiling may reserve gateway quota. Keep the current limit when the server does not report a clear value.
+- Give Agent up to two opportunities per turn to move past repeated searches, use known files or continue independent tasks. The final stop message no longer includes raw tool excerpts or paths.
+
 ## [0.1.10] - 2026-12-14
 
 ### Changed

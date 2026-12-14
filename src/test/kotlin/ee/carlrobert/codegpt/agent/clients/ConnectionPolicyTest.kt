@@ -187,6 +187,48 @@ class ConnectionPolicyTest {
         }
     }
 
+    @Test fun contextProbeUsesOnlyAnApprovedModelAndExplicitWindowEvidence() {
+        val approval = ConnectionPolicy.parse(policy(), "synthetic-service", url)
+        val body = ModelDiscovery.probeBody("synthetic-model")
+        assertEquals(body, approval.validateRequest("POST", url, body.toByteArray()))
+        assertTrue(body.length < 200 && body.contains("Reply only OK.") && body.contains("\"stream\":true"))
+        assertThrows(IllegalArgumentException::class.java) {
+            approval.validateRequest("POST", url, ModelDiscovery.probeBody("other").toByteArray())
+        }
+        fun limit(text: String) = ModelDiscovery.probeLimit(text.toByteArray())
+        assertEquals(131_072L, limit("""{"error":{"message":"This model's maximum context length is 131072 tokens. You requested 262145."}}"""))
+        assertEquals(32_768L, limit("""{"message":"max_model_len=32768, prompt length 10"}"""))
+        assertEquals(8_192L, limit("""{"error":{"max_context_length":8192}}"""))
+        assertNull(limit("""{"error":{"message":"max_tokens must be below 4096"}}"""))
+        assertNull(limit("""{"error":{"message":"maximum context length is 32,768"}}"""))
+        assertNull(limit("""{"error":{"message":"max_model_len=4096.5"}}"""))
+        assertNull(limit("""{"error":{"message":"max_model_len=4096","max_context_length":8192}}"""))
+        assertNull(limit("""{"choices":[{"message":{"content":"max_model_len=8192"}}]}"""))
+        assertNull(limit("""{"error":{"max_context_length":9223372036854775807}}"""))
+        assertNull(limit("not JSON"))
+        assertNull(ModelDiscovery.probeLimit(ByteArray(16_385)))
+    }
+
+    @Test fun contextLookupStopsAtFirstSupportedAnswerAndHonorsDeniedCatalog() {
+        kotlinx.coroutines.runBlocking {
+            var probes = 0
+            suspend fun probe(): Long { probes++; return 8_192L }
+            assertEquals(12_288L, ModelDiscovery.resolveContext("a", true,
+                { listOf(CatalogModel("a", 12_288L)) }, ::probe))
+            assertEquals(0, probes)
+            assertEquals(8_192L, ModelDiscovery.resolveContext("a", false,
+                { error("Catalog not approved") }, ::probe))
+            assertEquals(8_192L, ModelDiscovery.resolveContext("a", true,
+                { listOf(CatalogModel("b", 65_536L), CatalogModel("a", null)) }, ::probe))
+            assertEquals(8_192L, ModelDiscovery.resolveContext("a", true,
+                { throw ModelCatalogHttpError(404) }, ::probe))
+            val failure = runCatching { ModelDiscovery.resolveContext("a", true,
+                { throw ModelCatalogHttpError(403) }, ::probe) }.exceptionOrNull()
+            assertTrue(failure is ModelCatalogHttpError)
+            assertEquals(3, probes)
+        }
+    }
+
     @Test fun catalogContextUsesServedLimitsAndIgnoresUnapprovedOrAmbiguousData() {
         val response = """
             {"data":[

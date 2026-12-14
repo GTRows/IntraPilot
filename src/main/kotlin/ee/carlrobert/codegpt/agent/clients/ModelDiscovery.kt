@@ -5,6 +5,12 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.readRemaining
@@ -29,10 +35,14 @@ internal object ModelDiscovery {
     suspend fun listModels(serviceId: String, endpoint: String): List<CatalogModel> = withContext(Dispatchers.IO) {
         val version = HttpClientProvider.configurationVersion()
         val connection = ConnectionPolicy.approve(serviceId, endpoint)
+        fetchModels(connection, version)
+    }
+
+    private suspend fun fetchModels(connection: ApprovedConnection, version: Long): List<CatalogModel> {
         val catalog = connection.modelsUri ?: throw ModelCatalogNotApproved()
         val client = HttpClientProvider.createCatalogHttpClient(connection, version)
         try {
-            withTimeout(REQUEST_TIMEOUT_MILLIS) {
+            return withTimeout(REQUEST_TIMEOUT_MILLIS) {
                 client.prepareGet(catalog.toString()).execute { response ->
                     if (response.status != HttpStatusCode.OK) throw ModelCatalogHttpError(response.status.value)
                     val bytes = response.bodyAsChannel().readRemaining((RESPONSE_LIMIT + 1).toLong()).readByteArray()
@@ -44,6 +54,81 @@ internal object ModelDiscovery {
         } finally {
             HttpClientProvider.closeFamily(client)
         }
+    }
+
+    suspend fun detectContext(serviceId: String, endpoint: String, model: String): Long? = withContext(Dispatchers.IO) {
+        val version = HttpClientProvider.configurationVersion()
+        val connection = ConnectionPolicy.approve(serviceId, endpoint)
+        require(model in connection.models)
+        withTimeout(REQUEST_TIMEOUT_MILLIS) {
+            val limit = resolveContext(model, connection.modelsUri != null, {
+                fetchModels(connection, version)
+            }) {
+                ConnectionPolicy.verify(connection)
+                val client = HttpClientProvider.createHttpClient(serviceId, endpoint, version)
+                try {
+                    client.preparePost(endpoint) {
+                        setBody(TextContent(probeBody(model), ContentType.Application.Json))
+                    }.execute { response ->
+                        val status = response.status.value
+                        if (status in 200..299) {
+                            // A successful stream does not establish the limit. Stop before consuming model output.
+                            response.bodyAsChannel().cancel(null)
+                            null
+                        } else {
+                            if (status !in listOf(400, 413, 422)) throw ModelCatalogHttpError(status)
+                            val bytes = response.bodyAsChannel().readRemaining(16_385L).readByteArray()
+                            probeLimit(bytes)
+                        }
+                    }
+                } finally {
+                    HttpClientProvider.closeFamily(client)
+                }
+            }
+            ConnectionPolicy.verify(connection)
+            check(version == HttpClientProvider.configurationVersion())
+            limit
+        }
+    }
+
+    internal suspend fun resolveContext(
+        model: String, hasCatalog: Boolean,
+        catalog: suspend () -> List<CatalogModel>, probe: suspend () -> Long?
+    ): Long? {
+        if (hasCatalog) {
+            try {
+                catalog().singleOrNull { it.id == model }?.contextWindow?.let { return it }
+            } catch (failure: ModelCatalogHttpError) {
+                if (failure.status != 404 && failure.status != 405) throw failure
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return probe()
+    }
+
+    internal fun probeBody(model: String): String = mapper.createObjectNode().apply {
+        put("model", model)
+        putArray("messages").addObject().put("role", "user").put("content", "Reply only OK.")
+        // Ask for validation of the per-request ceiling without filling the input window.
+        put("max_tokens", 262_145)
+        put("stream", true)
+        putArray("stop").add("OK").add("\n")
+    }.toString()
+
+    private val contextLimit = Regex(
+        """\b(?:max(?:imum)? context (?:length|window|size)|max_model_len)\s*(?:is|of|:|=)\s*([1-9][0-9]{0,9})(?![0-9.,][0-9]|\w)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun probeLimit(bytes: ByteArray): Long? {
+        if (bytes.size !in 1..16_384) return null
+        val root = runCatching { mapper.readTree(bytes) }.getOrNull() ?: return null
+        val error = root["error"] ?: root
+        val message = error["message"]?.textValue().orEmpty()
+        val limits = listOfNotNull(validContextWindow(error["max_model_len"]),
+            validContextWindow(error["max_context_length"])) +
+            contextLimit.findAll(message).map { it.groupValues[1].toLong() }
+        return limits.distinct().singleOrNull()?.takeIf { it in 2L..Int.MAX_VALUE.toLong() }
     }
 
     internal fun parseModels(bytes: ByteArray, approved: Set<String>): List<CatalogModel> {

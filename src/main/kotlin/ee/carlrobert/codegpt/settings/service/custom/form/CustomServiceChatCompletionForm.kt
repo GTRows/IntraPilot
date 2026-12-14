@@ -15,7 +15,6 @@ import ee.carlrobert.codegpt.agent.clients.ModelDiscovery
 import ee.carlrobert.codegpt.completions.CompletionRequestService
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceChatCompletionSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServiceFormTabbedPane
-import ee.carlrobert.codegpt.settings.service.custom.DetectedModelContext
 import ee.carlrobert.codegpt.settings.service.custom.form.model.CustomServiceChatCompletionSettingsData
 import ee.carlrobert.codegpt.ui.URLTextField
 import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
@@ -66,14 +65,8 @@ class CustomServiceChatCompletionForm internal constructor(
         }
     }
     private var catalogRequest: Job? = null
-    private var catalogModels: List<CatalogModel>? = null
-    internal var onDetectedContextChanged: () -> Unit = {}
-    internal var detectedContext: DetectedModelContext? = null
-        set(value) {
-            if (field == value) return
-            field = value
-            onDetectedContextChanged()
-        }
+    internal var onTargetChanged: () -> Unit = {}
+    internal val modelId: String get() = modelField.text.trim()
 
     init {
         connectionTest.button.addActionListener {
@@ -95,13 +88,13 @@ class CustomServiceChatCompletionForm internal constructor(
         urlField.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 cancelConnectionOperations()
-                detectedContext = null
+                onTargetChanged()
             }
         })
         modelField.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 connectionTest.clear()
-                updateDetectedContext()
+                onTargetChanged()
             }
         })
         tabbedPane.onRequestChanged(connectionTest::clear)
@@ -179,7 +172,6 @@ class CustomServiceChatCompletionForm internal constructor(
         }
 
         clearCatalog()
-        detectedContext = null
         loadModels.text = "Cancel Loading"
         catalogStatus.text = "Loading available models..."
         catalogRequest = scope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
@@ -189,8 +181,6 @@ class CustomServiceChatCompletionForm internal constructor(
                 if (getServiceId() != serviceId || urlField.text.trim() != endpoint || !canLoadCatalog(serviceId)) {
                     return@launch
                 }
-                catalogModels = models
-                updateDetectedContext()
                 availableModels.model = DefaultComboBoxModel(models.map(CatalogModel::id).toTypedArray()).apply {
                     selectedItem = null
                 }
@@ -221,22 +211,10 @@ class CustomServiceChatCompletionForm internal constructor(
     private fun clearCatalog() {
         catalogRequest?.cancel()
         catalogRequest = null
-        catalogModels = null
         availableModels.model = DefaultComboBoxModel()
         availableModels.isVisible = false
         catalogStatus.text = ""
         loadModels.text = CodeGPTBundle.get("ui.connection.loadModels")
-    }
-
-    private fun updateDetectedContext() {
-        val endpoint = urlField.text.trim()
-        val model = modelField.text.trim()
-        val models = catalogModels
-        detectedContext = if (models == null) {
-            detectedContext?.takeIf { it.matches(endpoint, model) }
-        } else {
-            models.firstOrNull { it.id == model }?.contextWindow?.let { DetectedModelContext(endpoint, model, it) }
-        }
     }
 
     private fun testConnection() {

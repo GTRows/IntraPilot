@@ -11,6 +11,17 @@ IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the
 
 Interactive model connections use IntelliJ IDEA server certificate settings. If you enable automatic acceptance of untrusted certificates in the IDE, a forged certificate for the same hostname could be accepted. Use a trusted organizational certificate authority and keep automatic acceptance disabled where possible.
 
+### Context length
+
+After **Apply** and **Test Connection**, click **Detect limit** next to the editable context length.
+IntraPilot checks the approved catalog when one is available. If needed, it sends one
+short synthetic streaming request to the saved chat endpoint with a high output ceiling
+(262,145 tokens) to request context validation. The client stops an accepted stream
+immediately. A gateway may still reserve quota or count this request. No project text is sent.
+Only an explicit server limit fills the field. If unavailable, the previous value stays
+in place. Edit the number at any time and click **Apply** to save it for Agent and Chat.
+**Load Models** only lists models.
+
 ## Local usage
 
 In **Settings > Tools > IntraPilot > Usage**, select **Record local token usage**
