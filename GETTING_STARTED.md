@@ -59,4 +59,16 @@ Open **Settings > Tools > IntraPilot > Connections > Internal Integrations**. En
 
 Leave the repository or space key blank to use the resources available to your token, subject to any installed policy. To limit access, enter a repository in PROJECT/repository format or a space key. In Chat or Agent, open **Internal Context** to preview a PR link or Confluence page. A numeric PR ID requires a repository. Use a matching Git remote or enable repository search and select the repository. Review the result before attaching it to your draft.
 
-When sending a draft containing supported links to your configured services, select **Preview**, review the text, then choose **Attach and Send**. **Send Links Only** sends the original draft without reading any additional resources. Cancel to keep editing. Use up to eight distinct links per message. For an existing draft with an attached reference, use **Internal Context** to add more.
+## Reading internal links
+
+Enable Read for the integration in Connections. Paste a supported HTTPS link into Agent and send your question. IntraPilot reads the resource and supplies the result to the selected approved model before it responds. For a long URL, paste the link by itself and type your question separately in the same message. Chat still lets you preview the content before attaching it.
+
+Agent recognizes Confluence page links, Bitbucket and GitHub Enterprise pull requests, and GitLab merge requests within configured scopes. Submit up to eight distinct links per message. Links in a retrieved page are not followed automatically. To read another page, send its link in your own message.
+
+## Opening a pull or merge request
+
+In Connections > Internal Integrations, enable the relevant code host. Each checked review action requires confirmation every time. Uncheck creation or commenting to block it. An existing managed policy must explicitly permit each action. The token must have the required server permissions.
+
+Use Agent in Build mode. Try "Open a pull request from feature/search to develop with a summary of the changes" or "Comment on PR 17 asking for a test for empty input." Review the server, repository, branches or request number, and the exact text before clicking Accept. Reject cancels the request. Branches must already exist on that server. Local edits and unpushed commits are not included. If the result is uncertain, check the repository before trying again.
+
+For managed code hosts the optional field `"reviewActions": ["CREATE", "COMMENT"]` belongs in the individual entry in `approved-integrations.json`. Omit either action to deny it. Omit the field to keep the entry read-only. Confluence remains read-only.

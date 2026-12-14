@@ -19,7 +19,8 @@ internal data class ApprovedIntegration(
     val credentialVersion: String,
     val pageIds: Set<String>,
     val digest: String,
-    val local: Boolean = false
+    val local: Boolean = false,
+    val reviewActions: Set<ReviewAction> = emptySet()
 ) {
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
@@ -46,6 +47,28 @@ internal object IntegrationPolicy {
         return localApproval(provider, connection, binding) { host ->
             InetAddress.getAllByName("$host.").map { it.hostAddress }
         }
+    }
+
+    internal data class ReviewGrant(val binding: String, val policyDigest: String) {
+        fun verify(plan: ReviewPlan, approval: ApprovedIntegration) {
+            require(approval.provider == plan.provider && approval.credentialVersion == binding &&
+                approval.digest == policyDigest && approval.local == policyDigest.isEmpty())
+            require(approval.scope == plan.repository || approval.local && approval.scope.isEmpty())
+            require(approval.local || plan.action in approval.reviewActions)
+        }
+    }
+
+    internal fun reviewGrant(plan: ReviewPlan, connection: IntegrationConnection): ReviewGrant {
+        require(connection.allowsReview(plan.provider, plan.action))
+        val policy = managedPolicy()
+        if (policy == null) {
+            require(plan.provider == IntegrationProvider.BITBUCKET)
+            val binding = service<IntegrationSettings>().localBinding(plan.provider, connection)
+                ?: throw IntegrationIssue("tokenRequired")
+            return ReviewGrant(binding, "")
+        }
+        val approval = parse(policy, plan.provider, connection)
+        return ReviewGrant(approval.credentialVersion, approval.digest).also { it.verify(plan, approval) }
     }
 
     private fun managedPolicy(): ByteArray? = try {
@@ -95,7 +118,7 @@ internal object IntegrationPolicy {
         val entries = root["integrations"]
         require(entries.isArray && entries.size() in 1..32)
         val approvals = entries.map { entry ->
-            require(entry.isObject && entry.fieldNames().asSequence().toSet() - "pageIds" ==
+            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions") ==
                 setOf("provider", "baseUrl", "scope", "addresses", "credentialVersion"))
             val kind = IntegrationProvider.valueOf(entry["provider"].strictText())
             val entryBase = parseBase(entry["baseUrl"].strictText())
@@ -107,7 +130,12 @@ internal object IntegrationPolicy {
                 require(kind == IntegrationProvider.CONFLUENCE)
                 it.textList(64).onEach { id -> require(identifier.matches(id)) }.toSet()
             }.orEmpty()
-            ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes))
+            val actions = entry["reviewActions"]?.let { values ->
+                require(kind != IntegrationProvider.CONFLUENCE && values.isArray && values.size() <= 2)
+                values.map { ReviewAction.valueOf(it.strictText()) }.toSet().also { require(it.size == values.size()) }
+            }.orEmpty()
+            ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes),
+                reviewActions = actions)
         }
         return approvals.singleOrNull { it.provider == provider && it.base == base && (scope.isEmpty() || it.scope == scope) }
             ?: error("This internal integration has not been approved")

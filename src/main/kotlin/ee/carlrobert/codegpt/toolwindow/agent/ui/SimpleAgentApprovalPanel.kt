@@ -60,7 +60,12 @@ class SimpleAgentApprovalPanel(
                 isOpaque = false
                 border = JBUI.Borders.empty(6, 0, 8, 0)
             }
-            detailsPanel.add(createDetailsArea(txt), BorderLayout.CENTER)
+            val area = createDetailsArea(txt)
+            area.caretPosition = 0
+            detailsPanel.add(com.intellij.ui.components.JBScrollPane(area).apply {
+                border = JBUI.Borders.empty()
+                preferredSize = JBUI.size(300, (area.lineCount.coerceIn(3, 11) + 1) * 18)
+            }, BorderLayout.CENTER)
             content.add(detailsPanel)
         }
 
@@ -70,7 +75,6 @@ class SimpleAgentApprovalPanel(
             isOpaque = false
         }
         actions.add(ActionLink(CodeGPTBundle.get("ui.approval.accept")) { approve(false) })
-        actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
         actions.add(JBLabel(" | ").apply { foreground = JBUI.CurrentTheme.Label.disabledForeground() })
         actions.add(ActionLink(CodeGPTBundle.get("ui.approval.reject")) { reject() })
         content.add(actions)

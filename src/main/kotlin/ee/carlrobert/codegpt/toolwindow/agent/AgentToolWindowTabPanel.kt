@@ -338,6 +338,7 @@ class AgentToolWindowTabPanel(
     private fun handleSubmit(text: String) {
         if (text.isBlank()) return
         val message = MessageWithContext(text, userInputPanel.getSelectedTags(), pinnedContext = agentSession.pinnedContext)
+        message.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(userInputPanel.text)
         if (initialMessageSubmitHandler != null) {
             initialMessageSubmitHandler.invoke(message)
             return

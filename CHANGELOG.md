@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-14
+
+### Changed
+
+- In Agent, send supported internal links to read permitted Confluence pages and code reviews before the model answers. Chat keeps the preview step.
+- Preserve paragraph and table boundaries in Confluence text and keep long standalone links visible in the Agent input.
+- In Build mode, propose a pull or merge request between existing remote branches or post a review comment. Each action requires its own confirmation. No push, merge, review approval or branch deletion.
+- Control creation and comments separately in Connections. Managed integrations also require explicit reviewActions grants.
+
 ## [0.1.6] - 2026-12-14
 
 ### Fixed

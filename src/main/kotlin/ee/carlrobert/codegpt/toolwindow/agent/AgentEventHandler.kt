@@ -314,7 +314,7 @@ class AgentEventHandler(
         val isWrite = request.type == ToolApprovalType.WRITE
         val isEdit = request.type == ToolApprovalType.EDIT
 
-        if (isWrite || isEdit) {
+        if (isWrite || isEdit || request.type == ToolApprovalType.GENERIC) {
             if ((isWrite && request.payload !is WritePayload) || (isEdit && request.payload !is EditPayload)) return false
             val deferred = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
             logger.debug("Enqueueing captured file approval for session=$sessionId type=${request.type}")

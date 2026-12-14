@@ -7,6 +7,6 @@ enum class AgentRunMode {
     internal fun allowsTool(name: String): Boolean = this == BUILD || name in planTools
 
     private companion object {
-        val planTools = setOf("Read", "IntelliJSearch", "Diagnostics", "AskUserQuestion", "__exit__")
+        val planTools = setOf("Read", "ReadInternalLinks", "IntelliJSearch", "Diagnostics", "AskUserQuestion", "__exit__")
     }
 }

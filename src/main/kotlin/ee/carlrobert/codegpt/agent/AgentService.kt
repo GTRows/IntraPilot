@@ -69,6 +69,8 @@ class AgentService(private val project: Project) {
         val maxOutputTokens: Long?,
         val usesResponsesApi: Boolean,
         val responseLanguage: ResponseLanguage,
+        val internalLinkRead: Boolean,
+        val reviewRequests: Boolean,
     )
 
     private val sessionJobs = ConcurrentHashMap<String, Job>()
@@ -442,7 +444,9 @@ class AgentService(private val project: Project) {
             contextLength = model.contextLength,
             maxOutputTokens = model.maxOutputTokens,
             usesResponsesApi = model.supports(LLMCapability.OpenAIEndpoint.Responses),
-            responseLanguage = GeneralSettings.getCurrentState().responseLanguage
+            responseLanguage = GeneralSettings.getCurrentState().responseLanguage,
+            internalLinkRead = ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled(),
+            reviewRequests = ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()
         )
     }
 

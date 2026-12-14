@@ -77,6 +77,8 @@ class IntegrationsConfigurable : Configurable {
         private val searchSpace = JCheckBox(CodeGPTBundle.get("ui.integration.searchPages"))
         private val readDiff = JCheckBox(CodeGPTBundle.get("ui.integration.readDiff"))
         private val searchRepositories = JCheckBox(CodeGPTBundle.get("ui.integration.searchRepositories"))
+        private val askCreate = JCheckBox(CodeGPTBundle.get("ui.integration.askCreate"))
+        private val askComment = JCheckBox(CodeGPTBundle.get("ui.integration.askComment"))
         val token = JBPasswordField().apply { columns = 32 }
         val removeToken = JCheckBox(CodeGPTBundle.get("ui.integration.removeSavedToken"))
         private val bindingStatus = JBLabel()
@@ -88,7 +90,7 @@ class IntegrationsConfigurable : Configurable {
         }
 
         init {
-            listOf(enabled, readResource, searchSpace, readDiff, searchRepositories, removeToken).forEach {
+            listOf(enabled, readResource, searchSpace, readDiff, searchRepositories, askCreate, askComment, removeToken).forEach {
                 it.addItemListener { changed() }
             }
             listOf(baseUrl, scope, token).forEach {
@@ -173,7 +175,7 @@ class IntegrationsConfigurable : Configurable {
 
         fun connection() = IntegrationConnection(
             enabled.isSelected, baseUrl.text.trim(), scope.text.trim(), readResource.isSelected, searchSpace.isSelected,
-            readDiff.isSelected, searchRepositories.isSelected
+            readDiff.isSelected, searchRepositories.isSelected, askCreate.isSelected, askComment.isSelected
         )
 
         fun reset(connection: IntegrationConnection) {
@@ -184,6 +186,8 @@ class IntegrationsConfigurable : Configurable {
             searchSpace.isSelected = connection.searchSpace
             readDiff.isSelected = connection.readDiff
             searchRepositories.isSelected = connection.searchRepositories
+            askCreate.isSelected = connection.askCreate
+            askComment.isSelected = connection.askComment
             changed()
             token.text = ""
             removeToken.isSelected = false
@@ -196,6 +200,8 @@ class IntegrationsConfigurable : Configurable {
             searchSpace.isEnabled = enabled.isSelected
             readDiff.isEnabled = enabled.isSelected
             searchRepositories.isEnabled = enabled.isSelected && scope.text.isBlank()
+            askCreate.isEnabled = enabled.isSelected
+            askComment.isEnabled = enabled.isSelected
             testButton.isEnabled = enabled.isSelected
         }
 
@@ -204,7 +210,7 @@ class IntegrationsConfigurable : Configurable {
                 addActionListener {
                     val id = runCatching { CredentialsStore.bindingId(provider.credentialKey) }.getOrNull()
                     if (id == null) {
-                        bindingStatus.text = CodeGPTBundle.get("ui.integration.saveAReadOnlyTokenBeforeCopyingItsBindingId")
+                        bindingStatus.text = CodeGPTBundle.get("ui.integration.saveTokenBeforeBinding")
                     } else {
                         CopyPasteManager.getInstance().setContents(StringSelection(id))
                         bindingStatus.text = CodeGPTBundle.get("ui.integration.bindingIdCopiedForAdministratorApproval")
@@ -213,11 +219,12 @@ class IntegrationsConfigurable : Configurable {
             }
             return FormBuilder.createFormBuilder()
                 .addComponent(enabled)
+                .addComponent(JBLabel(CodeGPTBundle.get("ui.integration.agentLinkRead")))
                 .addLabeledComponent(CodeGPTBundle.get("ui.integration.serverUrl"), baseUrl)
                 .addLabeledComponent(CodeGPTBundle.get(when (provider) {
                     IntegrationProvider.BITBUCKET -> "ui.integration.httpToken"
                     IntegrationProvider.CONFLUENCE -> "ui.integration.personalToken"
-                    else -> "ui.integration.newReadOnlyToken"
+                    else -> "ui.integration.newAccessToken"
                 }), token)
                 .addComponentToRightColumn(removeToken)
                 .addLabeledComponent(CodeGPTBundle.get(when (provider) {
@@ -235,6 +242,11 @@ class IntegrationsConfigurable : Configurable {
                     if (provider == IntegrationProvider.CONFLUENCE) addComponentToRightColumn(searchSpace)
                     else addComponentToRightColumn(readDiff)
                     if (provider == IntegrationProvider.BITBUCKET) addComponentToRightColumn(searchRepositories)
+                    if (provider != IntegrationProvider.CONFLUENCE) {
+                        addComponentToRightColumn(askCreate)
+                        addComponentToRightColumn(askComment)
+                        addComponentToRightColumn(JBLabel(CodeGPTBundle.get("ui.integration.askHelp")))
+                    }
                     if (provider.supportsDiscovery) addComponentToRightColumn(testButton)
                     else {
                         addComponentToRightColumn(binding)

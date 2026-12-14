@@ -87,7 +87,10 @@ object ProxyAIAgent {
         val hookManager = HookManager(project)
         val agentModel = modelSelection.llmModel
         val executor = AgentFactory.createExecutor(provider, events, selection = modelSelection)
+        val linkReader = if (ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
+            ReadInternalLinksTool(project, sessionId, hookManager) else null
         val toolRegistry = createToolRegistry(
+            linkReader = linkReader,
             project = project,
             events = events,
             sessionId = sessionId,
@@ -97,7 +100,7 @@ object ProxyAIAgent {
         )
         return AIAgentService<MessageWithContext, String>(
             promptExecutor = executor,
-            strategy = SingleRunStrategyProvider().build(
+            strategy = SingleRunStrategyProvider(linkReader).build(
                 project,
                 executor,
                 pendingMessageQueue,
@@ -305,6 +308,7 @@ object ProxyAIAgent {
 
 
     private fun createToolRegistry(
+        linkReader: ReadInternalLinksTool?,
         project: Project,
         events: AgentEvents,
         sessionId: String,
@@ -317,11 +321,15 @@ object ProxyAIAgent {
         val writeApproval = writeApprovalHandler(events)
         val genericApproval = genericApprovalHandler(events)
         return ToolRegistry {
+            if (linkReader != null) tool(linkReader)
             tool(ReadTool(project, sessionId, hookManager))
             if (mode == AgentRunMode.BUILD) {
                 tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
                 tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
                 tool(TodoWriteTool(project, sessionId, hookManager))
+                if (ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()) {
+                    tool(ee.carlrobert.codegpt.agent.tools.PullRequestTool(project, sessionId, hookManager, genericApproval))
+                }
             }
             tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))
             tool(ExitTool)

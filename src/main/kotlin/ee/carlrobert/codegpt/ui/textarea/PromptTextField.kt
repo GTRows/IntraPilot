@@ -487,7 +487,9 @@ class PromptTextField(
         val editor = editor as? EditorEx ?: return
         if (pastedText.isEmpty()) return
 
-        if (pastedText.length <= PromptTextFieldConstants.PASTE_PLACEHOLDER_MIN_LENGTH) {
+        val singleAgentLink = featureType == FeatureType.AGENT && pastedText.length <= 1024 &&
+            pastedText.startsWith("https://", ignoreCase = true) && pastedText.none { it.isWhitespace() }
+        if (singleAgentLink || pastedText.length <= PromptTextFieldConstants.PASTE_PLACEHOLDER_MIN_LENGTH) {
             runUndoTransparentWriteAction { replaceSelectionOrInsert(editor, pastedText) }
             return
         }

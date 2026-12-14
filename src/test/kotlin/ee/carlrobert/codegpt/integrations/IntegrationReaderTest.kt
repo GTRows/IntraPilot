@@ -232,6 +232,138 @@ class IntegrationReaderTest {
         Unit
     }
 
+    @Test
+    fun reviewPostsUseOnlyExistingRepositoryRoutesAndApprovedFields() = runBlocking {
+        val cases = listOf(
+            Triple(BITBUCKET, "/rest/api/1.0/projects/TEAM/repos/repo/pull-requests", "comments"),
+            Triple(GITHUB, "/api/v3/repos/TEAM/repo/pulls", "reviews"),
+            Triple(GITLAB, "/api/v4/projects/TEAM%2Frepo/merge_requests", "notes")
+        )
+        for ((provider, root, suffix) in cases) {
+            val connection = IntegrationConnection(true, "https://fixture.internal.example/scm", "TEAM/repo")
+            val create = ReviewDraft(ReviewAction.CREATE, "", "Exact \"text\"\nNext", "Title", "feature/x", "develop")
+            val plan = create.plan(provider, connection, emptyList())
+            assertEquals(connection.baseUrl + root, plan.uri.toASCIIString())
+            val payload = IntegrationPolicy.mapper.readTree(plan.json)
+            assertEquals("Title", payload["title"].asText())
+            assertEquals(create.text, (payload["body"] ?: payload["description"]).asText())
+            when (provider) {
+                BITBUCKET -> {
+                    assertEquals("refs/heads/feature/x", payload.at("/fromRef/id").asText())
+                    assertEquals("refs/heads/develop", payload.at("/toRef/id").asText())
+                    assertEquals("TEAM", payload.at("/fromRef/repository/project/key").asText())
+                    assertEquals("repo", payload.at("/toRef/repository/slug").asText())
+                }
+                GITHUB -> {
+                    assertEquals("feature/x", payload["head"].asText())
+                    assertEquals("develop", payload["base"].asText())
+                }
+                GITLAB -> {
+                    assertEquals("feature/x", payload["source_branch"].asText())
+                    assertEquals("develop", payload["target_branch"].asText())
+                }
+                else -> fail()
+            }
+            var sends = 0
+            val result = plan.confirmAndSend({ _, details ->
+                assertTrue(listOf(connection.baseUrl, connection.scope, create.title, create.source,
+                    create.target, create.text).all { it in details })
+                true
+            }) {
+                sends++
+                """{"number":17,"iid":17,"id":39,"message":"untrusted"}""".toByteArray()
+            }
+            assertEquals(1, sends)
+            assertEquals(if (provider == BITBUCKET) "Created #39 in TEAM/repo." else "Created #17 in TEAM/repo.", result)
+            val comment = ReviewDraft(ReviewAction.COMMENT, "TEAM/repo", "Check bounds.", number = "17")
+                .plan(provider, connection, emptyList())
+            assertEquals(connection.baseUrl + root + "/17/$suffix", comment.uri.toASCIIString())
+            val json = IntegrationPolicy.mapper.readTree(comment.json)
+            assertEquals("Check bounds.", (json["body"] ?: json["text"]).asText())
+            if (provider == GITHUB) assertEquals("COMMENT", json["event"].asText())
+            val rejected = comment.confirmAndSend({ _, details ->
+                assertTrue("#17" in details && details.endsWith("Check bounds."))
+                false
+            }) { error("Rejected request was sent") }
+            assertTrue("Rejected" in rejected)
+            assertTrue(runCatching {
+                comment.confirmAndSend({ _, _ -> true }) { sends++; byteArrayOf() }
+            }.exceptionOrNull() is IllegalStateException)
+            assertEquals(1, sends)
+            val fresh = ReviewDraft(ReviewAction.COMMENT, "", "Another note", number = "17")
+                .plan(provider, connection, emptyList())
+            assertEquals("Comment posted in TEAM/repo. Comment ID 9.", fresh.confirmAndSend({ _, _ -> true }) {
+                """{"id":9}""".toByteArray()
+            })
+        }
+    }
+
+    @Test
+    fun reviewRejectsAmbiguousRemotesUnsafeBranchesCommandsAndDisabledActions() {
+        val empty = IntegrationConnection(true, "https://fixture.internal.example")
+        val targets = listOf(ReviewTarget("TEAM/repo", "feature/x"), ReviewTarget("TEAM/other", "other"))
+        val draft = ReviewDraft(ReviewAction.CREATE, "", "Details", "Title", "", "develop")
+        assertThrows(Exception::class.java) { draft.plan(BITBUCKET, empty, targets) }
+        val plan = draft.plan(BITBUCKET, empty, targets.take(1))
+        assertTrue("Source: feature/x" in plan.preview)
+        val scoped = empty.copy(scope = "TEAM/repo")
+        for (other in listOf(draft.copy(source = "dev..bad"), draft.copy(source = "develop"),
+            draft.copy(target = "feature/../../a"), draft.copy(repository = "OTHER/repo"),
+            draft.copy(target = "refs/heads/main"), draft.copy(title = "Title\nTarget: hidden"),
+            draft.copy(text = "a\u202eb"), draft.copy(number = "1"))) {
+            assertThrows(Exception::class.java) { other.plan(BITBUCKET, scoped, targets) }
+        }
+        val note = ReviewDraft(ReviewAction.COMMENT, "", "Hello", number = "2")
+        assertThrows(Exception::class.java) { note.copy(text = "Hello\n /merge").plan(GITLAB, scoped, targets) }
+        assertThrows(Exception::class.java) { note.copy(number = "../7").plan(BITBUCKET, scoped, targets) }
+        assertThrows(Exception::class.java) { note.plan(CONFLUENCE, scoped, targets) }
+        assertThrows(Exception::class.java) { draft.plan(BITBUCKET, scoped.copy(askCreate = false), targets) }
+        assertThrows(Exception::class.java) { note.plan(BITBUCKET, scoped.copy(askComment = false), targets) }
+        assertThrows(Exception::class.java) { note.plan(BITBUCKET, scoped.copy(enabled = false), targets) }
+    }
+
+    @Test
+    fun managedReviewRequiresExplicitGrantAndRejectsBindingAndPolicyChanges() {
+        val connection = IntegrationConnection(true, "https://fixture.internal.example", "TEAM/repo")
+        val plan = ReviewDraft(ReviewAction.COMMENT, "", "Note", number = "1").plan(GITHUB, connection, emptyList())
+        fun grant(approval: ApprovedIntegration) =
+            IntegrationPolicy.ReviewGrant(approval.credentialVersion, approval.digest)
+        val old = approve(GITHUB, connection.scope)
+        assertThrows(Exception::class.java) { grant(old).verify(plan, old) }
+        val approved = approve(GITHUB, connection.scope, pageIds = ""","reviewActions":["COMMENT"]""")
+        val granted = grant(approved)
+        granted.verify(plan, approved)
+        for (change in listOf(approved.copy(scope = "OTHER/repo"), approved.copy(digest = "new"),
+            approved.copy(credentialVersion = "replacement"), approved.copy(reviewActions = setOf(ReviewAction.CREATE)))) {
+            assertThrows(Exception::class.java) { granted.verify(plan, change) }
+        }
+        assertThrows(Exception::class.java) { approve(GITHUB, connection.scope, pageIds = ""","reviewActions":["MERGE"]""") }
+    }
+
+    @Test
+    fun cancelledReviewNeverSendsAndUnknownDeliveryDoesNotRetry() = runBlocking {
+        val connection = IntegrationConnection(true, "https://fixture.internal.example", "TEAM/repo")
+        val plan = ReviewDraft(ReviewAction.COMMENT, "", "Note", number = "1").plan(BITBUCKET, connection, emptyList())
+        var posts = 0
+        val cancelled = runCatching {
+            kotlinx.coroutines.coroutineScope {
+                plan.confirmAndSend({ _, _ ->
+                    coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+                    true
+                }) { posts++; byteArrayOf() }
+            }
+        }
+        assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(0, posts)
+        val failed = runCatching {
+            val fresh = ReviewDraft(ReviewAction.COMMENT, "", "Note", number = "1")
+                .plan(BITBUCKET, connection, emptyList())
+            fresh.confirmAndSend({ _, _ -> true }) { posts++; """{"id":"bad"}""".toByteArray() }
+        }
+        assertTrue(failed.isFailure)
+        assertEquals(1, posts)
+    }
+
     private suspend fun readChange(
         approval: ApprovedIntegration, link: String, metadataPath: String, diffPath: String, idField: String,
         metadataAccept: String = "application/json", diffAccept: String

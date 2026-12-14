@@ -105,6 +105,37 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         }
     }
 
+    fun testReviewPermissionsAreSeparatePersistedAndNeverOfferedForConfluence() {
+        val settings = service<IntegrationSettings>()
+        val previous = settings.state
+        val configurable = IntegrationsConfigurable()
+        val provider = IntegrationProvider.BITBUCKET
+        try {
+            settings.loadState(IntegrationSettingsState())
+            settings.save(mapOf(provider to IntegrationConnection(true, "https://fixture.internal.example", "TEAM/repo")))
+            val tabs = configurable.createComponent() as JTabbedPane
+            fun asks(index: Int) = UIUtil.uiTraverser(tabs.getComponentAt(index))
+                .filter(JCheckBox::class.java).toList().filter { it.text.endsWith("(ask every time)") }
+            assertTrue(asks(1).isEmpty())
+            assertEquals(2, asks(0).size)
+            assertTrue(asks(0).all { it.isSelected && it.isEnabled })
+            asks(0).first().isSelected = false
+            configurable.apply()
+            val restored = XmlSerializer.deserialize(XmlSerializer.serialize(settings.state), IntegrationSettingsState::class.java)
+            settings.loadState(restored)
+            assertFalse(settings.connection(provider).allowsReview(provider, ReviewAction.CREATE))
+            assertTrue(settings.connection(provider).allowsReview(provider, ReviewAction.COMMENT))
+            assertTrue(settings.connection(provider).readResource)
+            asks(0).last().isSelected = false
+            configurable.apply()
+            assertFalse(ReviewRequests.enabled())
+            assertFalse(ee.carlrobert.codegpt.agent.AgentRunMode.PLAN.allowsTool("PullRequest"))
+        } finally {
+            configurable.disposeUIResources()
+            settings.loadState(previous)
+        }
+    }
+
     fun testLegacyDisabledReadsDoNotGainDiffAccess() {
         val legacy = IntegrationConnectionState().apply { enabled = true; readResource = false }
         assertFalse(legacy.snapshot().allowsRead(IntegrationProvider.BITBUCKET, false))

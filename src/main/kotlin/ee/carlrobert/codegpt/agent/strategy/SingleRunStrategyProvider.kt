@@ -29,6 +29,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.agent.AgentEvents
 import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
+import ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.normalizeToolArgumentsJson
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
@@ -68,7 +69,9 @@ private val exitArgumentsMapper = ObjectMapper()
     .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
     .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
 
-internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
+internal class SingleRunStrategyProvider(
+    private val linkReader: ReadInternalLinksTool? = null
+) : AgentRunStrategyProvider {
     @OptIn(ExperimentalAtomicApi::class)
     override fun build(
         project: Project,
@@ -98,6 +101,10 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                     }
                     val input = message.promptText(project)
                     appendPrompt { user(input) }
+                    linkReader?.prepare(message.submittedLinks)?.let { call ->
+                        appendPrompt { message(call) }
+                        return@writeSession listOf(call)
+                    }
 
                     requestAndPublish(
                         executor,
@@ -159,6 +166,10 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                             appendPrompt { user(input) }
                         }
                         events.onQueuedMessagesResolved()
+                        linkReader?.prepare(queuedMessages.flatMap { it.submittedLinks })?.let { call ->
+                            appendPrompt { message(call) }
+                            return@writeSession listOf(call)
+                        }
                     }
 
                     requestAndPublish(

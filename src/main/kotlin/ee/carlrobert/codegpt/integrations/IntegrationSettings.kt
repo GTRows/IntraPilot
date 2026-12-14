@@ -29,13 +29,21 @@ internal data class IntegrationConnection(
     val readResource: Boolean = true,
     val searchSpace: Boolean = true,
     val readDiff: Boolean = true,
-    val searchRepositories: Boolean = false
+    val searchRepositories: Boolean = false,
+    val askCreate: Boolean = true,
+    val askComment: Boolean = true
 ) {
     fun allowsRead(provider: IntegrationProvider, search: Boolean): Boolean =
         enabled && when {
             search -> provider == IntegrationProvider.CONFLUENCE && searchSpace
             provider == IntegrationProvider.CONFLUENCE -> readResource
             else -> readResource || readDiff
+        }
+
+    fun allowsReview(provider: IntegrationProvider, action: ReviewAction): Boolean =
+        enabled && provider != IntegrationProvider.CONFLUENCE && when (action) {
+            ReviewAction.CREATE -> askCreate
+            ReviewAction.COMMENT -> askComment
         }
 
     fun canBrowse(provider: IntegrationProvider) =
@@ -51,11 +59,13 @@ internal class IntegrationConnectionState : BaseState() {
 
     var diffEnabled by string()
     var searchRepositories by property(false)
+    var askCreate by property(true)
+    var askComment by property(true)
     var tokenOrigin by string()
     var tokenBinding by string()
 
     fun snapshot() = IntegrationConnection(enabled, baseUrl.orEmpty(), scope.orEmpty(), readResource, searchSpace,
-        diffEnabled?.toBooleanStrictOrNull() ?: readResource, searchRepositories)
+        diffEnabled?.toBooleanStrictOrNull() ?: readResource, searchRepositories, askCreate, askComment)
 
     fun set(connection: IntegrationConnection) {
         enabled = connection.enabled
@@ -65,6 +75,8 @@ internal class IntegrationConnectionState : BaseState() {
         searchSpace = connection.searchSpace
         diffEnabled = connection.readDiff.toString()
         searchRepositories = connection.searchRepositories
+        askCreate = connection.askCreate
+        askComment = connection.askComment
     }
 }
 

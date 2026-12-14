@@ -80,6 +80,7 @@ import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.PendingRunContinuation
 import ee.carlrobert.codegpt.agent.PendingRunContinuationFeature
+import ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool
 import ee.carlrobert.codegpt.integrations.IntegrationConnection
 import ee.carlrobert.codegpt.integrations.IntegrationPolicy
 import ee.carlrobert.codegpt.integrations.IntegrationProvider
@@ -2064,7 +2065,118 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
-    private fun captureAgentTurn(input: MessageWithContext, resume: Boolean = true): List<PromptMessage> {
+    fun testDirectAgentPageReadReachesFirstModelRequest() {
+        val base = "https://fixture.internal.example/wiki"
+        val link = "$base/spaces/TEAM/pages/42/Plan+%C3%BCber+API"
+        val connection = IntegrationConnection(true, base, "TEAM")
+        val service = service<ee.carlrobert.codegpt.integrations.IntegrationSettings>()
+        val entry = service.state.confluence
+        val previous = entry.snapshot()
+        val calls = mutableListOf<String>()
+        val reader = ReadInternalLinksTool(project, "link-fixture", HookManager(project)) { resource ->
+            calls += resource.url
+            val approval = IntegrationPolicy.localApproval(IntegrationProvider.CONFLUENCE, connection, "fixture-binding") {
+                listOf("10.20.30.40")
+            }
+            val plan = IntegrationReader.plan(approval, resource.url, connection = connection)
+            IntegrationReader.execute(approval, plan) { request ->
+                assertEquals("$base/rest/api/content/42?expand=space,body.storage", request.uri.toString())
+                """{"id":"42","space":{"key":"TEAM"},"type":"page","title":"Release notes",
+                    "body":{"storage":{"value":"<p>ONE</p><p>TWO</p><table><tr><td>Stage</td><td>READY</td></tr></table><a href='$base/spaces/TEAM/pages/66'>Other</a><img src='https://outside.invalid/x'><script>BAD_SCRIPT</script>"}}}""".toByteArray()
+            }
+        }
+        try {
+            entry.set(connection)
+            for (resume in listOf(false, true)) {
+                val message = MessageWithContext("$link Can you read this?")
+                message.submittedLinks = IntegrationReader.agentLinks(message.text)
+                val messages = captureAgentTurn(message, resume, reader)
+                val call = messages.filterIsInstance<PromptMessage.Tool.Call>().single()
+                val result = messages.filterIsInstance<PromptMessage.Tool.Result>().single()
+                assertEquals("ReadInternalLinks", call.tool)
+                assertEquals(call.id, result.id)
+                assertThat(call.content).doesNotContain(base, "fixture-binding")
+                assertThat(result.content).contains("Release notes", "ONE", "TWO", "Stage", "READY")
+                    .doesNotContain("ONETWO", "StageREADY", "outside.invalid", "BAD_SCRIPT", "fixture-binding")
+                assertThat(messages.filterIsInstance<PromptMessage.User>().last().content)
+                    .isEqualTo(message.text)
+            }
+            assertThat(calls).containsExactly(link, link)
+            entry.set(connection.copy(readResource = false))
+            assertTrue(IntegrationReader.agentLinks(link).isEmpty())
+            assertTrue(captureAgentTurn(MessageWithContext(link), true, reader).none { it is PromptMessage.Tool.Call })
+            assertEquals(2, calls.size)
+        } finally {
+            entry.set(previous)
+        }
+    }
+
+    fun testAgentComposerSubmitsLongInternalLinksWithoutPopup() {
+        val base = "https://fixture.internal.example/wiki"
+        val link = "$base/spaces/TEAM/pages/42/" + "Title".repeat(60)
+        val entry = service<ee.carlrobert.codegpt.integrations.IntegrationSettings>().state.confluence
+        val previous = entry.snapshot()
+        val models = service<ModelSettings>()
+        val saved = ModelSettingsState().apply { copyFrom(models.state) }
+        val services = service<CustomServicesSettings>().state.services
+        val fixture = CustomServiceSettingsState().apply {
+            name = "Link reader fixture"
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        var submitted: MessageWithContext? = null
+        services.add(fixture)
+        models.setModel(FeatureType.AGENT, fixture.id, ServiceType.CUSTOM_OPENAI)
+        val panel = AgentToolWindowTabPanel(project, AgentSession("direct-link", Conversation()),
+            initialMessageSubmitHandler = { submitted = it })
+        try {
+            entry.set(IntegrationConnection(true, base, "TEAM"))
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val editor = input.getPreferredFocusedComponent() as ee.carlrobert.codegpt.ui.textarea.PromptTextField
+            editor.setDisposedWith(panel)
+            assertNotNull(editor.getEditor(true))
+            editor.insertPlaceholderFor(link)
+            assertEquals(link, input.text)
+            settingsComponents(input).filterIsInstance<IconActionButton>()
+                .single { it.getClientProperty("actionCode") == "SUBMIT" }.click()
+            assertEquals(link, requireNotNull(submitted).submittedLinks.single().url)
+            assertEquals(link, requireNotNull(submitted).text)
+        } finally {
+            Disposer.dispose(panel)
+            services.remove(fixture)
+            models.loadState(saved)
+            entry.set(previous)
+        }
+    }
+
+    fun testInternalLinkToolRejectsInventedAndReplayedRequests() {
+        val base = "https://fixture.internal.example/wiki"
+        val connection = IntegrationConnection(true, base, "TEAM")
+        val links = IntegrationReader.links("$base/spaces/TEAM/pages/42", mapOf(IntegrationProvider.CONFLUENCE to connection))
+        val calls = mutableListOf<String>()
+        val reader = ReadInternalLinksTool(project, "link-denial", HookManager(project)) { resource ->
+            calls += resource.url
+            "PAGE_RESULT"
+        }
+        fun args(call: PromptMessage.Tool.Call) = ReadInternalLinksTool.Args(
+            IntegrationPolicy.mapper.readTree(call.content).path("requestId").asText()
+        )
+        runBlocking {
+            val valid = args(requireNotNull(reader.prepare(links)))
+            assertThat(reader.execute(ReadInternalLinksTool.Args("https://outside.invalid"))).contains("No pending")
+            assertEquals("PAGE_RESULT", reader.execute(valid))
+            assertThat(reader.execute(valid)).contains("No pending")
+            val oversized = (1..9).map { links.single().copy(url = "$base/spaces/TEAM/pages/$it") }
+            assertThat(reader.execute(args(requireNotNull(reader.prepare(oversized))))).contains("No links read")
+            val expired = args(requireNotNull(reader.prepare(links)))
+            assertNull(reader.prepare(emptyList()))
+            assertThat(reader.execute(expired)).contains("No pending")
+        }
+        assertThat(calls).containsExactly(links.single().url)
+    }
+
+    private fun captureAgentTurn(
+        input: MessageWithContext, resume: Boolean = true, linkReader: ReadInternalLinksTool? = null
+    ): List<PromptMessage> {
         val session = "selection-continuation-fixture"
         val continuations = java.util.concurrent.ConcurrentHashMap<String, PendingRunContinuation>()
         val previous = prompt("earlier") {
@@ -2090,7 +2202,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
         val service = AIAgentService<MessageWithContext, String>(
             promptExecutor = executor,
-            strategy = SingleRunStrategyProvider().build(
+            strategy = SingleRunStrategyProvider(linkReader).build(
                 project, executor, ArrayDeque(), HistoryCompressionConfig(
                     isLimitExceeded = { _, _ -> false },
                     compressionStrategy = codeAgentCompression(executor)
@@ -2103,7 +2215,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 maxAgentIterations = 5,
                 serializer = koogJsonSerializer
             ),
-            toolRegistry = ToolRegistry {}
+            toolRegistry = ToolRegistry { if (linkReader != null) tool(linkReader) }
         ) {
             install(Persistence) {
                 storage = InMemoryPersistenceStorageProvider()

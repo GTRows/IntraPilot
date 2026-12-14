@@ -665,7 +665,7 @@ class UserInputPanel @JvmOverloads constructor(
                 OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
                 return
             }
-            val prompt = if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
+            val prompt = if (featureType == FeatureType.CHAT) {
                 reviewIntegrationLinks(project, text) ?: return
             } else text
             if (project.isDisposed || !submitButton.isEnabled || text != currentPromptText()) return
