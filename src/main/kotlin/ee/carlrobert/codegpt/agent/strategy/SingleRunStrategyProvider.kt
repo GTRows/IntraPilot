@@ -85,7 +85,9 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
             val clarificationAttempts = AtomicInteger()
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
-            ) { message ->
+            ) { restored ->
+                // Checkpoint deserialization drops transient IDE tags. Use this run's original input.
+                val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 clarificationAttempts.set(0)
                 planCreated.store(false)
                 llm.writeSession {
@@ -94,14 +96,8 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                             current.copy(messages = ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(current.messages, text))
                         }
                     }
-                    if (message.tags.isNotEmpty()) {
-                        val context = buildTagContext(project, message.tags)
-                        if (context.isNotBlank()) {
-                            appendPrompt { user(context) }
-                        }
-                    }
-
-                    appendPrompt { user(message.text) }
+                    val input = message.promptText(project)
+                    appendPrompt { user(input) }
 
                     requestAndPublish(
                         executor,
@@ -159,11 +155,8 @@ internal class SingleRunStrategyProvider : AgentRunStrategyProvider {
                     }
                     if (queuedMessages.isNotEmpty()) {
                         queuedMessages.forEach {
-                            val context = buildTagContext(project, it.tags)
-                            appendPrompt {
-                                if (context.isNotBlank()) user(context)
-                                user(it.text)
-                            }
+                            val input = it.promptText(project)
+                            appendPrompt { user(input) }
                         }
                         events.onQueuedMessagesResolved()
                     }
@@ -354,6 +347,12 @@ private fun promptTokenCount(
     } else {
         prompt.latestTokenUsage
     }
+}
+
+private fun MessageWithContext.promptText(project: Project): String {
+    if (tags.isEmpty()) return text
+    val context = buildTagContext(project, tags)
+    return if (context.isBlank()) text else "$context\n\n$text"
 }
 
 internal fun buildTagContext(project: Project, tags: List<TagDetails>): String {

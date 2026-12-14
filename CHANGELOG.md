@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-14
+
+### Fixed
+
+- Keep selected code and included files with follow-up Agent instructions, including queued requests after automatic compaction.
+- Release temporary code block editors when replaced or closed.
+- Restore file and folder attachments and the original selected lines when editing an Agent prompt in the current session.
+
+### Changed
+
+- Preview up to eight distinct supported internal links together in Chat and Agent before attaching the results. This covers Confluence pages, Bitbucket and GitHub Enterprise pull requests and GitLab merge requests.
+- The existing server, scope, credential and read permission checks still apply. No general web access is added.
+
 ## [0.1.4] - 2026-12-14
 
 ### Fixed

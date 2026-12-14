@@ -31,6 +31,8 @@ import java.nio.charset.StandardCharsets
 
 internal data class IntegrationGet(val uri: URI, val accept: String = "application/json")
 
+internal data class IntegrationLink(val provider: IntegrationProvider, val url: String)
+
 internal object IntegrationReader {
     private const val BYTE_LIMIT = 256 * 1024
     private const val TEXT_LIMIT = 24_000
@@ -60,11 +62,7 @@ internal object IntegrationReader {
         val scope = if (IntegrationPolicy.identifier.matches(input)) {
             repository ?: throw IntegrationIssue("repoRequired")
         } else {
-            val path = URI(input).rawPath.orEmpty()
-            val prefix = Regex.escape(approval.base.rawPath)
-            val parts = Regex("$prefix/projects/([^/]+)/repos/([^/]+)/pull-requests/.*")
-                .matchEntire(path)?.groupValues ?: throw IntegrationIssue("repoRequired")
-            parts[1] + "/" + parts[2]
+            repositoryFromLink(approval.base, input)
         }
         return approval.copy(scope = IntegrationPolicy.validateScope(BITBUCKET, scope))
     }
@@ -221,7 +219,8 @@ internal object IntegrationReader {
             val cql = URLEncoder.encode(restriction + """type = "page" AND text ~ "$reference"""", StandardCharsets.UTF_8)
             return ReadPlan(null, listOf(request("/rest/api/content/search?cql=$cql&expand=space&limit=$SEARCH_LIMIT")))
         }
-        val id = reference.takeIf(IntegrationPolicy.identifier::matches) ?: linkId(approved, reference)
+        val id = reference.takeIf(IntegrationPolicy.identifier::matches)
+            ?: linkId(approved.provider, base, approved.scope, approved.local, reference)
         val scope = approved.scope
         val requests = when (approved.provider) {
             BITBUCKET -> {
@@ -248,27 +247,77 @@ internal object IntegrationReader {
         }, connection.readResource, connection.readDiff)
     }
 
-    private fun linkId(approved: ApprovedIntegration, reference: String): String {
+    private fun repositoryFromLink(base: URI, input: String): String {
+        val prefix = Regex.escape(base.rawPath)
+        val parts = Regex("$prefix/projects/([^/]+)/repos/([^/]+)/pull-requests/.*")
+            .matchEntire(URI(input).rawPath.orEmpty())?.groupValues ?: throw IntegrationIssue("repoRequired")
+        return IntegrationPolicy.validateScope(BITBUCKET, parts[1] + "/" + parts[2])
+    }
+
+    internal const val MAX_LINKS = 8
+    private val resourceLink = Regex("""(?i)(?<![^\s(<"])https://[^\s<>"]+""")
+
+    // Recognition is local. Preview independently checks the policy and credentials for each request.
+    internal fun links(text: String, connections: Map<IntegrationProvider, IntegrationConnection>): List<IntegrationLink> {
+        val bases = connections.mapNotNull { (provider, connection) ->
+            if (!connection.allowsRead(provider, false)) return@mapNotNull null
+            val base = runCatching { IntegrationPolicy.parseBase(connection.baseUrl) }.getOrNull() ?: return@mapNotNull null
+            Triple(provider, base, connection.scope)
+        }
+        if (bases.isEmpty()) return emptyList()
+        val matches = linkedSetOf<IntegrationLink>()
+        for (line in text.lineSequence()) {
+            if (line.startsWith("Reference from ") && bases.any { line.startsWith("Reference from " + it.first.label + ", ") }) {
+                return emptyList()
+            }
+            for (match in resourceLink.findAll(line)) {
+                val url = match.value.trimEnd('.', ',', ';', ')', '!', '?')
+                if (url.length > 1024) continue
+                val service = bases.singleOrNull { (provider, base, scope) ->
+                    runCatching {
+                        val target = if (provider == BITBUCKET && scope.isEmpty()) repositoryFromLink(base, url) else scope
+                        linkId(provider, base, target, provider.supportsDiscovery, url)
+                    }.isSuccess
+                } ?: continue
+                matches.add(IntegrationLink(service.first, url))
+                if (matches.size > MAX_LINKS) return matches.toList()
+            }
+        }
+        return matches.toList()
+    }
+
+    internal suspend fun previewLinks(
+        links: List<IntegrationLink>,
+        read: suspend (IntegrationLink) -> String = { preview(it.provider, it.url, false) }
+    ): String {
+        require(links.size in 1..MAX_LINKS)
+        return links.mapIndexed { index, link ->
+            val result = read(link)
+            if (links.size == 1) result else "[${index + 1}] ${link.url}\n$result"
+        }.joinToString("\n\n")
+    }
+
+    private fun linkId(
+        provider: IntegrationProvider, base: URI, scope: String, local: Boolean, reference: String
+    ): String {
         val link = URI(reference)
-        val base = approved.base
         require(link.scheme.equals(base.scheme, true) && link.host.equals(base.host, true) && link.rawUserInfo == null)
         require((if (link.port == 443) -1 else link.port) == base.port)
         require(link.rawFragment == null && link.normalize() == link)
         val prefix = base.rawPath
-        val scope = approved.scope
         val path = requireNotNull(link.rawPath)
         val number = "([1-9][0-9]{0,17})"
-        val id = if (approved.provider == CONFLUENCE && path == "$prefix/pages/viewpage.action") {
+        val id = if (provider == CONFLUENCE && path == "$prefix/pages/viewpage.action") {
             Regex("pageId=$number").matchEntire(link.rawQuery.orEmpty())?.groupValues?.get(1)
         } else {
             require(link.rawQuery == null)
-            val route = when (approved.provider) {
+            val route = when (provider) {
                 BITBUCKET -> {
                     val (project, repo) = scope.split('/')
                     "${Regex.escape("$prefix/projects/$project/repos/$repo/pull-requests/")}$number(?:/overview|/diff)?"
                 }
                 CONFLUENCE -> {
-                    val space = if (approved.local && scope.isEmpty()) "[A-Za-z0-9_.-]+" else Regex.escape(scope)
+                    val space = if (local && scope.isEmpty()) "[A-Za-z0-9_.-]+" else Regex.escape(scope)
                     Regex.escape("$prefix/spaces/") + space + "/pages/$number(?:/[^/]+)?"
                 }
                 GITHUB -> "${Regex.escape("$prefix/$scope/pull/")}$number(?:/files)?"

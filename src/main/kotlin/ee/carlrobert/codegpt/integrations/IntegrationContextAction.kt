@@ -56,7 +56,31 @@ internal class IntegrationContextAction : AbstractLookupActionItem() {
     }
 }
 
-private class IntegrationPreviewDialog(project: Project, providers: List<IntegrationProvider>) : DialogWrapper(project) {
+internal fun prepareIntegrationSubmission(
+    text: String,
+    connections: Map<IntegrationProvider, IntegrationConnection>,
+    review: (List<IntegrationLink>) -> String?
+): String? {
+    val links = IntegrationReader.links(text, connections)
+    if (links.isEmpty()) return text
+    val reference = review(links) ?: return null
+    return if (reference.isEmpty()) text else "$text\n\n$reference"
+}
+
+internal fun reviewIntegrationLinks(project: Project, text: String): String? {
+    if (!text.contains("https://", ignoreCase = true)) return text
+    val connections = IntegrationProvider.entries.associateWith(service<IntegrationSettings>()::connection)
+    return prepareIntegrationSubmission(text, connections) { links ->
+        val dialog = IntegrationPreviewDialog(project, links.map { it.provider }.distinct(), links)
+        if (!dialog.showAndGet() || project.isDisposed) null else dialog.reference
+    }
+}
+
+private class IntegrationPreviewDialog(
+    project: Project,
+    providers: List<IntegrationProvider>,
+    private val directLinks: List<IntegrationLink> = emptyList()
+) : DialogWrapper(project) {
     private val scope = CoroutineScope(SupervisorJob())
     private val provider = ComboBox(providers.toTypedArray())
     private val search = JCheckBox(CodeGPTBundle.get("ui.integration.searchPages"))
@@ -71,7 +95,7 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
         add(browse, BorderLayout.EAST)
     }
     private val localRepositories = service<IntegrationSettings>().connection(IntegrationProvider.BITBUCKET).let { connection ->
-        val base = if (connection.enabled && connection.scope.isBlank())
+        val base = if (directLinks.isEmpty() && IntegrationProvider.BITBUCKET in providers && connection.enabled && connection.scope.isBlank())
             runCatching { IntegrationPolicy.parseBase(connection.baseUrl) }.getOrNull() else null
         if (base == null) emptyList() else project.service<GitRepositoryManager>().repositories
             .flatMap { it.remotes }.flatMap { it.urls }
@@ -87,7 +111,7 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
 
     init {
         title = CodeGPTBundle.get("ui.integration.attachInternalContext")
-        setOKButtonText(CodeGPTBundle.get("ui.integration.attachToDraft"))
+        setOKButtonText(CodeGPTBundle.get(if (directLinks.isEmpty()) "ui.integration.attachToDraft" else "ui.integration.attachAndSend"))
         setRepositories(localRepositories)
         init()
         clearPreview()
@@ -102,9 +126,33 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
         })
     }
 
-    override fun getPreferredFocusedComponent(): JComponent = target
+    override fun createLeftSideActions(): Array<javax.swing.Action> {
+        if (directLinks.isEmpty()) return super.createLeftSideActions()
+        return arrayOf(object : DialogWrapperAction(CodeGPTBundle.get("ui.integration.sendLinkOnly")) {
+            override fun doAction(e: java.awt.event.ActionEvent) {
+                reference = ""
+                close(OK_EXIT_CODE)
+            }
+        })
+    }
 
-    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+    override fun getPreferredFocusedComponent(): JComponent = if (directLinks.isEmpty()) target else load
+
+    override fun createCenterPanel(): JComponent {
+        if (directLinks.isNotEmpty()) {
+            val targets = JBTextArea(directLinks.size.coerceAtMost(5), 65).apply {
+                isEditable = false
+                text = directLinks.joinToString("\n") { it.provider.label + "  " + it.url }
+                caretPosition = 0
+            }
+            return FormBuilder.createFormBuilder()
+                .addComponent(JBScrollPane(targets))
+                .addComponent(load)
+                .addComponent(status)
+                .addComponentFillVertically(JBScrollPane(preview), 0)
+                .panel
+        }
+        return FormBuilder.createFormBuilder()
         .addLabeledComponent(CodeGPTBundle.get("ui.integration.integration"), provider)
         .addComponentToRightColumn(repositorySearch)
         .addComponentToRightColumn(repositories)
@@ -114,12 +162,20 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
         .addComponentToRightColumn(status)
         .addComponentFillVertically(JBScrollPane(preview), 0)
         .panel
+    }
 
     private fun clearPreview() {
         job?.cancel()
         job = null
         reference = null
         preview.text = ""
+        setOKActionEnabled(false)
+        if (directLinks.isNotEmpty()) {
+            load.isEnabled = directLinks.size <= IntegrationReader.MAX_LINKS
+            status.text = if (load.isEnabled) CodeGPTBundle.get("ui.integration.previewBeforeSending")
+                else CodeGPTBundle.get("ui.integration.tooManyLinks", IntegrationReader.MAX_LINKS)
+            return
+        }
         status.text = CodeGPTBundle.get("ui.integration.enterALinkOrIdThenPreviewItsContent")
         val selection = provider.selectedItem as? IntegrationProvider
         val connection = selection?.let { service<IntegrationSettings>().connection(it) }
@@ -136,7 +192,6 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
         search.isSelected = canSearch && (!canRead || search.isSelected)
         if (search.isVisible && search.isSelected) status.text = CodeGPTBundle.get("ui.integration.enterAPlainTextSearchTerm")
         load.isEnabled = canRead || canSearch
-        setOKActionEnabled(false)
     }
 
     private fun setRepositories(names: List<String>) {
@@ -172,14 +227,15 @@ private class IntegrationPreviewDialog(project: Project, providers: List<Integra
     private fun loadPreview() {
         val selection = provider.selectedItem as? IntegrationProvider ?: return
         val resource = target.text.trim()
-        if (resource.isBlank()) return
+        if (directLinks.isEmpty() && resource.isBlank()) return
         clearPreview()
         val searchSpace = search.isVisible && search.isSelected
         status.text = CodeGPTBundle.get("ui.integration.readingTheApprovedService")
         load.isEnabled = false
         job = scope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
             try {
-                val result = IntegrationReader.preview(selection, resource, searchSpace,
+                val result = if (directLinks.isNotEmpty()) IntegrationReader.previewLinks(directLinks)
+                else IntegrationReader.preview(selection, resource, searchSpace,
                     if (repositories.isVisible && repositories.selectedIndex > 0) repositories.selectedItem as? String else null)
                 ensureActive()
                 reference = result

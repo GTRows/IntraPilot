@@ -59,6 +59,11 @@ import ee.carlrobert.codegpt.ui.UIUtil.createScrollPaneWithSmartScroller
 import ee.carlrobert.codegpt.ui.components.TokenUsageCounterPanel
 import ee.carlrobert.codegpt.ui.queue.QueuedMessagePanel
 import ee.carlrobert.codegpt.ui.textarea.UserInputPanel
+import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorSelectionTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.FolderTagDetails
+import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManager
 import ee.carlrobert.codegpt.util.EditorUtil
@@ -166,6 +171,7 @@ class AgentToolWindowTabPanel(
         var responsePanel: ResponseMessagePanel,
         var sourceMessage: Message? = null,
         val prompt: String,
+        val attachments: List<TagDetails> = emptyList(),
         val recoveredIndex: Int? = null,
         var checkpointRef: CheckpointRef? = null,
         var completed: Boolean = false,
@@ -402,7 +408,7 @@ class AgentToolWindowTabPanel(
             runMessageId = message.id,
             rollbackRunId = rollbackRunId,
             responsePanel = responsePanel,
-            prompt = message.text
+            message = message
         )
 
         eventHandler.resetForNewSubmission()
@@ -825,7 +831,7 @@ class AgentToolWindowTabPanel(
             runMessageId = message.id,
             rollbackRunId = rollbackRunId,
             responsePanel = responsePanel,
-            prompt = message.text
+            message = message
         )
 
         eventHandler.resetForNewSubmission()
@@ -866,18 +872,40 @@ class AgentToolWindowTabPanel(
         }
     }
 
+    private fun draftAttachments(tags: List<TagDetails>): List<TagDetails> {
+        val selected = tags.filter { it.selected }
+        val snippets = selected.mapNotNull {
+            when (it) {
+                is SelectionTagDetails -> it.virtualFile
+                is EditorSelectionTagDetails -> it.virtualFile
+                else -> null
+            }
+        }.toSet()
+        return selected.mapNotNull {
+            when (it) {
+                is SelectionTagDetails -> it.copy()
+                is EditorSelectionTagDetails -> SelectionTagDetails(it.virtualFile, it.selectedText, it.lines)
+                is FileTagDetails -> FileTagDetails(it.virtualFile)
+                is EditorTagDetails -> if (it.virtualFile in snippets) null else FileTagDetails(it.virtualFile)
+                is FolderTagDetails -> FolderTagDetails(it.folder)
+                else -> null
+            }
+        }.distinct()
+    }
+
     private fun registerRunCard(
         runMessageId: UUID,
         rollbackRunId: String,
         responsePanel: ResponseMessagePanel,
-        prompt: String
+        message: MessageWithContext
     ) {
         val state = RunCardState(
             runMessageId = runMessageId,
             rollbackRunId = rollbackRunId,
             responsePanel = responsePanel,
-            sourceMessage = Message(prompt),
-            prompt = prompt
+            sourceMessage = Message(message.text),
+            prompt = message.text,
+            attachments = draftAttachments(message.tags)
         )
         runCardsByMessageId[runMessageId] = state
         activeRunMessageId = runMessageId
@@ -1107,6 +1135,8 @@ class AgentToolWindowTabPanel(
                 )
                 val panel = project.service<AgentToolWindowContentManager>().createNewAgentTab(session)
                 if (!includeSelected || target.checkpointRef == null && target.recoveredIndex == null) {
+                    panel.tagManager.clear()
+                    draftAttachments(target.attachments).forEach(panel.userInputPanel::addContextTag)
                     panel.userInputPanel.setTextAndFocus(target.prompt)
                 }
             }

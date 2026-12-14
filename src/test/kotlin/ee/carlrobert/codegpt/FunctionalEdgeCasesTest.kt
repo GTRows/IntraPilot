@@ -2,6 +2,9 @@ package ee.carlrobert.codegpt
 
 import ai.koog.http.client.KoogHttpClientException
 import ai.koog.agents.core.agent.AIAgentService
+import ai.koog.agents.core.agent.context.RollbackStrategy
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolRegistry
@@ -61,6 +64,13 @@ import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
 import ee.carlrobert.codegpt.agent.MessageWithContext
+import ee.carlrobert.codegpt.agent.PendingRunContinuation
+import ee.carlrobert.codegpt.agent.PendingRunContinuationFeature
+import ee.carlrobert.codegpt.integrations.IntegrationConnection
+import ee.carlrobert.codegpt.integrations.IntegrationPolicy
+import ee.carlrobert.codegpt.integrations.IntegrationProvider
+import ee.carlrobert.codegpt.integrations.IntegrationReader
+import ee.carlrobert.codegpt.integrations.prepareIntegrationSubmission
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.rollback.RollbackResult
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
@@ -635,6 +645,22 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(context.toString()).contains(first.path, "FIRST_WITNESS").doesNotContain("SECOND_WITNESS")
     }
 
+    fun testCodeBlockReleasesReplacedAndClosedEditors() {
+        val owner = Disposer.newDisposable()
+        val segment = ee.carlrobert.codegpt.toolwindow.chat.parser.Code("int n = 1;", "java", null)
+        val panel = ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel(project, segment, true, true, owner)
+        val first = requireNotNull(panel.getEditor())
+        try {
+            panel.replaceEditorWithSegment(segment.copy(content = "int n = 2;"))
+            assertTrue(first.isDisposed)
+            assertFalse(requireNotNull(panel.getEditor()).isDisposed)
+        } finally {
+            val current = requireNotNull(panel.getEditor())
+            Disposer.dispose(owner)
+            assertTrue(current.isDisposed)
+        }
+    }
+
     fun testPromptActionsUseTheSelectedTurnAndSurviveHttp400() {
         val first = PromptMessage.User("duplicate", RequestMetaInfo.Empty)
         val firstResponse = PromptMessage.Assistant("Earlier answer", ResponseMetaInfo.Empty)
@@ -668,7 +694,17 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }
             assertThat(buttons("EDIT_PROMPT")).hasSize(2)
             // The source panel is intentionally not registered with AgentService.
-            panel.submitMessage(MessageWithContext("Fix rejected prompt"))
+            val root = useSearchContentRoot()
+            val source = addSearchFile(root, "EditRange.java", "OUTSIDE_EDIT_RANGE\nRETAINED_EDIT_RANGE")
+            val included = addSearchFile(root, "EditIncluded.txt", "EDIT_FILE_WITNESS")
+            myFixture.openFileInEditor(source)
+            val editor = myFixture.editor
+            editor.selectionModel.setSelection(editor.document.getLineStartOffset(1), editor.document.textLength)
+            val selected = EditorSelectionTagDetails(source, editor.selectionModel)
+            val attached = ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(included)
+            panel.submitMessage(MessageWithContext("Fix rejected prompt", listOf(selected, attached)))
+            editor.selectionModel.removeSelection()
+            attached.selected = false
             val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
                 .get(panel) as AgentEventHandler
             events.onAgentException(ServiceType.CUSTOM_OPENAI, KoogHttpClientException("bad request", 400, null, null, null))
@@ -693,12 +729,19 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val edited = awaitPromptBranch(manager, branchedId)
             val editInput = settingsComponents(edited).filterIsInstance<UserInputPanel>().single()
             assertThat(editInput.currentPromptText()).isEqualTo("Fix rejected prompt")
+            val tags = editInput.getSelectedTags()
+            assertThat(tags).hasSize(2)
+            val editedContext = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, tags)
+            assertThat(editedContext).contains("RETAINED_EDIT_RANGE", "EDIT_FILE_WITNESS", "Selected lines 2-2")
+                .doesNotContain("OUTSIDE_EDIT_RANGE")
+            editInput.tagManager.remove(tags.filterIsInstance<SelectionTagDetails>().single())
+            assertThat(editInput.getSelectedTags()).hasSize(1)
             assertThat(manager.getSession(edited.getSessionId())?.seededMessageHistory)
                 .containsExactlyElementsOf(history)
             assertThat(session.conversation.messages.map { it.response }).containsExactly("Earlier answer", "Later answer")
 
-            manager.removeSession(branchedId)
-            manager.removeSession(edited.getSessionId())
+            manager.getTabbedPane().closeSession(branchedId)
+            manager.getTabbedPane().closeSession(edited.getSessionId())
         } finally {
             Disposer.dispose(panel)
             services.remove(fixtureModel)
@@ -1676,8 +1719,206 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(5_934, minimum.endLine)
     }
 
+    fun testInternalReviewLinksReachChatAndAgentOnlyAfterPreview() {
+        val host = "https://fixture.internal.example"
+        val services = mapOf(
+            IntegrationProvider.BITBUCKET to IntegrationConnection(true, "$host/git"),
+            IntegrationProvider.GITHUB to IntegrationConnection(true, "$host/enterprise", "team/repo"),
+            IntegrationProvider.GITLAB to IntegrationConnection(true, "$host/lab", "team/group/repo"),
+            IntegrationProvider.CONFLUENCE to IntegrationConnection(true, "$host/wiki")
+        )
+        val links = listOf(
+            "$host/git/projects/TEAM/repos/repo/pull-requests/8/overview",
+            "$host/enterprise/team/repo/pull/9/files",
+            "$host/lab/team/group/repo/-/merge_requests/10/diffs",
+            "$host/wiki/spaces/TEAM/pages/11/First",
+            "$host/wiki/pages/viewpage.action?pageId=12"
+        )
+        val text = "Compare " + (links + links.first()).joinToString("\n")
+        val submitted = prepareIntegrationSubmission(text, services) { found ->
+            assertEquals(links, found.map { it.url })
+            assertEquals(services.keys.toList() + IntegrationProvider.CONFLUENCE, found.map { it.provider })
+            runBlocking {
+                IntegrationReader.previewLinks(found) { link -> "REVIEWED_" + links.indexOf(link.url) }
+            }
+        }
+        val prompt = requireNotNull(submitted)
+        val chat = ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport.buildMessage(project, prompt, emptyList())
+        val agent = captureAgentTurn(MessageWithContext(prompt)).last().content
+        for (index in links.indices) {
+            assertThat(chat.prompt).containsOnlyOnce("REVIEWED_$index")
+            assertThat(agent).containsOnlyOnce("REVIEWED_$index")
+        }
+        assertNull(prepareIntegrationSubmission(text, services) { null })
+        val wrong = text.replace("/repo/", "/other/").replace("/wiki/", "/outside/")
+        val restricted = services + (IntegrationProvider.BITBUCKET to IntegrationConnection(true, "$host/git", "TEAM/repo"))
+        assertThat(IntegrationReader.links(wrong, restricted)).isEmpty()
+        val many = (1..9).joinToString(" ") { "$host/wiki/spaces/TEAM/pages/$it" }
+        val oversized = IntegrationReader.links(many, services)
+        assertThat(oversized.size).isGreaterThan(IntegrationReader.MAX_LINKS)
+        val failure = runCatching { runBlocking { IntegrationReader.previewLinks(oversized) { error("Unexpected read") } } }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    fun testConfluenceLinkAddsOnlyReviewedPageToResumedAgent() {
+        val base = "https://fixture.internal.example/confluence"
+        val connection = IntegrationConnection(true, base)
+        val link = "$base/spaces/TEAM/pages/42/Plan+%C3%BCber+API"
+        val text = "$link Can you read this page?"
+        val request = prepareIntegrationSubmission(text, mapOf(IntegrationProvider.CONFLUENCE to connection)) { links ->
+            val resource = links.single().url
+            assertEquals(link, resource)
+            val approval = IntegrationPolicy.localApproval(IntegrationProvider.CONFLUENCE, connection, "fixture-binding") {
+                listOf("10.20.30.40")
+            }
+            val target = IntegrationReader.resolveTarget(approval, resource, null)
+            val plan = IntegrationReader.plan(target, resource, connection = connection)
+            assertEquals("TEAM", target.scope)
+            assertEquals("$base/rest/api/content/42?expand=space,body.storage", plan.requests.single().uri.toString())
+            runBlocking {
+                IntegrationReader.execute(target, plan) {
+                    """{"id":"42","type":"page","space":{"key":"TEAM"},"title":"Release notes",
+                      "body":{"storage":{"value":"<p>PAGE_WITNESS</p><img src='https://outside.invalid/image'>"}}}""".toByteArray()
+                }
+            }
+        }
+        val messages = captureAgentTurn(MessageWithContext(requireNotNull(request)))
+        assertThat(messages.last().content).contains(text, "Reference from Confluence, TEAM", "PAGE_WITNESS")
+            .doesNotContain("outside.invalid", "fixture-binding")
+        assertEquals(request, prepareIntegrationSubmission(request, mapOf(IntegrationProvider.CONFLUENCE to connection)) { error("Duplicate preview") })
+    }
+
+    fun testConfluenceLinkRequiresReviewAndHonorsReadScope() {
+        val base = "https://fixture.internal.example/confluence"
+        val connection = IntegrationConnection(true, base, "TEAM")
+        val link = "$base/pages/viewpage.action?pageId=42"
+        val text = "Read [this]($link)."
+        assertNull(prepareIntegrationSubmission(text, mapOf(IntegrationProvider.CONFLUENCE to connection)) { assertEquals(link, it.single().url); null })
+        assertEquals(text, prepareIntegrationSubmission(text, mapOf(IntegrationProvider.CONFLUENCE to connection)) { "" })
+        for (unavailable in listOf(connection.copy(enabled = false), connection.copy(readResource = false))) {
+            assertEquals(text, prepareIntegrationSubmission(text, mapOf(IntegrationProvider.CONFLUENCE to unavailable)) { error("Read disabled") })
+        }
+        for (other in listOf(
+            link.replace("fixture.", "other."), link.replace("/confluence/", "/another/"),
+            link.replace("https:", "http:"), link.replace("https://", "https://user@"),
+            link.replace(".example/", ".example:8443/"), "$link&redirect=1",
+            "$base/spaces/OTHER/pages/42", "$base/spaces/TEAM/pages/42/../../1"
+        )) {
+            assertEquals(other, prepareIntegrationSubmission(other, mapOf(IntegrationProvider.CONFLUENCE to connection)) { error("Unexpected preview") })
+        }
+    }
+
+    fun testResumedAgentReceivesSelectedLinesInTheModelRequest() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "RangeProof.java", buildString {
+            repeat(512) { appendLine("// EXCLUDED_LEADING_LINE") }
+            appendLine("int selectedValue() {")
+            repeat(15) { appendLine("    // selected statement") }
+            appendLine("    return 8421; }")
+            appendLine("// EXCLUDED_TRAILING_LINE")
+        })
+        myFixture.openFileInEditor(file)
+        val editor = myFixture.editor
+        editor.selectionModel.setSelection(editor.document.getLineStartOffset(512), editor.document.getLineStartOffset(529))
+        val snippet = EditorSelectionTagDetails(file, editor.selectionModel)
+        editor.selectionModel.removeSelection()
+        val request = MessageWithContext("Improve this method.", listOf(snippet))
+        val visible = ee.carlrobert.codegpt.toolwindow.chat.MessageBuilder(project, request.text)
+            .withTags(request.tags).build().prompt.orEmpty()
+        assertThat(visible).contains("Selected lines 513-529", "return 8421;")
+        val messages = captureAgentTurn(request)
+        assertThat(messages.joinToString { it.content }).contains("Earlier reply.", "Selected lines 513-529", "return 8421;")
+            .doesNotContain("EXCLUDED_LEADING_LINE", "EXCLUDED_TRAILING_LINE")
+        assertThat(messages.last().content).contains(request.text, "RangeProof.java", "return 8421;")
+        assertThat(messages.count { it.content.contains("return 8421;") }).isEqualTo(1)
+    }
+
+    fun testAgentSendsOnlyIncludedFilesInFreshAndResumedTurns() {
+        val root = useSearchContentRoot()
+        val included = addSearchFile(root, "Included.txt", "INCLUDED_FILE_WITNESS")
+        val removed = addSearchFile(root, "Removed.txt", "REMOVED_FILE_WITNESS")
+        val request = MessageWithContext("Inspect the file.", listOf(
+            ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(included),
+            ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(removed).apply { selected = false }
+        ))
+        for (resume in listOf(false, true)) {
+            val messages = captureAgentTurn(request, resume)
+            assertThat(messages.filterIsInstance<PromptMessage.User>()).hasSize(if (resume) 2 else 1)
+            assertThat(messages.last().content).contains(request.text, "INCLUDED_FILE_WITNESS")
+            assertThat(messages.joinToString { it.content }).doesNotContain("REMOVED_FILE_WITNESS", "Removed.txt")
+        }
+    }
+
+    private fun captureAgentTurn(input: MessageWithContext, resume: Boolean = true): List<PromptMessage> {
+        val session = "selection-continuation-fixture"
+        val continuations = java.util.concurrent.ConcurrentHashMap<String, PendingRunContinuation>()
+        val previous = prompt("earlier") {
+            system("Synthetic code assistant.")
+            user("Earlier question.")
+            assistant("Earlier reply.")
+        }
+        if (resume) continuations[session] = PendingRunContinuation(previous.messages, input)
+        val requests = mutableListOf<Prompt>()
+        val executor = object : PromptExecutor() {
+            override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): List<PromptMessage.Response> {
+                requests += prompt
+                return listOf(PromptMessage.Assistant("Finished.", ResponseMetaInfo.Empty))
+            }
+            override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
+                error("Unexpected streaming request")
+            override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
+                error("Unexpected moderation request")
+            override fun close() = Unit
+        }
+        val events = object : AgentEvents {
+            override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+        }
+        val service = AIAgentService<MessageWithContext, String>(
+            promptExecutor = executor,
+            strategy = SingleRunStrategyProvider().build(
+                project, executor, ArrayDeque(), HistoryCompressionConfig(
+                    isLimitExceeded = { _, _ -> false },
+                    compressionStrategy = codeAgentCompression(executor)
+                ), events, session, ServiceType.CUSTOM_OPENAI, stream = false
+            ),
+            agentConfig = AIAgentConfig(
+                prompt = prompt("selection") { system("Synthetic code assistant.") },
+                model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
+                    capabilities = emptyList(), contextLength = 8192),
+                maxAgentIterations = 5,
+                serializer = koogJsonSerializer
+            ),
+            toolRegistry = ToolRegistry {}
+        ) {
+            install(Persistence) {
+                storage = InMemoryPersistenceStorageProvider()
+                enableAutomaticPersistence = true
+                rollbackStrategy = RollbackStrategy.MessageHistoryOnly
+            }
+            install(PendingRunContinuationFeature) {
+                sessionId = session
+                pendingContinuations = continuations
+            }
+            install(MessageTokenizer) {
+                tokenizer = object : Tokenizer {
+                    override fun countTokens(text: String): Int = text.length
+                }
+                enableCaching = false
+            }
+        }
+        val agent = runBlocking { service.createAgent() }
+        try {
+            runBlocking { withTimeout(15_000) { agent.run(input) } }
+        } finally {
+            runBlocking { agent.close() }
+        }
+        return requests.single().messages
+    }
+
     fun testAutomaticCompactKeepsTheCompletedToolResultAndQueuedMessage() {
         val file = addSearchFile(useSearchContentRoot(), "CompactWitness.txt", "COMPACT_READ_RESULT")
+        val queuedFile = addSearchFile(useSearchContentRoot(), "Queued.txt", "QUEUED_FILE_WITNESS")
+        val queuedTag = ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(queuedFile)
         val sessionId = "automatic-compact-fixture"
         val model = LLModel(
             id = "compact-fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
@@ -1691,7 +1932,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
             override fun onHistoryCompressionStateChanged(isCompressing: Boolean) {
                 compressionStates += isCompressing
-                if (isCompressing) queue.add(MessageWithContext("QUEUED_AFTER_READ"))
+                if (isCompressing) queue.add(MessageWithContext("QUEUED_AFTER_READ", listOf(queuedTag)))
             }
         }
         val executor = object : PromptExecutor() {
@@ -1764,9 +2005,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val results = continued.filterIsInstance<PromptMessage.Tool.Result>()
         assertThat(results.map { it.id }).containsExactly("compact-read")
         assertThat(results.single().content).contains("COMPACT_READ_RESULT")
-        assertThat(continued.filterIsInstance<PromptMessage.User>().map { it.content })
-            .containsOnlyOnce("QUEUED_AFTER_READ")
-            .containsOnlyOnce("Check the file.")
+        val users = continued.filterIsInstance<PromptMessage.User>().map { it.content }
+        assertThat(users).containsOnlyOnce("Check the file.")
+        assertThat(users.single { it.contains("QUEUED_AFTER_READ") }).contains("QUEUED_FILE_WITNESS")
         assertThat(continued.count { it.content.contains("COMPACT_FIXTURE_SUMMARY") }).isEqualTo(1)
         assertThat(continued.joinToString { it.content }).doesNotContain("OLDER_FIXTURE_TURN")
         assertThat(queue).isEmpty()

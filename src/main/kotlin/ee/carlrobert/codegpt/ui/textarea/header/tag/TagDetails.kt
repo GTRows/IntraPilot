@@ -92,16 +92,16 @@ private fun SelectionModel.selectedLines(): IntRange? {
     return (document.getLineNumber(selectionStart) + 1)..(document.getLineNumber(selectionEnd - 1) + 1)
 }
 
-data class SelectionTagDetails(
-    var virtualFile: VirtualFile,
-    var selectionModel: SelectionModel
+data class SelectionTagDetails internal constructor(
+    val virtualFile: VirtualFile,
+    val selectedText: String?,
+    internal val lines: IntRange?
 ) : TagDetails(
-    "${virtualFile.name} (${selectionModel.selectionStartPosition?.line}:${selectionModel.selectionEndPosition?.line})",
+    virtualFile.name + (lines?.let { " (" + it.first + "-" + it.last + ")" } ?: ""),
     Icons.InSelection
 ) {
-    var selectedText: String? = selectionModel.selectedText
-        private set
-    internal val lines = selectionModel.selectedLines()
+    constructor(virtualFile: VirtualFile, selectionModel: SelectionModel) :
+        this(virtualFile, selectionModel.selectedText, selectionModel.selectedLines())
 
     override fun getTooltipText(): String = virtualFile.path
 }

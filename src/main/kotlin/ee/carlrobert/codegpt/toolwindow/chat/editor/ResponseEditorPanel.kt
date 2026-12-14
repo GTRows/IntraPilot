@@ -113,6 +113,7 @@ class ResponseEditorPanel(
             EXPANDED_KEY.set(newEditor, expanded)
 
             removeAll()
+            if (oldEditor !== newEditor) releaseCodeEditor(oldEditor)
 
             configureEditor(newEditor)
             if (compact && newEditor.editorKind != EditorKind.DIFF) {
@@ -280,10 +281,19 @@ class ResponseEditorPanel(
     }
 
     override fun dispose() {
-        val state = stateManager.getCurrentState()
-        val editor = state?.editor ?: return
+        val editor = stateManager.getCurrentState()?.editor ?: return
+        stateManager.clearCurrentState()
+        runInEdt { releaseCodeEditor(editor) }
+    }
+
+    private fun releaseCodeEditor(editor: EditorEx) {
+        if (editor.isDisposed) return
         CodeGPTKeys.TOOLWINDOW_EDITOR_FILE_DETAILS.get(editor)?.virtualFile?.let {
             DiffSyncManager.unregisterEditor(it, editor)
+        }
+        // The diff viewer owns its editor. Regular code blocks are created by EditorFactory.
+        if (editor.editorKind != EditorKind.DIFF) {
+            com.intellij.openapi.editor.EditorFactory.getInstance().releaseEditor(editor)
         }
     }
 

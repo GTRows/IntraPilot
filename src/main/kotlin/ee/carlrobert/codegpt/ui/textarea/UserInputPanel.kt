@@ -29,6 +29,7 @@ import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.agent.PromptEnhancer
+import ee.carlrobert.codegpt.integrations.reviewIntegrationLinks
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.configuration.ChatMode
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
@@ -664,7 +665,11 @@ class UserInputPanel @JvmOverloads constructor(
                 OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
                 return
             }
-            onSubmit(text)
+            val prompt = if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
+                reviewIntegrationLinks(project, text) ?: return
+            } else text
+            if (project.isDisposed || !submitButton.isEnabled || text != currentPromptText()) return
+            onSubmit(prompt)
             promptTextField.clear()
         }
     }
