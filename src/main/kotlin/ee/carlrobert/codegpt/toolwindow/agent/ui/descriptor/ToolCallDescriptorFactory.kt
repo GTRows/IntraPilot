@@ -422,12 +422,17 @@ object ToolCallDescriptorFactory {
 
     private fun buildSearchBadges(result: Any?): List<Badge> {
         return if (result is IntelliJSearchTool.Result) {
-            listOf(
-                Badge(
-                    "[${result.totalMatches} matches]",
-                    JBColor.BLUE,
-                    action = { showTextDialog(result.output, "Search Results") }
-                ))
+            val label = when (result.status) {
+                IntelliJSearchTool.Status.TIMED_OUT -> "Timed out"
+                IntelliJSearchTool.Status.FAILED -> "Search failed"
+                IntelliJSearchTool.Status.DENIED -> "Denied"
+                IntelliJSearchTool.Status.COMPLETE -> "${result.totalMatches} matches"
+            }
+            listOf(Badge(
+                "[$label]",
+                if (result.status == IntelliJSearchTool.Status.COMPLETE) JBColor.BLUE else JBColor.ORANGE,
+                action = { showTextDialog(result.output, "Search Results") }
+            ))
         } else {
             emptyList()
         }

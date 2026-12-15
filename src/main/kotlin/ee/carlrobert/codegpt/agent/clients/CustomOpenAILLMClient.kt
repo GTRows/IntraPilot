@@ -21,10 +21,12 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.LLMChoice
 import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.params.LLMParams
 import ai.koog.prompt.streaming.StreamFrame
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
+import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.agent.agentJson
 import ee.carlrobert.codegpt.codecompletions.InfillPromptTemplate
 import ee.carlrobert.codegpt.codecompletions.InfillRequest
@@ -44,6 +46,7 @@ import io.ktor.http.content.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
@@ -181,7 +184,7 @@ class CustomOpenAILLMClient private constructor(
         val state = requireChatState()
         val finalPrompt = prompt.prepareForModel(model, state)
         return try {
-            super.execute(finalPrompt, model, tools)
+            super.execute(finalPrompt, model, tools).also { recordResponse(finalPrompt, it) }
         } catch (failure: Exception) {
             throw safeModelFailure(failure)
         }
@@ -194,7 +197,9 @@ class CustomOpenAILLMClient private constructor(
     ): Flow<StreamFrame> {
         val state = requireChatState()
         val finalPrompt = prompt.prepareForModel(model, state)
-        return super.executeStreaming(finalPrompt, model, tools).catch { throw safeModelFailure(it) }
+        return super.executeStreaming(finalPrompt, model, tools)
+            .catch { throw safeModelFailure(it) }
+            .withStreamingUsage(finalPrompt, usageModelId, usageFeature)
     }
 
     override suspend fun executeMultipleChoices(
@@ -204,7 +209,8 @@ class CustomOpenAILLMClient private constructor(
     ): List<LLMChoice> {
         val state = requireChatState()
         return try {
-            super.executeMultipleChoices(prompt.prepareForModel(model, state), model, tools)
+            val finalPrompt = prompt.prepareForModel(model, state)
+            super.executeMultipleChoices(finalPrompt, model, tools).also { recordResponse(finalPrompt, it.flatten()) }
         } catch (failure: Exception) {
             throw safeModelFailure(failure)
         }
@@ -253,15 +259,19 @@ class CustomOpenAILLMClient private constructor(
             usage.path("prompt_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
             usage.path("completion_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
             usage.path("total_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
-            usageModelId, usageFeature
-        )
+            usageModelId, usageFeature,
+            usage.path("prompt_tokens_details").path("cached_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue(),
+            usage.path("completion_tokens_details").path("reasoning_tokens").takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue()
+        ) {
+            estimateText(infillRequest.prefix) + estimateText(infillRequest.suffix) + estimateText(text)
+        }
         return text
     }
 
     override fun processProviderChatResponse(response: OpenAIChatCompletionResponse): List<LLMChoice> {
         require(response.choices.isNotEmpty()) { "Empty model response" }
-        val choices = response.choices.map { it.message.toMessageResponses(it.finishReason, createMetaInfo(response.usage)) }
-        recordUsage(response.usage)
+        val meta = createMetaInfo(response.usage).withTokenDetails(response.usage)
+        val choices = response.choices.map { it.message.toMessageResponses(it.finishReason, meta) }
         return choices
     }
 
@@ -281,14 +291,14 @@ class CustomOpenAILLMClient private constructor(
             }
             chunk.usage?.let { usage = it }
         }
-        recordUsage(usage)
-        emitEnd(finishReason, usage?.let { createMetaInfo(it) })
+        emitEnd(finishReason, usage?.let { createMetaInfo(it).withTokenDetails(it) })
     }
 
-    private fun recordUsage(usage: OpenAIUsage?) {
-        UsageHistory.recordCompletedResponse(
-            usage?.promptTokens, usage?.completionTokens, usage?.totalTokens, usageModelId, usageFeature
-        )
+    private fun recordResponse(prompt: Prompt, responses: List<Message.Response>) {
+        val meta = responses.firstOrNull()?.metaInfo ?: return
+        meta.recordUsage(usageModelId, usageFeature) {
+            estimatePrompt(prompt) + responses.sumOf { estimateText(it.content) }
+        }
     }
 
     override fun close() {
@@ -722,4 +732,68 @@ private val silentModelLogger: KLogger = KLogger::class.java.let { loggerType ->
             }
         }
     )
+}
+
+private const val CACHED = "cached_tokens"
+private const val REASONING = "reasoning_tokens"
+
+internal fun ResponseMetaInfo.withTokenDetails(usage: OpenAIUsage?): ResponseMetaInfo {
+    val cached = usage?.promptTokensDetails?.cachedTokens
+    val reasoning = usage?.completionTokensDetails?.reasoningTokens
+    if (cached == null && reasoning == null) return this
+    return copy(metadata = buildJsonObject {
+        metadata?.forEach { (key, value) -> put(key, value) }
+        cached?.let { put(CACHED, it) }
+        reasoning?.let { put(REASONING, it) }
+    })
+}
+
+private fun ResponseMetaInfo?.recordUsage(model: String?, feature: FeatureType?, estimate: () -> Long) {
+    UsageHistory.recordCompletedResponse(
+        this?.inputTokensCount, this?.outputTokensCount, this?.totalTokensCount, model, feature,
+        (this?.metadata?.get(CACHED) as? JsonPrimitive)?.intOrNull,
+        (this?.metadata?.get(REASONING) as? JsonPrimitive)?.intOrNull,
+        estimate
+    )
+}
+
+private fun estimateText(text: String): Long = EncodingManager.getInstance().countTokens(text).toLong()
+
+private fun estimatePrompt(prompt: Prompt): Long =
+    prompt.messages.sumOf { estimateText(it.content) + 4L }
+
+internal fun Flow<StreamFrame>.withStreamingUsage(
+    prompt: Prompt,
+    model: String?,
+    feature: FeatureType?
+): Flow<StreamFrame> = flow {
+    var textChars = 0L
+    var toolChars = 0L
+    var completeText = 0L
+    var completeTools = 0L
+    var recorded = false
+    val history = UsageHistory.getInstance()
+    val tracking = history?.preferences()?.tracking == true
+    collect { frame ->
+        if (tracking && !recorded) {
+            when (frame) {
+                is StreamFrame.TextDelta -> textChars += frame.text.length
+                is StreamFrame.ToolCallDelta -> toolChars += frame.content.orEmpty().length
+                is StreamFrame.TextComplete -> completeText += estimateText(frame.text)
+                is StreamFrame.ToolCallComplete -> completeTools += estimateText(frame.content)
+                is StreamFrame.End -> {
+                    recorded = true
+                    val meta = frame.metaInfo
+                    meta.recordUsage(model, feature) {
+                        // Delta-only streams lack complete text. Never count both representations.
+                        val text = completeText.takeIf { it > 0 } ?: (textChars + 3) / 4
+                        val tools = completeTools.takeIf { it > 0 } ?: (toolChars + 3) / 4
+                        estimatePrompt(prompt) + text + tools
+                    }
+                }
+                else -> Unit
+            }
+        }
+        emit(frame)
+    }
 }

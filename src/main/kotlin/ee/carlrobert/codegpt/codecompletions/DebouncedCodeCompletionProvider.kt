@@ -120,12 +120,13 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
 
     private fun isCommentTyping(event: InlineCompletionEvent): Boolean {
         if (event !is InlineCompletionEvent.DocumentChange ||
-            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpTrigger != InlineHelpTrigger.LINE_COMMENTS
+            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpMode != InlineHelpTrigger.LINE_COMMENTS
         ) return false
 
         val editor = event.editor
         val typed = event.typing.typed
         if (editor.isDisposed || editor.isViewer || editor.editorKind != EditorKind.MAIN_EDITOR ||
+            editor.document.isInBulkUpdate ||
             typed.isBlank() || '\n' in typed || '\r' in typed
         ) return false
 

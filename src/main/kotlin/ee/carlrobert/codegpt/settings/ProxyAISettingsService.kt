@@ -118,6 +118,12 @@ class ProxyAISettingsService(private val project: Project) {
         return !isPathIgnored(path)
     }
 
+    internal fun pickerVisibility(): (VirtualFile) -> Boolean {
+        val matcher = snapshot().ignoreMatcher
+        val base = project.basePath.orEmpty()
+        return { file -> !matcher.matches(file.path, base) }
+    }
+
     fun isVirtualFileVisible(file: VirtualFile): Boolean {
         return isPathVisible(file.path)
     }

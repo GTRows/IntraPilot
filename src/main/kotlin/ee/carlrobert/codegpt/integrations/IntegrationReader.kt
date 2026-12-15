@@ -133,6 +133,15 @@ internal object IntegrationReader {
         }
     }
 
+    internal suspend fun reviewSnapshot(url: String): PrSnapshot =
+        withConnection(BITBUCKET, { it.enabled && it.readResource && it.readDiff },
+            { snapshot, token ->
+                require(!snapshot.raw.contains(token) && !snapshot.description.contains(token))
+                snapshot
+            }) { connection, approval, fetch ->
+            PrSnapshot.load(url, connection, approval, fetch)
+        }
+
     internal suspend fun submitReview(
         plan: ReviewPlan, expected: IntegrationConnection, grant: IntegrationPolicy.ReviewGrant
     ): ByteArray = withContext(Dispatchers.IO) {

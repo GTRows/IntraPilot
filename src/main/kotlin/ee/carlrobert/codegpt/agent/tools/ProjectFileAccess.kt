@@ -156,7 +156,7 @@ internal class ProjectFileAccess(basePath: String?) {
             charset.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(text))
         } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("Text cannot be saved using the file encoding ($charset).")
+            throw IllegalArgumentException("The proposed text cannot be saved as $charset. The file was not changed. Use characters supported by this encoding or check the file encoding in IntelliJ.")
         }
         require(buffer.remaining() <= MAX_BYTES) { "File is too large" }
         return ByteArray(buffer.remaining()).also { buffer.get(it) }

@@ -92,7 +92,7 @@ class PromptTextField(
     },
 ) : EditorTextField(document, project, FileTypes.PLAIN_TEXT, false, false), Disposable {
 
-    private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val coroutineScope = CoroutineScope(Dispatchers.EDT + SupervisorJob())
     private val lookupManager = PromptTextFieldLookupManager(project, onLookupAdded)
     private val searchManager = SearchManager(project, tagManager, featureType)
 
@@ -102,6 +102,7 @@ class PromptTextField(
     private var mouseClickListener: MouseAdapter? = null
     private var mouseMotionListener: MouseMotionAdapter? = null
 
+    private var bulkRefreshJob: Job? = null
     private var showSuggestionsJob: Job? = null
     private var searchState = SearchState()
     private var activeLookupGroup: LookupGroupItem? = null
@@ -234,6 +235,8 @@ class PromptTextField(
         dismissSlashCommands()
         showSuggestionsJob?.cancel()
         stopLookupSearchLoading()
+        searchState = SearchState()
+        activeLookupGroup = null
         hideLookupIfShown()
     }
 
@@ -261,13 +264,19 @@ class PromptTextField(
         }
     }
 
-    suspend fun showGroupLookup() {
-        val lookupItems = searchManager.getDefaultGroups()
-            .map { it.createLookupElement() }
-            .toTypedArray()
+    private fun currentToken(editor: Editor): AtLookupToken? {
+        if (isFieldDisposed || project.isDisposed || this.editor !== editor) return null
+        return AtLookupToken.from(editor)
+    }
 
-        withContext(Dispatchers.Main) {
+    suspend fun showGroupLookup() {
+        val lookupItems = withContext(Dispatchers.Default) {
+            searchManager.getDefaultGroups().map { it.createLookupElement() }.toTypedArray()
+        }
+
+        withContext(Dispatchers.EDT) {
             editor?.let { editor ->
+                if (currentToken(editor)?.searchText != "") return@withContext
                 hideLookupIfShown()
                 lookup = lookupManager.showGroupLookup(
                     editor = editor,
@@ -298,15 +307,8 @@ class PromptTextField(
                 if (generation != null && generation != lookupSearchLoadingGeneration) {
                     return
                 }
-                val currentSearchText = ReadAction.compute<String?, RuntimeException> {
-                    searchManager.getSearchTextAfterAt(
-                        editor.document.text,
-                        editor.caretModel.offset
-                    )
-                }
-                if (currentSearchText != searchText) {
-                    return
-                }
+                val token = currentToken(editor) ?: return
+                if (searchState.isInGroupLookupContext || token.searchText != searchText) return
 
                 val existingLookup = lookup
                 val canReuseGlobalLookup = lookupMode == LookupDisplayMode.GLOBAL_SEARCH &&
@@ -335,7 +337,7 @@ class PromptTextField(
                         searchText,
                         isCalculating,
                         globalSearchTextProvider,
-                        matcherPrefix = getLookupPrefix(editor)
+                        matcherPrefix = token.prefix
                     )
                     searchManager.cacheSearchResults(searchText, results)
                     rememberVisibleLookupItems(
@@ -363,7 +365,7 @@ class PromptTextField(
                         searchText,
                         isCalculating,
                         globalSearchTextProvider,
-                        lookupPrefix = getLookupPrefix(editor)
+                        lookupPrefix = token.prefix
                     )
                     lookupMode = LookupDisplayMode.GLOBAL_SEARCH
                     lookup?.let {
@@ -382,8 +384,10 @@ class PromptTextField(
                     group = null,
                     lookupItems
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                logger.error("Error showing lookup: $e", e)
+                logger.error("Error showing lookup", e)
             }
         }
     }
@@ -412,7 +416,8 @@ class PromptTextField(
             return
         }
 
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
+            if (activeLookupGroup != group) return@withContext
             showSuggestionLookup(suggestions, searchText)
         }
     }
@@ -422,13 +427,16 @@ class PromptTextField(
         searchText: String = ""
     ) {
         editor?.let { editor ->
+            val token = currentToken(editor) ?: return
+            val group = activeLookupGroup ?: return
+            if (getEffectiveGroupSearchText(group, token.searchText) != searchText) return
             searchState = searchState.copy(isInGroupLookupContext = true)
 
             lookup = lookupManager.showSuggestionLookup(
                 editor = editor,
                 lookupItems = lookupItems,
                 searchText = searchText,
-                lookupPrefix = getLookupPrefix(editor),
+                lookupPrefix = token.prefix,
             )
             lookupMode = LookupDisplayMode.GROUP_RESULTS
             lookupSearchText = null
@@ -480,7 +488,8 @@ class PromptTextField(
 
     override fun dispose() {
         isFieldDisposed = true
-        showSuggestionsJob?.cancel()
+        coroutineScope.cancel()
+        hideLookupIfShown()
         dismissSlashCommands()
         commandExpansionJob?.cancel()
         stopLookupSearchLoading()
@@ -648,7 +657,38 @@ class PromptTextField(
 
         try {
             editor.document.addDocumentListener(object : DocumentListener {
+                override fun bulkUpdateStarting(document: Document) {
+                    if (isFieldDisposed || editor.isDisposed) return
+                    bulkRefreshJob?.cancel()
+                    showSuggestionsJob?.cancel()
+                    stopLookupSearchLoading()
+                }
+
+                override fun bulkUpdateFinished(document: Document) {
+                    if (isFieldDisposed || project.isDisposed || editor.isDisposed) return
+                    val stamp = document.modificationStamp
+                    bulkRefreshJob = coroutineScope.launch {
+                        if (isFieldDisposed || project.isDisposed || editor.isDisposed ||
+                            this@PromptTextField.editor !== editor || document.isInBulkUpdate ||
+                            document.modificationStamp != stamp) return@launch
+                        adjustHeight(editor)
+                        onTextChanged(document.text)
+                        dismissContextLookup()
+                        if (slashMenu != null && SLASH_COMMAND.matches(document.text)) {
+                            showSlashCommands(document.text)
+                        } else {
+                            handleTextChange(document.text, editor.caretModel.offset)
+                        }
+                    }
+                }
+
                 override fun documentChanged(event: DocumentEvent) {
+                    if (isFieldDisposed || project.isDisposed || editor.isDisposed) return
+                    if (event.document.isInBulkUpdate) {
+                        prunePlaceholders(event)
+                        return
+                    }
+                    bulkRefreshJob?.cancel()
                     adjustHeight(editor)
                     onTextChanged(event.document.text)
                     handleDocumentChange(event)
@@ -675,6 +715,21 @@ class PromptTextField(
         dismissSlashCommands()
         when {
             isAtSymbolTyped(event) -> handleAtSymbolTyped()
+            caretOffset < text.length && AtLookupToken.from(text, caretOffset) != null -> {
+                // A replacement event may omit an unchanged suffix. Wait for the final caret.
+                val document = event.document
+                val stamp = document.modificationStamp
+                showSuggestionsJob?.cancel()
+                stopLookupSearchLoading()
+                searchState = SearchState()
+                showSuggestionsJob = coroutineScope.launch {
+                    val active = editor ?: return@launch
+                    if (active.document !== document || document.modificationStamp != stamp) return@launch
+                    val token = currentToken(active)
+                    if (token == null) dismissContextLookup()
+                    else handleTextChange(document.text, token.endOffset)
+                }
+            }
             else -> handleTextChange(text, caretOffset)
         }
     }
@@ -707,7 +762,10 @@ class PromptTextField(
                         SlashCommandMenu.Entry(it.name, it.description.take(160))
                     }
                 }
-                commands + skills
+                if (chat) commands else (commands + skills).filterNot { it.name in setOf("review-pr", "re-review") } + listOf(
+                    SlashCommandMenu.Entry("review-pr", "Review a Bitbucket PR by URL", builtIn = true),
+                    SlashCommandMenu.Entry("re-review", "Check earlier findings against the current PR", builtIn = true)
+                )
             }
             if (isFieldDisposed || project.isDisposed || !menu.isVisible) return@launch
             slashEntries = entries
@@ -740,11 +798,16 @@ class PromptTextField(
 
         commandExpansionJob?.cancel()
         commandExpansionJob = coroutineScope.launch(Dispatchers.EDT) {
-            val command = withContext(Dispatchers.IO) { projectCommands()?.load(name) }
+            val result = withContext(Dispatchers.IO) {
+                projectCommands()?.load(name) ?: ProjectPromptCommands.Failure.NO_PROJECT
+            }
             if (!canReplace()) return@launch
-            if (command == null) {
-                Messages.showWarningDialog(project, CodeGPTBundle.get("ui.command.unavailable"), "/$name")
-                return@launch
+            val command = when (result) {
+                is ProjectPromptCommands.Command -> result
+                is ProjectPromptCommands.Failure -> {
+                    Messages.showWarningDialog(project, CodeGPTBundle.get(result.messageKey), "/$name")
+                    return@launch
+                }
             }
             val arguments = if (command.requiresArguments) {
                 Messages.showInputDialog(
@@ -928,7 +991,7 @@ class PromptTextField(
                         try {
                             val optimisticResults =
                                 searchManager.getOptimisticSearchResults(searchText)
-                            withContext(Dispatchers.Main) {
+                            withContext(Dispatchers.EDT) {
                                 showGlobalSearchResults(
                                     optimisticResults,
                                     searchText,
@@ -952,7 +1015,7 @@ class PromptTextField(
     }
 
     private fun handleNoSearch() {
-        if (searchState.isInSearchContext) {
+        if (searchState.isInSearchContext || lookup != null || showSuggestionsJob?.isActive == true) {
             searchState = SearchState()
             activeLookupGroup = null
             showSuggestionsJob?.cancel()
@@ -984,7 +1047,7 @@ class PromptTextField(
     }
 
     private fun finishLookupSearchLoading(generation: Long) {
-        if (lookupSearchLoadingGeneration == generation) {
+        if (!isFieldDisposed && !project.isDisposed && lookupSearchLoadingGeneration == generation) {
             lookupSearchLoadingJob?.cancel()
             lookupSearchLoadingJob = coroutineScope.launch {
                 val shownAt = lookupSearchLoadingShownAt
@@ -1039,12 +1102,7 @@ class PromptTextField(
             return false
         }
         val editor = editor ?: return false
-        val currentSearchText = ReadAction.compute<String?, RuntimeException> {
-            searchManager.getSearchTextAfterAt(
-                editor.document.text,
-                editor.caretModel.offset
-            )
-        } ?: return false
+        val currentSearchText = currentToken(editor)?.searchText ?: return false
 
         return when (search.mode) {
             LookupDisplayMode.GLOBAL_SEARCH ->
@@ -1097,6 +1155,7 @@ class PromptTextField(
     ) {
         val group = search.group ?: return
         val editor = editor ?: return
+        val token = currentToken(editor) ?: return
         val previousItems = getRelatedVisibleLookupItems(
             LookupDisplayMode.GROUP_RESULTS,
             search.searchText,
@@ -1118,7 +1177,7 @@ class PromptTextField(
                 lookupItems,
                 search.searchText,
                 isCalculating,
-                matcherPrefix = getLookupPrefix(editor)
+                matcherPrefix = token.prefix
             )
         } else {
             showSuggestionLookup(lookupItems, search.searchText)
@@ -1185,14 +1244,21 @@ class PromptTextField(
     private fun addLookupCleanupListener(lookup: LookupImpl) {
         lookup.addLookupListener(object : LookupListener {
             override fun lookupCanceled(event: LookupEvent) {
-                if (lookupMode == LookupDisplayMode.GLOBAL_SEARCH) {
-                    clearVisibleLookupItems()
-                    lookupMode = null
-                    lookupSearchText = null
+                if (this@PromptTextField.lookup !== lookup) return
+                this@PromptTextField.lookup = null
+                if (event.isCanceledExplicitly) {
+                    showSuggestionsJob?.cancel()
+                    stopLookupSearchLoading()
+                    searchState = SearchState()
                 }
+                clearVisibleLookupItems()
+                lookupMode = null
+                lookupSearchText = null
             }
 
             override fun itemSelected(event: LookupEvent) {
+                if (this@PromptTextField.lookup !== lookup) return
+                this@PromptTextField.lookup = null
                 clearVisibleLookupItems()
                 lookupMode = null
                 lookupSearchText = null
@@ -1201,7 +1267,9 @@ class PromptTextField(
     }
 
     private fun hideLookupIfShown() {
-        lookup?.let { existingLookup ->
+        val previous = lookup
+        lookup = null
+        previous?.let { existingLookup ->
             if (!existingLookup.isLookupDisposed && existingLookup.isShown) {
                 runInEdt { existingLookup.hide() }
             }
@@ -1233,37 +1301,11 @@ class PromptTextField(
         return AtLookupToken.from(editor) != null
     }
 
-    private fun getLookupPrefix(editor: Editor): String {
-        return AtLookupToken.from(editor)?.prefix.orEmpty()
-    }
-
     private suspend fun updateLookupWithGroups() {
         activeLookupGroup = null
         searchManager.clearSearchResultsCache()
         clearVisibleLookupItems()
-        val lookupItems = searchManager.getDefaultGroups()
-            .map { it.createLookupElement() }
-            .toTypedArray()
-
-        withContext(Dispatchers.Main) {
-            editor?.let { editor ->
-                lookup?.let { existingLookup ->
-                    if (existingLookup.isShown && !existingLookup.isLookupDisposed) {
-                        existingLookup.hide()
-                    }
-                }
-
-                lookup = lookupManager.showGroupLookup(
-                    editor = editor,
-                    lookupElements = lookupItems,
-                    onGroupSelected = { group -> handleGroupSelected(group) },
-
-                    onCodeAnalyzeSelected = { codeAnalyzeAction -> onLookupAdded(codeAnalyzeAction) }
-                )
-                lookupMode = LookupDisplayMode.GROUPS
-                lookupSearchText = null
-            }
-        }
+        showGroupLookup()
     }
 
     private suspend fun updateLookupWithSearchResults(
@@ -1271,10 +1313,11 @@ class PromptTextField(
         optimisticResults: List<LookupActionItem> = emptyList(),
         generation: Long? = null
     ) {
+        delay(PromptTextFieldConstants.SEARCH_DELAY_MS.milliseconds)
         val instantResults = searchManager.performInstantSearch(searchText)
         val initialResults =
             searchManager.mergeResults(optimisticResults, instantResults, searchText)
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
             showGlobalSearchResults(
                 initialResults,
                 searchText,
@@ -1284,17 +1327,16 @@ class PromptTextField(
             )
         }
 
-        delay(PromptTextFieldConstants.SEARCH_DELAY_MS.milliseconds)
         val symbolResults = searchManager.searchSymbols(searchText)
         val indexedResults = searchManager.mergeResults(initialResults, symbolResults, searchText)
         if (symbolResults.isNotEmpty()) {
-            withContext(Dispatchers.Main) {
+            withContext(Dispatchers.EDT) {
                 showGlobalSearchResults(indexedResults, searchText, true, generation, showEmptyStatus = false)
             }
         }
         val fileResults = searchManager.performFileSearch(searchText)
         val earlyResults = searchManager.mergeResults(fileResults, indexedResults, searchText)
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
             showGlobalSearchResults(
                 earlyResults,
                 searchText,
@@ -1307,7 +1349,7 @@ class PromptTextField(
         val deferredHeavyResults = searchManager.performDeferredHeavySearch(searchText)
         val allResults =
             searchManager.mergeResults(earlyResults, deferredHeavyResults, searchText)
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
             showGlobalSearchResults(
                 allResults,
                 searchText,
@@ -1335,17 +1377,13 @@ class PromptTextField(
             previousItems
         )
 
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
             if (generation != null && generation != lookupSearchLoadingGeneration) {
                 return@withContext
             }
             val editor = editor ?: return@withContext
-            val currentSearchText = ReadAction.compute<String?, RuntimeException> {
-                searchManager.getSearchTextAfterAt(
-                    editor.document.text,
-                    editor.caretModel.offset
-                )
-            } ?: return@withContext
+            val token = currentToken(editor) ?: return@withContext
+            val currentSearchText = token.searchText
             if (activeLookupGroup != group ||
                 getEffectiveGroupSearchText(group, currentSearchText) != searchText
             ) {
@@ -1363,7 +1401,7 @@ class PromptTextField(
                     lookupItems,
                     searchText,
                     isCalculating = isLookupSearchLoadingVisible(generation),
-                    matcherPrefix = getLookupPrefix(editor)
+                    matcherPrefix = token.prefix
                 )
                 rememberVisibleLookupItems(
                     LookupDisplayMode.GROUP_RESULTS,
@@ -1379,6 +1417,7 @@ class PromptTextField(
     }
 
     private fun adjustHeight(editor: EditorEx) {
+        if (isFieldDisposed || project.isDisposed || editor.isDisposed || editor.document.isInBulkUpdate) return
         val contentHeight =
             editor.contentComponent.preferredSize.height + PromptTextFieldConstants.HEIGHT_PADDING
         val minimumHeight = calculateMinimumHeight(editor)
@@ -1392,6 +1431,7 @@ class PromptTextField(
         val newHeight = minOf(maxOf(contentHeight, minimumHeight), maxHeight)
 
         runInEdt {
+            if (isFieldDisposed || project.isDisposed || editor.isDisposed || editor.document.isInBulkUpdate) return@runInEdt
             preferredSize = Dimension(width, newHeight)
             editor.setVerticalScrollbarVisible(contentHeight > maxHeight)
             parent?.revalidate()

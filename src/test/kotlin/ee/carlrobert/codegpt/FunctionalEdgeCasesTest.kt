@@ -132,6 +132,8 @@ import ee.carlrobert.codegpt.settings.service.custom.CustomServiceSettingsState
 import ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings
 import ee.carlrobert.codegpt.settings.prompts.form.details.AbstractEditorPromptPanel
 import ee.carlrobert.codegpt.settings.prompts.form.details.CoreActionPromptDetails
+import ee.carlrobert.codegpt.agent.clients.withStreamingUsage
+import ee.carlrobert.codegpt.agent.clients.withTokenDetails
 import ee.carlrobert.codegpt.settings.usage.UsageConfigurable
 import ee.carlrobert.codegpt.settings.usage.UsageHistory
 import ee.carlrobert.codegpt.settings.usage.UsageHistoryState
@@ -156,6 +158,14 @@ import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.EditorSelectionTagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagPanel
+import ee.carlrobert.codegpt.ui.textarea.header.tag.TagPanel
+import ee.carlrobert.codegpt.ui.textarea.isHiddenFileOrInHiddenDirectory
+import ee.carlrobert.codegpt.ui.textarea.FileSearchCandidate
+import ee.carlrobert.codegpt.ui.textarea.FileSearchProvider
+import ee.carlrobert.codegpt.ui.textarea.FileSearchSource
+import ee.carlrobert.codegpt.ui.textarea.lookup.group.FilesGroupItem
+import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
+import ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem
 import ee.carlrobert.codegpt.util.GitUtil
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -197,6 +207,75 @@ import javax.swing.JTable
 import javax.swing.JToggleButton
 
 class FunctionalEdgeCasesTest : BasePlatformTestCase() {
+    fun testInlineUpgradeRequiresFreshOptInAndPreservesOtherOptions() {
+        val type = ee.carlrobert.codegpt.settings.configuration.CodeCompletionSettingsState::class.java
+        val legacy = org.jdom.Element("CodeCompletionSettingsState")
+        legacy.addContent(org.jdom.Element("option").setAttribute("name", "inlineHelpTrigger").setAttribute("value", "LINE_COMMENTS"))
+        legacy.addContent(org.jdom.Element("option").setAttribute("name", "gitDiffEnabled").setAttribute("value", "true"))
+        val state = XmlSerializer.deserialize(legacy, type)
+        assertEquals(InlineHelpTrigger.OFF, state.inlineHelpMode)
+        assertTrue(state.gitDiffEnabled)
+        for (mode in InlineHelpTrigger.entries) {
+            state.inlineHelpMode = mode
+            val restored = XmlSerializer.deserialize(XmlSerializer.serialize(state), type)
+            assertEquals(mode, restored.inlineHelpMode)
+            assertTrue(restored.gitDiffEnabled)
+        }
+    }
+
+    fun testClosedAgentComposerStopsReceivingSelectionEvents() {
+        val file = myFixture.configureByText("Example.jsp", "first second").virtualFile
+        val selection = myFixture.editor.selectionModel
+        val panel = AgentToolWindowTabPanel(project, AgentSession("released-composer", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val notifier = project.messageBus.syncPublisher(ee.carlrobert.codegpt.EditorNotifier.SelectionChange.TOPIC)
+            selection.setSelection(0, 5)
+            notifier.selectionChanged(selection, file)
+            assertEquals("first", input.getSelectedTags().filterIsInstance<EditorSelectionTagDetails>().single().selectedText)
+            selection.removeSelection()
+            notifier.selectionChanged(selection, file)
+            assertTrue(input.getSelectedTags().filterIsInstance<EditorSelectionTagDetails>().isEmpty())
+            Disposer.dispose(panel)
+            selection.setSelection(6, 12)
+            notifier.selectionChanged(selection, file)
+            assertTrue(input.getSelectedTags().filterIsInstance<EditorSelectionTagDetails>().isEmpty())
+        } finally {
+            if (!Disposer.isDisposed(panel)) Disposer.dispose(panel)
+        }
+    }
+
+    fun testJspSelectionsKeepLatestTextWithoutDependencyAnalysis() {
+        val previous = service<ConfigurationSettings>().state
+        val file = myFixture.configureByText("LargeFixture.jsp", "sample\n".repeat(2000)).virtualFile
+        val selection = myFixture.editor.selectionModel
+        val tags = TagManager()
+        val owner = Disposer.newDisposable()
+        try {
+            service<ConfigurationSettings>().loadState(ConfigurationSettingsState())
+            fun repository() = ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository(
+                owner, project, tags, ee.carlrobert.codegpt.psistructure.PsiStructureProvider(),
+                ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers()
+            )
+            val enabled = repository()
+            val initial = enabled.structureState.value
+            service<ConfigurationSettings>().state.chatCompletionSettings.psiStructureEnabled = false
+            val disabled = repository()
+            repeat(100) { index ->
+                selection.setSelection(0, 20 + index)
+                tags.updateSelectionTag(EditorSelectionTagDetails(file, selection))
+            }
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertSame(initial, enabled.structureState.value)
+            assertEquals(ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureState.Disabled,
+                disabled.structureState.value)
+            assertEquals(119, tags.getTags().filterIsInstance<EditorSelectionTagDetails>().single().selectedText?.length)
+        } finally {
+            Disposer.dispose(owner)
+            service<ConfigurationSettings>().loadState(previous)
+        }
+    }
+
     fun testEditorTypingDoesNotRequestCompletionWithDefaultInlineHelpSettings() {
         val configuration = service<ConfigurationSettings>()
         val previousConfiguration = configuration.state
@@ -225,7 +304,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
             val comment = "// add code here<caret>"
             assertFalse(typing(comment))
-            configuration.state.codeCompletionSettings.inlineHelpTrigger = InlineHelpTrigger.LINE_COMMENTS
+            configuration.state.codeCompletionSettings.inlineHelpMode = InlineHelpTrigger.LINE_COMMENTS
             assertTrue("A standalone comment in the main editor should be eligible", typing(comment))
             assertFalse(typing("int value; // add code here<caret>"))
             assertFalse(typing("String value = \"// add code here<caret>\";"))
@@ -248,7 +327,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val settingsPanel = configurable.createComponent()!!
             val trigger = settingsComponents(settingsPanel).filterIsInstance<JComboBox<*>>()
                 .single { it.getItemAt(0) is InlineHelpTrigger }
-            assertEquals(InlineHelpTrigger.SELECTION_TOOLBAR, trigger.selectedItem)
+            assertEquals(InlineHelpTrigger.OFF, trigger.selectedItem)
 
             val actions = ActionManager.getInstance()
             val action = actions.getAction("CodeGPT.FloatingMenuInlineEditAction")!!
@@ -269,11 +348,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
                 assertFalse(actionIsAvailable())
                 editor.selectionModel.setSelection(0, 5)
+                assertFalse(actionIsAvailable())
+                trigger.selectedItem = InlineHelpTrigger.SELECTION_TOOLBAR
+                configurable.apply()
                 assertTrue("The selection action should be available in the main editor", actionIsAvailable())
                 trigger.selectedItem = InlineHelpTrigger.LINE_COMMENTS
                 assertTrue(configurable.isModified)
                 configurable.apply()
-                assertEquals(InlineHelpTrigger.LINE_COMMENTS, configuration.state.codeCompletionSettings.inlineHelpTrigger)
+                assertEquals(InlineHelpTrigger.LINE_COMMENTS, configuration.state.codeCompletionSettings.inlineHelpMode)
                 assertFalse(actionIsAvailable())
             }
         } finally {
@@ -298,7 +380,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         connections.add(connection)
         try {
             configuration.loadState(ConfigurationSettingsState().apply {
-                codeCompletionSettings.inlineHelpTrigger = InlineHelpTrigger.LINE_COMMENTS
+                codeCompletionSettings.inlineHelpMode = InlineHelpTrigger.LINE_COMMENTS
             })
             models.setModel(FeatureType.CODE_COMPLETION, connection.id, ServiceType.CUSTOM_OPENAI)
             val trigger = settingsComponents(configurable.createComponent()!!).filterIsInstance<JComboBox<*>>()
@@ -323,6 +405,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 }
 
                 assertNotNull("An eligible response should reach the editor", receiveAfter {})
+                assertNull("Off must reject even an already queued suggestion", receiveAfter {
+                    trigger.selectedItem = InlineHelpTrigger.OFF
+                    configurable.apply()
+                })
+                trigger.selectedItem = InlineHelpTrigger.LINE_COMMENTS
+                configurable.apply()
                 fun toggleCompletion(action: com.intellij.openapi.actionSystem.AnAction) {
                     val event = AnActionEvent.createFromAnAction(action, null, "Test", DataContext.EMPTY_CONTEXT)
                     action.actionPerformed(event)
@@ -669,6 +757,104 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testPinSelectionsAcrossFilesAndRemoveOneBeforeSending() {
+        val root = useSearchContentRoot()
+        val first = addSearchFile(root, "one/Example.txt", "PIN_FIRST\nREMOVED_SNIPPET\nPIN_LAST\nPRIVATE_TAIL")
+        val second = addSearchFile(root, "two/Example.txt", "PIN_SECOND\nHIDDEN_TAIL")
+        val panel = AgentToolWindowTabPanel(project, AgentSession("selection-pins", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val notifier = project.messageBus.syncPublisher(ee.carlrobert.codegpt.EditorNotifier.SelectionChange.TOPIC)
+            fun select(file: VirtualFile, line: Int) {
+                myFixture.openFileInEditor(file)
+                val editor = myFixture.editor
+                editor.selectionModel.setSelection(editor.document.getLineStartOffset(line), editor.document.getLineEndOffset(line))
+                notifier.selectionChanged(editor.selectionModel, file)
+            }
+            fun pin() = settingsComponents(input).filterIsInstance<SelectionTagPanel>().single().doClick(0)
+            select(first, 0)
+            pin()
+            select(first, 0)
+            assertTrue(settingsComponents(input).none { it is SelectionTagPanel })
+            select(first, 1)
+            pin()
+            select(first, 2)
+            pin()
+            select(second, 0)
+            pin()
+            myFixture.editor.selectionModel.removeSelection()
+            notifier.selectionChanged(myFixture.editor.selectionModel, second)
+            val snippets = input.getSelectedTags().filterIsInstance<SelectionTagDetails>()
+            assertEquals(4, snippets.size)
+            assertEquals(listOf(1..1, 2..2, 3..3, 1..1), snippets.map { it.lines })
+            settingsComponents(input).filterIsInstance<TagPanel>().single {
+                (it.tagDetails as? SelectionTagDetails)?.selectedText == "REMOVED_SNIPPET"
+            }.onClose()
+            val request = MessageWithContext("Compare the selections.", input.getSelectedTags())
+            val chat = ee.carlrobert.codegpt.toolwindow.chat.MessageBuilder(project, request.text)
+                .withTags(request.tags).build().prompt.orEmpty()
+            val agent = captureAgentTurn(request).joinToString { it.content }
+            for (body in listOf(chat, agent)) {
+                assertThat(body).contains("PIN_FIRST", "PIN_LAST", "PIN_SECOND")
+                    .doesNotContain("REMOVED_SNIPPET", "PRIVATE_TAIL", "HIDDEN_TAIL")
+            }
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    private fun pickerRoot(): Path {
+        // Windows can place the default fixture below hidden AppData, which the picker excludes.
+        val parent = Files.createDirectories(Path.of("build", "picker-tests").toAbsolutePath())
+        val root = com.intellij.openapi.util.io.FileUtil.createTempDirectory(parent.toFile(), "picker", null, true)
+        val folder = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByIoFile(root))
+        PsiTestUtil.addContentRoot(myFixture.module, folder)
+        return root.toPath()
+    }
+
+    fun testFilePickerSkipsBlankSearchAndBoundsBackgroundWork() {
+        val root = pickerRoot()
+        val file = addSearchFile(root, "visible/TestPick.txt", "sample")
+        val hidden = addSearchFile(root, ".hidden/TestPick.txt", "hidden")
+        assertFalse(file.isHiddenFileOrInHiddenDirectory())
+        assertTrue(hidden.isHiddenFileOrInHiddenDirectory())
+        val queries = mutableListOf<String>()
+        val provider = object : FileSearchProvider {
+            override suspend fun search(searchText: String, limit: Int): List<FileSearchCandidate> {
+                check(!javax.swing.SwingUtilities.isEventDispatchThread())
+                check(limit in 1..200)
+                queries.add(searchText)
+                return listOf(file, hidden).map { FileSearchCandidate(it, FileSearchSource.NATIVE) }
+            }
+        }
+        val tags = TagManager()
+        val group = FilesGroupItem(project, tags, provider)
+        fun lookup(query: String) = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { group.getLookupItems(query) }
+        }).filterIsInstance<FileActionItem>()
+        lookup("")
+        assertTrue(queries.isEmpty())
+        assertEquals(1, lookup("TestPick").size)
+        assertEquals(listOf("TestPick", "TestPick/"), queries)
+        tags.addTag(ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(file))
+        assertTrue(lookup("TestPick").isEmpty())
+    }
+
+    fun testFilePickerFindsIndexedFilesAndFoldersWithoutWalkingProject() {
+        val file = addSearchFile(pickerRoot(), "stuff/PickerExampleFolder/UniquePickerFile.java", "class Sample {}")
+        assertFalse(file.isHiddenFileOrInHiddenDirectory())
+        val group = FilesGroupItem(project, TagManager())
+        fun lookup(query: String) = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { group.getLookupItems(query) }
+        })
+        assertTrue("missing indexed file", lookup("UniquePickerFile").filterIsInstance<FileActionItem>()
+            .any { it.displayName == file.name })
+        for (query in listOf("PickerExampleFolder", "stuff/PickerEx")) {
+            assertTrue("missing folder for $query", lookup(query).filterIsInstance<FolderActionItem>()
+                .any { it.folder == file.parent })
+        }
+    }
+
     fun testExplicitSelectionAttachmentUsesItsOwnSnapshot() {
         val root = useSearchContentRoot()
         val first = addSearchFile(root, "SelectionFirst.txt", "FIRST_WITNESS")
@@ -961,6 +1147,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .containsPattern("(?i)(outside|denied|not allowed|not within)")
     }
 
+    private fun commandFixture(): String {
+        val heading = "Review \u0130\u0131\u011e\u011f\u015e\u015f\u00e7\u00fc\u00f6\r\n"
+        return heading + "x".repeat(5724 - heading.toByteArray(Charsets.UTF_8).size)
+    }
+
     fun testSlashCommandsCombineBuiltInsAndProjectSkills() {
         val root = useSearchContentRoot()
         val catalog = project.service<SkillDiscoveryService>()
@@ -974,7 +1165,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             writeSkill(".proxyai/skills", "known-project-skill"),
             writeSkill(".intrapilot/skills", "special-project-skill"),
             writeSkill(".agents/skills", "agent-project-skill"),
-            addSearchFile(root, ".intrapilot/commands/local-plan.md", "Review the local project.")
+            addSearchFile(root, ".intrapilot/commands/local-plan.md", commandFixture())
         )
         try {
             assertThat(catalog.slashCommands("").map { it.name }).containsExactly(
@@ -984,12 +1175,144 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertThat(catalog.slashCommands("sp").single().relativePath)
                 .isEqualTo(".intrapilot/skills/special-project-skill/SKILL.md")
             assertThat(catalog.listSkills().map { it.name }).containsExactly("special-project-skill")
+            assertEquals(5724L, Files.size(root.resolve(".intrapilot/commands/local-plan.md")))
+            for (failure in ee.carlrobert.codegpt.ui.textarea.ProjectPromptCommands.Failure.entries) {
+                val message = ee.carlrobert.codegpt.CodeGPTBundle.get(failure.messageKey)
+                assertFalse(message.isBlank() || message.contains(failure.messageKey))
+            }
             checkSlashComposer(FeatureType.AGENT)
             checkSlashComposer(FeatureType.CHAT)
         } finally {
             com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
                 created.forEach { it.delete(this) }
             }
+        }
+    }
+
+    fun testPromptLookupReadsCaretOnMainAndDiscardsStaleResults() {
+        val loading = mutableListOf<Boolean>()
+        val field = PromptTextField(project, TagManager(), {}, {}, {},
+            onLookupSearchLoadingChanged = { loading.add(it) }, onSubmit = { error("No submission expected") })
+        field.setDisposedWith(field)
+        try {
+            val editor = requireNotNull(field.getEditor(true))
+            fun type(text: String) {
+                com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                    editor.document.setText(text)
+                    editor.caretModel.moveToOffset(text.length)
+                }
+            }
+            fun drain(ms: Long) {
+                val deadline = System.nanoTime() + ms * 1_000_000L
+                do {
+                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    Thread.sleep(10)
+                } while (System.nanoTime() < deadline)
+            }
+            type("@")
+            drain(450)
+            val groups = requireNotNull(field.lookup).items
+            assertTrue(groups.isNotEmpty())
+            assertTrue(groups.none {
+                val item = it.getUserData(ee.carlrobert.codegpt.ui.textarea.lookup.LookupItem.KEY)
+                item is FileActionItem || item is FolderActionItem
+            })
+            assertFalse(loading.contains(true))
+            type("@staleFixture")
+            type("@currentFixture")
+            val token = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        ee.carlrobert.codegpt.ui.textarea.AtLookupToken.from(editor)
+                    }
+                }
+            })
+            assertEquals("@currentFixture", token?.prefix)
+            fun awaitLookup() {
+                val deadline = System.nanoTime() + 5_000_000_000L
+                while (field.lookup == null && System.nanoTime() < deadline) drain(20)
+                assertNotNull("No current lookup after replacement, loading=$loading", field.lookup)
+                drain(420)
+                assertTrue(field.lookup?.isLookupDisposed == false)
+            }
+            awaitLookup()
+            assertEquals("@currentFixture", editor.document.text)
+            type("@updatedFixture")
+            awaitLookup()
+            assertEquals("@updatedFixture", editor.document.text)
+            type("@obsoleteFixture")
+            type("plain text")
+            drain(450)
+            assertNull(field.lookup)
+            assertFalse(loading.lastOrNull() == true)
+            type("@cancelledFixture")
+            field.dismissContextLookup()
+            drain(450)
+            assertNull(field.lookup)
+            type("@disposeFixture")
+            Disposer.dispose(field)
+            val events = loading.size
+            drain(450)
+            assertEquals(events, loading.size)
+            assertNull(field.lookup)
+        } finally {
+            if (!Disposer.isDisposed(field)) Disposer.dispose(field)
+        }
+    }
+
+    fun testPromptBulkSizingUndoRedoAndDisposal() {
+        val updates = mutableListOf<String>()
+        val field = PromptTextField(project, TagManager(), { updates.add(it) }, {}, {}, onSubmit = {})
+        field.setDisposedWith(field)
+        try {
+            val editor = requireNotNull(field.getEditor(true))
+            val document = editor.document
+            val initialHeight = field.preferredSize.height
+            val context = com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.getInstance().getTextEditor(editor)
+            val undo = com.intellij.openapi.command.undo.UndoManager.getInstance(project)
+            val lines = (1..16).map { "Line $it\n" }
+            val expected = lines.joinToString("")
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, "Insert lines", null, {
+                com.intellij.util.DocumentUtil.executeInBulk(document) {
+                    for (line in lines) document.insertString(document.textLength, line)
+                    assertTrue(document.isInBulkUpdate)
+                    assertEquals(initialHeight, field.preferredSize.height)
+                    assertTrue(updates.isEmpty())
+                    assertNull(ee.carlrobert.codegpt.ui.textarea.AtLookupToken.from(editor))
+                }
+            })
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(listOf(expected), updates)
+            val expandedHeight = field.preferredSize.height
+            assertTrue(expandedHeight > initialHeight)
+            assertTrue(undo.isUndoAvailable(context))
+            undo.undo(context)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals("", document.text)
+            assertEquals(initialHeight, field.preferredSize.height)
+            assertTrue(undo.isRedoAvailable(context))
+            undo.redo(context)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(expected, document.text)
+            assertEquals(expected, updates.last())
+            assertEquals(expandedHeight, field.preferredSize.height)
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                com.intellij.util.DocumentUtil.executeInBulk(document) { document.setText("Pending") }
+                document.setText("Latest")
+            }
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals("Latest", updates.last())
+            assertFalse(updates.contains("Pending"))
+            assertEquals(initialHeight, field.preferredSize.height)
+            val count = updates.size
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                com.intellij.util.DocumentUtil.executeInBulk(document) { document.setText(expected) }
+            }
+            Disposer.dispose(field)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(count, updates.size)
+        } finally {
+            if (!Disposer.isDisposed(field)) Disposer.dispose(field)
         }
     }
 
@@ -1042,6 +1365,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 assertEquals("agent-project-skill", menu.selectedEntry?.name)
                 key(KeyEvent.VK_UP)
                 assertEquals("local-plan", menu.selectedEntry?.name)
+                enter("/review-p")
+                assertEquals("review-pr", menu.selectedEntry?.name)
+                enter("/re-rev")
+                assertEquals("re-review", menu.selectedEntry?.name)
                 enter("/fi")
                 assertEquals("find-callers", menu.selectedEntry?.name)
                 enter("/SP")
@@ -1060,7 +1387,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             enter("/loc")
             awaitUi { menu.selectedEntry?.name == "local-plan" }
             key(KeyEvent.VK_ENTER)
-            awaitUi { editor.document.text == "Review the local project." }
+            val expected = commandFixture().replace("\r\n", "\n")
+            awaitUi { editor.document.text == expected }
             assertFalse(menu.isVisible)
             assertTrue(submitted.isEmpty())
             enter("/path/to/file")
@@ -1259,6 +1587,82 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(events).containsExactly("first", "other connection", "first completed", "next child")
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    fun testUsageDefaultsEstimatesAndStreamingRefresh() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val settings = UsageConfigurable()
+        try {
+            history.loadState(UsageHistory().getState())
+            val components = settingsComponents(settings.createComponent()).toList()
+            val toggles = components.filterIsInstance<javax.swing.JCheckBox>()
+            assertTrue(toggles.single { it.text == "Record local token usage" }.isSelected)
+            assertTrue(toggles.single { it.text == "Request token counts in streaming responses" }.isSelected)
+            components.filterIsInstance<JToggleButton>().single { it.text == "Analytics" }.doClick(0)
+            val table = components.filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Usage data" }
+            val request = prompt("fixture") { user("PRIVATE_INPUT_MARKER") }
+            fun receive(vararg frames: StreamFrame) {
+                PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                    runBlocking {
+                        kotlinx.coroutines.flow.flowOf(*frames).withStreamingUsage(request, "fixture", FeatureType.AGENT)
+                            .collect { }
+                    }
+                })
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            }
+            receive(StreamFrame.TextDelta("Unfinished"))
+            assertTrue(history.getState().days.isEmpty())
+            receive(StreamFrame.TextDelta("PRIVATE_OUTPUT_MARKER"), StreamFrame.End())
+            val estimate = history.getState().days.single().estimatedTokens
+            assertTrue(estimate > 0)
+            assertEquals("Not reported", table.getValueAt(0, 1))
+            assertEquals(estimate.toString(), table.getValueAt(0, 5))
+            val streamJson = kotlinx.serialization.json.Json {
+                namingStrategy = kotlinx.serialization.json.JsonNamingStrategy.SnakeCase
+                ignoreUnknownKeys = true
+                explicitNulls = false
+            }
+            val usage = checkNotNull(ee.carlrobert.codegpt.agent.clients.decodeInternalChatStreamChunk(
+                streamJson,
+                """{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"test","choices":[],
+                    "usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9,
+                    "prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":3}}}""",
+                null
+            ).usage)
+            val end = StreamFrame.End("stop", ResponseMetaInfo.Empty.copy(
+                inputTokensCount = usage.promptTokens, outputTokensCount = usage.completionTokens,
+                totalTokensCount = usage.totalTokens).withTokenDetails(usage))
+            receive(StreamFrame.TextDelta("Reported"), end, end)
+            assertEquals("9", table.getValueAt(0, 1))
+            assertEquals("1 / 2", table.getValueAt(0, 4))
+            val day = history.getState().days.single()
+            assertTrue(day.localTokens > estimate)
+            assertEquals(day.localTokens.toString(), table.getValueAt(0, 5))
+            assertTrue(table.getValueAt(0, 6).toString().contains("%"))
+            assertEquals("0", table.getValueAt(0, 7))
+            assertEquals("3", table.getValueAt(0, 8))
+            assertEquals("1", table.getValueAt(0, 9))
+            assertEquals(estimate + 9, day.chartTokens)
+            assertEquals(9L, day.comparedReported)
+            val xml = XmlSerializer.serialize(history.getState())
+            assertThat(com.intellij.openapi.util.JDOMUtil.writeElement(xml))
+                .doesNotContain("PRIVATE_INPUT_MARKER", "PRIVATE_OUTPUT_MARKER")
+            val restored = XmlSerializer.deserialize(xml, UsageHistoryState::class.java)
+            assertEquals(day, restored.days.single())
+            assertEquals(day, restored.dimensions.single().usage)
+            assertEquals(estimate, restored.days.single().estimatedTokens)
+            assertEquals(1L, restored.days.single().responsesWithEstimate)
+            val off = UsageHistory().apply { setPreferences(false, false) }
+            val saved = XmlSerializer.serialize(off.getState())
+            val preferences = XmlSerializer.deserialize(saved, UsageHistoryState::class.java)
+            assertFalse(preferences.tracking)
+            assertFalse(preferences.streamUsage)
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
+        }
+    }
+
     fun testLocalUsagePersistsCountsAndMissingCoverage() {
         val history = UsageHistory().apply { setPreferences(tracking = true, streamUsage = false) }
         val day = LocalDate.of(2028, 2, 29)
@@ -1322,7 +1726,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val today = LocalDate.now(zone)
             date.value = Date.from(today.atStartOfDay(zone).toInstant())
             assertThat(range.itemCount).isEqualTo(4)
-            assertThat(chart.columnCount).isEqualTo(5)
+            assertThat(chart.columnCount).isEqualTo(10)
+            assertEquals("IntraPilot estimate", chart.getColumnName(5))
+            assertEquals("Difference", chart.getColumnName(6))
+            assertEquals("Cached input", chart.getColumnName(7))
+            assertEquals("Reasoning output", chart.getColumnName(8))
             range.selectedItem = UsagePeriod.DAY
             assertThat(chart.rowCount).isEqualTo(1)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
@@ -2047,6 +2455,61 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertNull(ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, """{"title":"Missing list"}"""))
     }
 
+    fun testMarkdownWindows1254WriteAndEditPreserveBytesOnEncodingFailure() {
+        val root = useSearchContentRoot()
+        val encoding = charset("windows-1254")
+        val session = "markdown-encoding"
+        val original = "# \u0130\u015f\r\nOriginal\r\n"
+        val next = "\u011e\u0131\u015f\u00fc"
+        val path = Files.write(root.resolve("LegacyNotes.md"), original.toByteArray(encoding))
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        file.charset = encoding
+        myFixture.openFileInEditor(file)
+        val document = requireNotNull(com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file))
+        var approvals = 0
+        val hooks = HookManager(project)
+        val write = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(WriteTool(project, session, hooks)) { _, _ ->
+            approvals++
+            true
+        }
+        val edit = ee.carlrobert.codegpt.agent.tools.ConfirmingEditTool(EditTool(project, session, hooks)) { _, _ ->
+            approvals++
+            true
+        }
+        fun <T> background(action: suspend () -> T): T =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { action() } })
+        fun verify(text: String) {
+            assertEquals(encoding, file.charset)
+            assertEquals(text.replace("\r\n", "\n"), document.text)
+            assertTrue(Files.readAllBytes(path).contentEquals(text.toByteArray(encoding)))
+        }
+        val rollback = RollbackService.getInstance(project)
+        rollback.startSession(session)
+        try {
+            val invalid = "\u4e00"
+            val failure = background { write.execute(WriteTool.Args(file.path, invalid)) } as WriteTool.Result.Error
+            assertThat(failure.error).containsIgnoringCase("windows-1254").contains("not changed", "IntelliJ")
+            verify(original)
+            assertEquals(0, approvals)
+            val updated = original.replace("Original", next)
+            assertTrue(background { write.execute(WriteTool.Args(file.path, updated)) } is WriteTool.Result.Success)
+            verify(updated)
+            val rejected = background {
+                edit.execute(EditTool.Args(file.path, next, invalid, "Replace text"))
+            } as EditTool.Result.Error
+            assertThat(rejected.error).containsIgnoringCase("windows-1254").contains("not changed")
+            verify(updated)
+            assertEquals(1, approvals)
+            assertTrue(background {
+                edit.execute(EditTool.Args(file.path, next, next + " 2", "Update text"))
+            } is EditTool.Result.Success)
+            verify(updated.replace(next, next + " 2"))
+            assertEquals(2, approvals)
+        } finally {
+            rollback.finishSession(session)
+        }
+    }
+
     fun testAgentUsesIdeEncodingForReadSearchApprovedEditAndUndo() {
         val root = useSearchContentRoot()
         val path = root.resolve("CharsetSample.java")
@@ -2674,6 +3137,61 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(generateSequence(failure) { it.cause }.any { it is java.util.concurrent.CancellationException })
         assertEquals(0, approvals)
         assertEquals("before", Files.readString(root.resolve("steps/cancel.txt")))
+    }
+
+    fun testSearchStatusesSeparateEmptyFromTimeoutFailureAndDenial() {
+        addSearchFile(useSearchContentRoot(), "search-status/example.txt", "sample")
+        val tool = IntelliJSearchTool(project, "status", HookManager(project))
+        val args = IntelliJSearchTool.Args("absent", "directory", "search-status", mode = "text")
+        fun verify(result: IntelliJSearchTool.Result, badge: String, text: String) {
+            val descriptor = ToolCallDescriptorFactory.create(project, IntelliJSearchTool.NAME, args, result)
+            assertEquals(badge, descriptor.secondaryBadges.single().text)
+            val message = tool.encodeResultToString(result, koogJsonSerializer)
+            assertThat(message).contains(text)
+            if (result.status != IntelliJSearchTool.Status.COMPLETE) {
+                assertThat(message).doesNotContain("Total matches", "No matches found", "Private")
+                assertNull(result.totalMatches)
+            }
+        }
+        verify(runSearch(args), "[0 matches]", "Total matches: 0")
+        verify(runSearch(args.copy(path = "not-present")), "[Search failed]", "Search failed")
+        verify(IntelliJSearchTool.Result("", "", null, emptyList(), "Private", IntelliJSearchTool.Status.DENIED),
+            "[Denied]", "Search denied")
+        verify(IntelliJSearchTool.Result("", "", null, emptyList(), IntelliJSearchTool.TIMEOUT_MESSAGE),
+            "[Timed out]", "Search timed out")
+    }
+
+    fun testParentTimeoutSkipsEquivalentCallsAndAllowsNewWork() {
+        addSearchFile(useSearchContentRoot(), "webapp/timeout-only.txt", "sample")
+        val alternate = PromptMessage.Tool.Call("alternate", "IntelliJSearch",
+            """{"limit":30,"pattern":"WIDGET-1.2.js","caseSensitive":false,"mode":"text","scope":"directory","path":"webapp","outputMode":"content"}""",
+            ResponseMetaInfo.Empty)
+        fun lookup(id: String) = searchCall(id, "widget-1.2.js", extra = ""","limit":30""")
+        com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+            val output = runParentFixture { turn, prompt ->
+                val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+                assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+                when (turn) {
+                    1 -> listOf(lookup("first"), alternate)
+                    2 -> {
+                        assertThat(results.single().content).contains("Search timed out").doesNotContain("Total matches")
+                        listOf(alternate)
+                    }
+                    3 -> {
+                        assertThat(results.last().content).contains("Skipped", "unknown", "independent")
+                        listOf(lookup("blocked"), PromptMessage.Tool.Call("direct", "Read",
+                            """{"file_path":"webapp/timeout-only.txt"}""", ResponseMetaInfo.Empty))
+                    }
+                    4 -> {
+                        assertEquals(listOf("first", "alternate", "direct"), results.map { it.id })
+                        assertThat(results.last().content).contains("sample")
+                        listOf(PromptMessage.Assistant("Read completed", ResponseMetaInfo.Empty))
+                    }
+                    else -> error("Unexpected retry")
+                }
+            }
+            assertEquals("Read completed", output)
+        }
     }
 
     fun testParentSkipsRepeatedSearchAndContinuesWithKnownFile() {

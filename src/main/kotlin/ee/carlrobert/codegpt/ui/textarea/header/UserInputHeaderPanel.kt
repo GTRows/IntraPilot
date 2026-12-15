@@ -6,7 +6,8 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.runInEdt
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
@@ -40,6 +41,9 @@ import ee.carlrobert.codegpt.util.EditorUtil.getSelectedEditor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.awt.*
 import java.awt.datatransfer.StringSelection
@@ -74,9 +78,10 @@ class UserInputHeaderPanel(
         verticalAlignment = JBLabel.CENTER
     }
 
+    private val backgroundScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val defaultHeaderTagsPanel = CustomFlowPanel().apply {
         add(AddButton {
-            CoroutineScope(Dispatchers.Main + SupervisorJob()).launch {
+            backgroundScope.launch(Dispatchers.EDT) {
                 promptTextField.requestFocus()
 
                 // TODO: Replace with promptTextField.showGroupLookup()
@@ -125,10 +130,14 @@ class UserInputHeaderPanel(
         "COPY_MD"
     ).apply { isVisible = getMarkdownContent != null }
 
-    private val backgroundScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private var tokenRefresh: Job? = null
     private val settingsService = project.service<ProxyAISettingsService>()
 
     init {
+        Disposer.register(promptTextField) {
+            tagManager.removeListener(this)
+            backgroundScope.cancel()
+        }
         tagManager.addListener(this)
         initializeUI()
         initializeEventListeners()
@@ -153,14 +162,14 @@ class UserInputHeaderPanel(
 
     override fun onTagAdded(tag: TagDetails) {
         onTagsChanged()
-        if (affectsReferencedFiles(tag)) {
+        if (tag.selected && affectsReferencedFiles(tag)) {
             refreshReferencedFilesTotal()
         }
     }
 
     override fun onTagRemoved(tag: TagDetails) {
         onTagsChanged()
-        if (affectsReferencedFiles(tag)) {
+        if (tag.selected && affectsReferencedFiles(tag)) {
             refreshReferencedFilesTotal()
         }
     }
@@ -172,30 +181,12 @@ class UserInputHeaderPanel(
     }
 
     override fun onTagSelectionChanged(tag: TagDetails, selectionModel: SelectionModel) {
-        when (tag) {
-            is EditorSelectionTagDetails -> {
-                components.filterIsInstance<SelectionTagPanel>().forEach { panel ->
-                    val td = panel.tagDetails
-                    if (td is EditorSelectionTagDetails && td.virtualFile == tag.virtualFile) {
-                        panel.tagDetails = tag
-                        panel.update(
-                            "${tag.virtualFile.name}:${selectionModel.selectionStart}-${selectionModel.selectionEnd}",
-                            tag.virtualFile.fileType.icon
-                        )
-                    }
-                }
+        if (tag !is EditorSelectionTagDetails) return
+        components.filterIsInstance<SelectionTagPanel>().forEach { panel ->
+            if ((panel.tagDetails as? EditorSelectionTagDetails)?.virtualFile == tag.virtualFile) {
+                panel.tagDetails = tag
+                panel.update(tag.label, tag.icon)
             }
-
-            is SelectionTagDetails -> {
-                components.filterIsInstance<SelectionTagPanel>().forEach { panel ->
-                    panel.update(
-                        "${tag.virtualFile.name}:${selectionModel.selectionStart}-${selectionModel.selectionEnd}",
-                        tag.virtualFile.fileType.icon
-                    )
-                }
-            }
-
-            else -> Unit
         }
     }
 
@@ -217,7 +208,11 @@ class UserInputHeaderPanel(
 
     private fun createTagPanel(tagDetails: TagDetails) =
         (when (tagDetails) {
-            is EditorSelectionTagDetails -> SelectionTagPanel(tagDetails, promptTextField, project, tagManager::remove)
+            is EditorSelectionTagDetails -> SelectionTagPanel(
+                tagDetails, promptTextField, project, tagManager::remove
+            ) { tag ->
+                if (isTagVisible(tag)) tagManager.pinSelection(tag)
+            }
             else -> object : TagPanel(tagDetails, false, project) {
 
                 init {
@@ -280,13 +275,14 @@ class UserInputHeaderPanel(
     }
 
     private fun refreshReferencedFilesTotal() {
-        backgroundScope.launch {
+        tokenRefresh?.cancel()
+        tokenRefresh = backgroundScope.launch {
             val selectedTags = getSelectedTags()
             val referencedFileContents =
                 ChatContextSupport.getReferencedFiles(project, selectedTags)
                     .map { it.fileContent }
-            runInEdt {
-                totalTokensPanel.updateReferencedFilesTokens(referencedFileContents)
+            withContext(Dispatchers.EDT) {
+                if (!project.isDisposed) totalTokensPanel.updateReferencedFilesTokens(referencedFileContents)
             }
         }
     }
@@ -296,7 +292,7 @@ class UserInputHeaderPanel(
     }
 
     private fun initializeEventListeners() {
-        project.messageBus.connect().apply {
+        project.messageBus.connect(promptTextField).apply {
             subscribe(EditorNotifier.SelectionChange.TOPIC, EditorSelectionChangeListener())
             subscribe(EditorNotifier.Released.TOPIC, EditorReleasedListener())
             subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, FileSelectionListener())

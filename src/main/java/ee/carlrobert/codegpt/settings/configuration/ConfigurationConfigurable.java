@@ -40,9 +40,9 @@ public class ConfigurationConfigurable implements Configurable {
   public void apply() {
     var application = ApplicationManager.getApplication();
     var state = component.getCurrentFormState();
-    var previousTrigger = ConfigurationSettings.getState().getCodeCompletionSettings().getInlineHelpTrigger();
+    var previousTrigger = ConfigurationSettings.getState().getCodeCompletionSettings().getInlineHelpMode();
     application.getService(ConfigurationSettings.class).loadState(state);
-    if (previousTrigger != state.getCodeCompletionSettings().getInlineHelpTrigger()) {
+    if (previousTrigger != state.getCodeCompletionSettings().getInlineHelpMode()) {
       application.getService(CodeCompletionService.class).cancelEditorCompletions();
     }
     application.getMessageBus()

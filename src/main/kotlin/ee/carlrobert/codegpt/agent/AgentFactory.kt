@@ -455,7 +455,8 @@ object AgentFactory {
                         { appendPrompt { message(it) } },
                         { tokenizer().tokenCountFor(it).toLong() },
                         tokenCounter,
-                        explore
+                        explore,
+                        progress
                     )
                 responses
             }
@@ -483,7 +484,8 @@ object AgentFactory {
                         { appendPrompt { message(it) } },
                         { tokenizer().tokenCountFor(it).toLong() },
                         tokenCounter,
-                        explore
+                        explore,
+                        progress
                     )
                 responses
             }
@@ -514,7 +516,8 @@ object AgentFactory {
         appendResponse: (Message.Response) -> Unit,
         countInput: suspend (Prompt) -> Long,
         tokenCounter: AtomicLong?,
-        explore: ExploreBudget?
+        explore: ExploreBudget?,
+        progress: ToolRunProgress?
     ): List<Message.Response> {
         val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
         if (explore != null || tokenCounter != null) {
@@ -530,7 +533,7 @@ object AgentFactory {
         val output = countResponseTokens(appendableResponses)
         tokenCounter?.addAndGet(output)
         val prepared = appendableResponses.map(::prepareToolCall)
-        val selected = explore?.select(prepared, output) ?: prepared
+        val selected = explore?.select(prepared, output) ?: progress?.searches?.select(prepared) ?: prepared
         selected.forEach(appendResponse)
         return selected
     }

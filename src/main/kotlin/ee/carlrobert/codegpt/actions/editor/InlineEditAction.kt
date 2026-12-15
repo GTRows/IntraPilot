@@ -40,7 +40,7 @@ class InlineEditFloatingMenuAction : InlineEditAction(Icons.DefaultSmall) {
     private fun isAvailable(editor: Editor?): Boolean =
         editor != null && !editor.isDisposed && !editor.isViewer && editor.editorKind == EditorKind.MAIN_EDITOR &&
             editor.selectionModel.hasSelection() &&
-            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpTrigger == InlineHelpTrigger.SELECTION_TOOLBAR
+            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpMode == InlineHelpTrigger.SELECTION_TOOLBAR
 }
 
 class InlineEditContextMenuAction : InlineEditAction(Icons.Sparkle)

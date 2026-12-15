@@ -95,7 +95,6 @@ internal class SingleRunStrategyProvider(
         strategy<MessageWithContext, String>("single_run") {
             val planCreated = AtomicBoolean(false)
             val clarificationAttempts = AtomicInteger()
-            val searches = ParentSearchProgress()
             var progress = ToolRunProgress()
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
@@ -104,7 +103,6 @@ internal class SingleRunStrategyProvider(
                 val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 clarificationAttempts.set(0)
                 progress = ToolRunProgress()
-                searches.reset()
                 planCreated.store(false)
                 llm.writeSession {
                     message.pinnedContext?.let { text ->
@@ -128,18 +126,13 @@ internal class SingleRunStrategyProvider(
                         provider,
                         stream,
                         clarificationAttempts,
-                        searches
+                        progress.searches
                     )
                 }
             }
 
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-                currentCoroutineContext().ensureActive()
-                searches.skippedResult(calls)?.let { return@node listOf(it) }
-                progress.execute(environment, calls).also {
-                    currentCoroutineContext().ensureActive()
-                    searches.record(calls, it)
-                }
+                progress.execute(environment, calls)
             }
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
@@ -156,7 +149,7 @@ internal class SingleRunStrategyProvider(
                         if (linkReader != null && results.singleOrNull()?.tool == linkReader.name) {
                             return@writeSession requestAndPublish(
                                 executor, config, tokenizer(), events, sessionId, provider, stream,
-                                clarificationAttempts, searches, finalOnly = stop
+                                clarificationAttempts, progress.searches, finalOnly = stop
                             )
                         }
                         appendPrompt { message(stop) }
@@ -197,7 +190,6 @@ internal class SingleRunStrategyProvider(
                         pendingMessageQueue.toList().also { pendingMessageQueue.clear() }
                     }
                     if (queuedMessages.isNotEmpty()) {
-                        searches.reset()
                         progress.newInput()
                         queuedMessages.forEach {
                             val input = it.promptText(project)
@@ -219,7 +211,7 @@ internal class SingleRunStrategyProvider(
                         provider,
                         stream,
                         clarificationAttempts,
-                        searches
+                        progress.searches
                     )
                 }
             }
@@ -292,7 +284,25 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     return response
 }
 
-internal class ParentSearchProgress {
+internal fun searchKey(call: Message.Tool.Call): IntelliJSearchTool.Args? {
+    if (call.tool != IntelliJSearchTool.NAME) return null
+    val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? IntelliJSearchTool.Args ?: return null
+    val mode = args.mode.lowercase()
+    return args.copy(
+        pattern = if (mode == "text" && args.caseSensitive != true) args.pattern.lowercase() else args.pattern,
+        scope = args.scope?.lowercase() ?: "project",
+        path = args.path?.let {
+            try { java.nio.file.Path.of(it).toString() } catch (_: java.nio.file.InvalidPathException) { it }
+        },
+        fileType = args.fileType?.trim()?.removePrefix(".")?.lowercase()?.ifBlank { null },
+        caseSensitive = args.caseSensitive == true,
+        outputMode = args.outputMode?.lowercase() ?: "content",
+        limit = (args.limit ?: 10).coerceIn(1, 50),
+        mode = mode
+    )
+}
+
+internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 0 }) {
     private val previous = linkedMapOf<IntelliJSearchTool.Args, String>()
     private val repeated = mutableSetOf<IntelliJSearchTool.Args>()
     private var recoveries = 0
@@ -307,41 +317,55 @@ internal class ParentSearchProgress {
         repeated.clear()
     }
 
-    private fun key(call: Message.Tool.Call): IntelliJSearchTool.Args? {
-        if (call.tool != IntelliJSearchTool.NAME) return null
-        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? IntelliJSearchTool.Args ?: return null
-        val mode = args.mode.lowercase()
-        return args.copy(
-            pattern = if (mode == "text" && args.caseSensitive != true) args.pattern.lowercase() else args.pattern,
-            scope = args.scope?.lowercase() ?: "project",
-            fileType = args.fileType?.lowercase(),
-            caseSensitive = args.caseSensitive == true,
-            outputMode = args.outputMode?.lowercase() ?: "content",
-            limit = (args.limit ?: 10).coerceIn(1, 50),
-            mode = mode
-        )
+    private fun lookupKey(call: Message.Tool.Call): IntelliJSearchTool.Args? {
+        val query = searchKey(call) ?: return null
+        return query.copy(outputMode = null).takeIf { it in previous } ?: query
     }
 
     fun record(calls: List<Message.Tool.Call>, results: List<ReceivedToolResult>) {
-        if (calls.any { it.tool == "Edit" || it.tool == "Write" || it.tool == "Task" }) clearResults()
+        if (calls.any { it.tool == "Task" }) {
+            clearResults()
+            return
+        }
         for ((call, result) in calls.zip(results)) {
             if (call.id != result.id || result.resultKind !is ToolResultKind.Success) continue
-            val query = key(call) ?: continue
-            val matches = result.content.substringAfter("\nTotal matches: ", result.content)
+            val request = searchKey(call) ?: continue
+            val decoded = result.result?.let {
+                ToolSpecs.decodeResultOrNull(call.tool, it) as? IntelliJSearchTool.Result
+            }
+            val timeout = decoded?.status == IntelliJSearchTool.Status.TIMED_OUT ||
+                result.content == IntelliJSearchTool.TIMEOUT_MESSAGE
+            val empty = decoded?.status == IntelliJSearchTool.Status.COMPLETE && decoded.totalMatches == 0
+            // A different output format cannot add evidence to a completed empty search.
+            val anyFormat = request.copy(outputMode = null)
+            val query = if (empty || timeout) anyFormat else {
+                previous.remove(anyFormat)
+                repeated.remove(anyFormat)
+                request
+            }
+            val matches = when {
+                timeout -> IntelliJSearchTool.TIMEOUT_MESSAGE
+                empty -> "0"
+                else -> result.content.substringAfter("\nTotal matches: ", result.content)
+            }
             if (previous.size >= 64 && query !in previous) {
                 val oldest = previous.keys.first()
                 previous.remove(oldest)
                 repeated.remove(oldest)
             }
-            if (previous.put(query, matches) == matches) repeated.add(query) else repeated.remove(query)
+            val unchanged = previous.put(query, matches) == matches
+            if (unchanged || timeout) repeated.add(query)
+            else repeated.remove(query)
         }
     }
 
     fun skippedResult(calls: List<Message.Tool.Call>): ReceivedToolResult? {
         val call = calls.singleOrNull() ?: return null
-        val query = key(call) ?: return null
+        val query = lookupKey(call) ?: return null
         if (query !in repeated) return null
-        val hint = "Skipped an unchanged search. Do not repeat it. Mark this lookup unresolved if necessary. " +
+        val reason = if (previous[query] == IntelliJSearchTool.TIMEOUT_MESSAGE)
+            "Skipped a timed-out search. Match count unknown." else "Skipped an unchanged search."
+        val hint = "$reason Do not repeat it. Mark this lookup unresolved if necessary. " +
             "Use Read on known files, continue independent tasks, or summarize verified findings and remaining gaps."
         val empty = JSONObject(emptyMap())
         return ReceivedToolResult(call.id, call.tool, empty, call.tool, hint,
@@ -352,7 +376,7 @@ internal class ParentSearchProgress {
         val batch = mutableSetOf<IntelliJSearchTool.Args>()
         val selected = responses.filter { message ->
             if (message !is Message.Tool.Call) return@filter true
-            val query = key(message) ?: return@filter true
+            val query = lookupKey(message) ?: return@filter true
             query !in repeated && batch.add(query)
         }
         if (selected.size == responses.size) return responses
@@ -364,7 +388,8 @@ internal class ParentSearchProgress {
             return listOf(blocked)
         }
         return listOf(Message.Assistant(
-            "Incomplete: repeated searches made no progress. Some tasks may remain unfinished.",
+            "Incomplete: repeated searches made no progress. Some tasks may remain unfinished. " +
+                "Confirmed file changes: ${confirmedChanges()}. Do not replay changes.",
             blocked.metaInfo
         ))
     }

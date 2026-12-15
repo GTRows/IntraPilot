@@ -8,6 +8,9 @@ import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.serialization.JSONObject
+import ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress
+import ee.carlrobert.codegpt.agent.strategy.searchKey
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
 import ee.carlrobert.codegpt.agent.tools.WriteTool
@@ -73,7 +76,9 @@ internal class ExploreBudget {
                     "limit" to JsonPrimitive(ReadTool.MAX_PAGE_LINES)
                 ) + args)
                 "Diagnostics" -> JsonObject(mapOf("filter" to JsonPrimitive("errors_only")) + args)
-                else -> args
+                else -> searchKey(response)?.let {
+                    Json.encodeToJsonElement(IntelliJSearchTool.Args.serializer(), it) as JsonObject
+                } ?: args
             }
             if (!requested.add(response.tool to key)) return@filter false
             fresh++
@@ -152,8 +157,10 @@ internal class ToolRunProgress {
     private var staleRounds = 0
     private var resultsReceived = 0
     private var confirmedChanges = 0
+    val searches = ParentSearchProgress { confirmedChanges }
 
     fun newInput() {
+        searches.reset()
         seen.clear()
         staleRounds = 0
     }
@@ -176,6 +183,8 @@ internal class ToolRunProgress {
         calls: List<Message.Tool.Call>
     ): List<ReceivedToolResult> {
         currentCoroutineContext().ensureActive()
+        searches.skippedResult(calls)?.let { return listOf(it) }
+        val changesBefore = confirmedChanges
         val mutations = calls.map(::mutation)
         val batch = mutableSetOf<Pair<String, String>>()
         val skipped = mutations.map { key ->
@@ -206,13 +215,16 @@ internal class ToolRunProgress {
                         }
                     }
                 } else {
-                    val fingerprint = call.tool + ":" + digest(call.content) + digest(result.content)
+                    val normalized = searchKey(call)?.let { Json.encodeToString(IntelliJSearchTool.Args.serializer(), it) }
+                    val fingerprint = call.tool + ":" + digest(normalized ?: call.content) + digest(result.content)
                     if (seen.add(fingerprint)) progress = true
                     if (seen.size > 256) seen.remove(seen.first())
                 }
             }
             result
         }
+        currentCoroutineContext().ensureActive()
+        if (changesBefore == confirmedChanges) searches.record(calls, results)
         staleRounds = if (progress) 0 else staleRounds + 1
         return results
     }

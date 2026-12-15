@@ -36,6 +36,7 @@
     <applicationConfigurable id="settings.codegpt.prompts" parentId="settings.codegpt" bundle="messages.codegpt" key="settings.prompts.displayName" instance="ee.carlrobert.codegpt.settings.prompts.PromptsConfigurable" groupWeight="15" />
     <applicationConfigurable id="settings.codegpt.configuration" parentId="settings.codegpt" bundle="messages.codegpt" key="configurationConfigurable.displayName" instance="ee.carlrobert.codegpt.settings.configuration.ConfigurationConfigurable" groupWeight="10" />
     <applicationConfigurable id="settings.codegpt.advanced" parentId="settings.codegpt" bundle="messages.codegpt" key="settings.advancedSettings.displayName" instance="ee.carlrobert.codegpt.settings.advanced.AdvancedSettingsConfigurable" groupWeight="5" />
+    <projectConfigurable id="settings.codegpt.reviewer" parentId="settings.codegpt" displayName="PR Reviewer" instance="ee.carlrobert.codegpt.integrations.PrReviewConfigurable" groupWeight="5" />
     <projectConfigurable id="settings.codegpt.history" parentId="settings.codegpt" bundle="messages.codegpt" key="ui.history.archivedConversations" instance="ee.carlrobert.codegpt.toolwindow.history.ArchivedConversationsConfigurable" />
     <applicationConfigurable id="settings.codegpt.usage" parentId="settings.codegpt" bundle="messages.codegpt" key="settings.navigation.usage" instance="ee.carlrobert.codegpt.settings.usage.UsageConfigurable" groupWeight="4" />
     <actionPromoter implementation="ee.carlrobert.codegpt.actions.InlayActionPromoter" />

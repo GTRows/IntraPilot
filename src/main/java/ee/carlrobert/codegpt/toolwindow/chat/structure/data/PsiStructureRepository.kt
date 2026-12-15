@@ -23,6 +23,7 @@ import ee.carlrobert.codegpt.settings.configuration.ConfigurationStateListener
 import ee.carlrobert.codegpt.ui.textarea.header.tag.*
 import ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
@@ -60,12 +61,8 @@ class PsiStructureRepository(
         }
 
         override fun onTagSelectionChanged(tag: TagDetails, selectionModel: SelectionModel) {
-            (tag as? CodeAnalyzeTagDetails)?.let {
-                handleCodeAnalyzeTag(it)
-            }
-
-            val tags = tagManager.getTags().getPsiAnalyzedTags()
-            update(tags)
+            if (tag is CodeAnalyzeTagDetails) handleCodeAnalyzeTag(tag)
+            else updatePsiStructureIfNeeded()
         }
 
         private fun handleCodeAnalyzeTag(tag: CodeAnalyzeTagDetails) {
@@ -84,6 +81,7 @@ class PsiStructureRepository(
         }
 
         private fun updatePsiStructureIfNeeded() {
+            if (_structureState.value == PsiStructureState.Disabled) return
             val tags = tagManager.getTags().getPsiAnalyzedTags()
             if (isNeedUpdatePsiStructure(tags)) {
                 update(tags)
@@ -109,14 +107,14 @@ class PsiStructureRepository(
 
         val currentlyAnalyzedFiles = currentlyAnalyzedTags.toVirtualFilesSet()
 
-        val hasRelevantChanges = events.any { event ->
+        val hasRelevantChanges = currentlyAnalyzedFiles.isNotEmpty() && events.any { event ->
             event.file?.let { it in currentlyAnalyzedFiles } == true
         }
 
         if (hasRelevantChanges) {
             object : AsyncFileListener.ChangeApplier {
                 override fun afterVfsChange() {
-                    update(currentlyAnalyzedTags)
+                    update(tagManager.getTags().getPsiAnalyzedTags())
                 }
             }
         } else {
@@ -124,7 +122,7 @@ class PsiStructureRepository(
         }
     }
 
-    private var analyzePsiDepth = Int.MAX_VALUE
+    private var analyzePsiDepth = ConfigurationSettings.getState().chatCompletionSettings.psiStructureAnalyzeDepth
 
     init {
         Disposer.register(parentDisposable, coroutineScope)
@@ -154,7 +152,8 @@ class PsiStructureRepository(
     }
 
     private val _structureState: MutableStateFlow<PsiStructureState> = MutableStateFlow(
-        PsiStructureState.Content(emptySet(), emptySet())
+        if (ConfigurationSettings.getState().chatCompletionSettings.psiStructureEnabled)
+            PsiStructureState.Content(emptySet(), emptySet()) else PsiStructureState.Disabled
     )
     val structureState = _structureState.asStateFlow()
 
@@ -170,12 +169,16 @@ class PsiStructureRepository(
     }
 
     private fun update(tags: Set<TagDetails>) {
+        if (_structureState.value == PsiStructureState.Disabled) return
         updatePsiStructureJob?.cancel()
+        if (tags.isEmpty()) {
+            _structureState.value = PsiStructureState.Content(emptySet(), emptySet())
+            return
+        }
+        _structureState.value = PsiStructureState.UpdateInProgress(tags)
         updatePsiStructureJob = coroutineScope.launch {
             mutex.withLock {
                 if (_structureState.value == PsiStructureState.Disabled) return@launch
-                _structureState.value = PsiStructureState.UpdateInProgress(tags)
-
                 val tagsVirtualFiles = tags.toVirtualFilesSet()
                 val coroutineContext = currentCoroutineContext()
 
@@ -186,7 +189,7 @@ class PsiStructureRepository(
                             try {
                                 PsiManager.getInstance(project).findFile(virtualFile)
                             } catch (ex: Exception) {
-                                if (ex is ProcessCanceledException) {
+                                if (ex is ProcessCanceledException || ex is CancellationException) {
                                     throw ex
                                 }
                                 logger.warn("Failed to find file ${virtualFile.name}", ex)
@@ -206,13 +209,14 @@ class PsiStructureRepository(
                         }
                         .toSet()
                 } catch (ex: Exception) {
-                    if (ex is ProcessCanceledException) {
+                    if (ex is ProcessCanceledException || ex is CancellationException) {
                         throw ex
                     }
                     logger.warn("Failed to update PSI structure", ex)
                     emptySet()
                 }
 
+                coroutineContext.ensureActive()
                 _structureState.value = PsiStructureState.Content(tags, result)
             }
         }
@@ -248,29 +252,19 @@ class PsiStructureRepository(
         }
             .toSet()
 
+    // The dependency analyzer only handles Kotlin. Other attachments remain available to the prompt.
     private fun Set<TagDetails>.getPsiAnalyzedTags(): Set<TagDetails> =
-        filter { tagDetails ->
-            when (tagDetails) {
-                is SelectionTagDetails -> tagDetails.selected
-                is FileTagDetails -> tagDetails.selected
-                is EditorSelectionTagDetails -> tagDetails.selected
-                is EditorTagDetails -> tagDetails.selected
-
-                // Maybe need recursive find all files
-                is FolderTagDetails -> false
-
-                is HistoryTagDetails -> false
-                is CurrentGitChangesTagDetails -> false
-                is GitCommitTagDetails -> false
-                is PersonaTagDetails -> false
-                is EmptyTagDetails -> false
-                is WebTagDetails -> false
-                is ImageTagDetails -> false
-                is CodeAnalyzeTagDetails -> false
-                is DiagnosticsTagDetails, is SelectedProblemTagDetails, is ComposerSymbolTagDetails -> false
+        filterTo(linkedSetOf()) { tag ->
+            if (!tag.selected) return@filterTo false
+            val file = when (tag) {
+                is SelectionTagDetails -> tag.virtualFile
+                is FileTagDetails -> tag.virtualFile
+                is EditorSelectionTagDetails -> tag.virtualFile
+                is EditorTagDetails -> tag.virtualFile
+                else -> return@filterTo false
             }
+            file.isValid && file.fileType.name.equals("Kotlin", ignoreCase = true)
         }
-            .toSet()
 
     private fun Set<TagDetails>.toVirtualFilesSet(): Set<VirtualFile> =
         mapNotNull { tagDetails ->

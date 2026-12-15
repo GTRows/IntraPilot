@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-15
+
+### Changed
+
+- Click a code selection chip to pin that snippet to the current Chat or Agent prompt. Add more ranges from the same file or different files and remove each pin independently.
+- The @ picker uses indexed IntelliJ file and folder lookup. It no longer walks all project content to build folder suggestions. Prompt lookups discard stale results and defer layout during bulk edits.
+- Inline help now starts off, including after upgrading from older trigger settings. To enable it, go to Chat and Editor > Code Completion and choose the selection toolbar or standalone comments.
+- Review and re-review Bitbucket pull requests with /review-pr. Inspect drafts on changed lines and a separate summary. Posting requires explicit confirmation.
+- Usage refreshes after completed responses. Local recording and streaming token requests start enabled for new profiles. Reported counts and local estimates are distinguished. Existing saved choices are retained.
+- Improve project command errors, distinguish search timeouts from empty results and limit repeated searches. Keep the original encoding when editing legacy files.
+
 ## [0.1.12] - 2026-12-15
 
 ### Fixed

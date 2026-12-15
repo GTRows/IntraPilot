@@ -1,5 +1,6 @@
 package ee.carlrobert.codegpt.ui.textarea
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.Editor
 
 data class AtLookupToken(
@@ -11,10 +12,11 @@ data class AtLookupToken(
         get() = PromptTextFieldConstants.AT_SYMBOL + searchText
 
     companion object {
-        fun from(editor: Editor): AtLookupToken? {
-            val text = editor.document.text
-            return from(text, editor.caretModel.offset)
-        }
+        fun from(editor: Editor): AtLookupToken? =
+            ReadAction.compute<AtLookupToken?, RuntimeException> {
+                if (editor.isDisposed || editor.document.isInBulkUpdate) null
+                else from(editor.document.text, editor.caretModel.offset)
+            }
 
         fun from(text: String, caretOffset: Int): AtLookupToken? {
             val boundedCaretOffset = caretOffset.coerceIn(0, text.length)

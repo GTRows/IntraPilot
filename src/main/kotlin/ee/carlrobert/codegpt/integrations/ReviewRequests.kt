@@ -19,7 +19,8 @@ internal data class ReviewDraft(
     val title: String = "",
     val source: String = "",
     val target: String = "",
-    val number: String = ""
+    val number: String = "",
+    val anchor: ChangeLine? = null
 ) {
     fun plan(provider: IntegrationProvider, connection: IntegrationConnection, repositories: List<ReviewTarget>): ReviewPlan {
         require(connection.allowsReview(provider, action))
@@ -34,6 +35,7 @@ internal data class ReviewDraft(
         IntegrationPolicy.validateScope(provider, scope)
         require(repository.isEmpty() || repository == scope)
         val create = action == ReviewAction.CREATE
+        require(anchor == null || (!create && provider == BITBUCKET && anchor.line > 0))
         val from = if (create && source.isEmpty()) {
             requireNotNull(candidates.filter { it.repository == scope }.map { it.branch }.distinct().singleOrNull())
         } else source
@@ -64,6 +66,7 @@ internal data class ReviewDraft(
                     root
                 } else {
                     payload.put("text", text)
+                    if (anchor != null) payload.set<com.fasterxml.jackson.databind.JsonNode>("anchor", anchor.anchor())
                     "$root/$number/comments"
                 }
             }
@@ -98,6 +101,7 @@ internal data class ReviewDraft(
             appendLine("Server: $base")
             appendLine("Repository: $scope")
             if (!create) appendLine("Request: #$number")
+            if (anchor != null) appendLine("Changed line: " + anchor.label)
             if (create) {
                 appendLine("Source: $from")
                 appendLine("Target: $target")

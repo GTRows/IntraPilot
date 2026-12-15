@@ -6,7 +6,6 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.editor.SelectionModel
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
-import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.diagnostics.DiagnosticsFilter
 import ee.carlrobert.codegpt.settings.prompts.PersonaDetails
 import kotlinx.serialization.Contextual
@@ -98,7 +97,7 @@ data class SelectionTagDetails internal constructor(
     internal val lines: IntRange?
 ) : TagDetails(
     virtualFile.name + (lines?.let { " (" + it.first + "-" + it.last + ")" } ?: ""),
-    Icons.InSelection
+    AllIcons.Actions.PinTab
 ) {
     constructor(virtualFile: VirtualFile, selectionModel: SelectionModel) :
         this(virtualFile, selectionModel.selectedText, selectionModel.selectedLines())
@@ -110,16 +109,15 @@ class EditorSelectionTagDetails(
     val virtualFile: VirtualFile,
     val selectionModel: SelectionModel
 ) : TagDetails(
-    try {
-        "${virtualFile.name} (${selectionModel.selectionStartPosition?.line}:${selectionModel.selectionEndPosition?.line})"
-    } catch (e: Exception) {
-        virtualFile.name
-    },
+    virtualFile.name,
     virtualFile.fileType.icon
 ) {
     var selectedText: String? = selectionModel.selectedText
         private set
     internal val lines = selectionModel.selectedLines()
+    internal val label = lines?.let { virtualFile.name + ":" + it.first + "-" + it.last } ?: virtualFile.name
+
+    internal fun snapshot() = SelectionTagDetails(virtualFile, selectedText, lines)
 
     override fun getTooltipText(): String = virtualFile.path
 

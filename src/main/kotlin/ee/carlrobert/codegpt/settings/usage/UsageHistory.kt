@@ -20,13 +20,14 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     private val changes = CopyOnWriteArrayList<() -> Unit>()
     private val days = sortedMapOf<Long, UsageDay>()
     private val dimensions = linkedMapOf<UsageDimensions, UsageDay>()
-    private var tracking = false
-    private var streamUsage = false
+    private var tracking = true
+    private var streamUsage = true
 
     @Synchronized
     override fun getState() = UsageHistoryState(
         tracking, streamUsage, days.values.map { it.copy() }.toMutableList(),
-        dimensions.map { (key, usage) -> UsageDimensionDay(key.model, key.feature, usage.copy()) }.toMutableList()
+        dimensions.map { (key, usage) -> UsageDimensionDay(key.model, key.feature, usage.copy()) }.toMutableList(),
+        preferencesSaved = true
     )
 
     @Synchronized
@@ -56,13 +57,33 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     }
 
     internal fun record(
-        date: LocalDate, input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null
+        date: LocalDate, input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null,
+        cached: Int? = null, reasoning: Int? = null, estimate: (() -> Long)? = null
     ) {
+        if (!preferences().tracking) return
+        val measured = UsageDay(day = date.toEpochDay(), responses = 1)
+        measured.addReportedTokens(input, output, total)
+        cached?.takeIf { it >= 0 }?.let {
+            measured.cachedTokens = it.toLong()
+            measured.cachedResponses = 1
+        }
+        reasoning?.takeIf { it >= 0 }?.let {
+            measured.reasoningTokens = it.toLong()
+            measured.reasoningResponses = 1
+        }
+        estimate?.invoke()?.takeIf { it > 0 }?.let { tokens ->
+            if (measured.responsesWithUsage > 0) {
+                measured.comparedReported = measured.totalTokens
+                measured.comparedLocal = tokens
+                measured.comparedResponses = 1
+            } else {
+                measured.estimatedTokens = tokens
+                measured.responsesWithEstimate = 1
+            }
+        }
         synchronized(this) {
             if (!tracking) return
-            val day = date.toEpochDay()
-            val measured = UsageDay(day = day, responses = 1)
-            measured.addReportedTokens(input, output, total)
+            val day = measured.day
             days.getOrPut(day) { UsageDay(day = day) }.add(measured)
             if (!model.isNullOrBlank() || feature != null) {
                 val key = UsageDimensions(day, model.orEmpty(), feature?.name.orEmpty())
@@ -93,18 +114,21 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
             ApplicationManager.getApplication()?.getService(UsageHistory::class.java)
 
         internal fun recordCompletedResponse(
-            input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null
+            input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null,
+            cached: Int? = null, reasoning: Int? = null, estimate: (() -> Long)? = null
         ) {
-            getInstance()?.record(LocalDate.now(), input, output, total, model, feature)
+            getInstance()?.record(LocalDate.now(), input, output, total, model, feature, cached, reasoning, estimate)
         }
     }
 }
 
+// XML omitted false fields in older profiles. Keep their defaults and persist even an empty opt-out.
 data class UsageHistoryState(
     var tracking: Boolean = false,
     var streamUsage: Boolean = false,
     var days: MutableList<UsageDay> = mutableListOf(),
-    var dimensions: MutableList<UsageDimensionDay> = mutableListOf()
+    var dimensions: MutableList<UsageDimensionDay> = mutableListOf(),
+    var preferencesSaved: Boolean = false
 )
 
 data class UsageDimensionDay(
@@ -120,9 +144,34 @@ data class UsageDay(
     var responsesWithBreakdown: Long = 0,
     var totalTokens: Long = 0,
     var inputTokens: Long = 0,
-    var outputTokens: Long = 0
+    var outputTokens: Long = 0,
+    var estimatedTokens: Long = 0,
+    var responsesWithEstimate: Long = 0,
+    var comparedResponses: Long = 0,
+    var comparedReported: Long = 0,
+    var comparedLocal: Long = 0,
+    var cachedTokens: Long = 0,
+    var cachedResponses: Long = 0,
+    var reasoningTokens: Long = 0,
+    var reasoningResponses: Long = 0,
 ) {
+    internal val localTokens: Long get() = comparedLocal + estimatedTokens
+    internal val relativeDifference: Double?
+        get() = if (comparedReported > 0) (comparedLocal - comparedReported).toDouble() / comparedReported else null
+
+    // Only unreported responses contribute estimates to the activity graph.
+    internal val chartTokens: Long get() = totalTokens + estimatedTokens
+
     internal fun subtract(other: UsageDay) = UsageDay(
+        comparedResponses = (comparedResponses - other.comparedResponses).coerceAtLeast(0),
+        comparedReported = (comparedReported - other.comparedReported).coerceAtLeast(0),
+        comparedLocal = (comparedLocal - other.comparedLocal).coerceAtLeast(0),
+        cachedTokens = (cachedTokens - other.cachedTokens).coerceAtLeast(0),
+        cachedResponses = (cachedResponses - other.cachedResponses).coerceAtLeast(0),
+        reasoningTokens = (reasoningTokens - other.reasoningTokens).coerceAtLeast(0),
+        reasoningResponses = (reasoningResponses - other.reasoningResponses).coerceAtLeast(0),
+        estimatedTokens = (estimatedTokens - other.estimatedTokens).coerceAtLeast(0),
+        responsesWithEstimate = (responsesWithEstimate - other.responsesWithEstimate).coerceAtLeast(0),
         responses = (responses - other.responses).coerceAtLeast(0),
         responsesWithUsage = (responsesWithUsage - other.responsesWithUsage).coerceAtLeast(0),
         responsesWithBreakdown = (responsesWithBreakdown - other.responsesWithBreakdown).coerceAtLeast(0),
@@ -132,6 +181,15 @@ data class UsageDay(
     )
 
     internal fun add(other: UsageDay) {
+        comparedResponses += other.comparedResponses
+        comparedReported += other.comparedReported
+        comparedLocal += other.comparedLocal
+        cachedTokens += other.cachedTokens
+        cachedResponses += other.cachedResponses
+        reasoningTokens += other.reasoningTokens
+        reasoningResponses += other.reasoningResponses
+        estimatedTokens += other.estimatedTokens
+        responsesWithEstimate += other.responsesWithEstimate
         responses += other.responses
         responsesWithUsage += other.responsesWithUsage
         responsesWithBreakdown += other.responsesWithBreakdown

@@ -55,12 +55,15 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
                 UsagePeriod.YEAR -> plot.add(createYear(date, today, days), BorderLayout.NORTH)
             }
         }
+        if (bins.any { it.responsesWithEstimate > 0 }) {
+            heading.text = CodeGPTBundle.get("ui.usage.estimateLegend")
+        }
         revalidate()
         repaint()
     }
 
     private fun createBars(bins: List<UsageDay>): JScrollPane {
-        val maximum = bins.maxOf { it.totalTokens }.coerceAtLeast(1)
+        val maximum = bins.maxOf { it.chartTokens }.coerceAtLeast(1)
         val bars = JPanel(GridLayout(1, bins.size, JBUI.scale(3), 0)).apply {
             preferredSize = JBUI.size(maxOf(290, bins.size * 16), 124)
             isOpaque = false
@@ -92,7 +95,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
                 ActivityCell(entry, describe(entry))
             }
         }
-        val maximum = cells.mapNotNull { it?.entry?.totalTokens }.maxOrNull()?.coerceAtLeast(1) ?: 1
+        val maximum = cells.mapNotNull { it?.entry?.chartTokens }.maxOrNull()?.coerceAtLeast(1) ?: 1
         val step = JBUI.scale(14)
         val grid = object : JBTable() {
             override fun getToolTipText(event: MouseEvent): String? {
@@ -156,7 +159,9 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
         val counts = CodeGPTBundle.get("ui.usage.responsesCounted", number.format(entry.responsesWithUsage), number.format(entry.responses))
         val breakdown = if (entry.responsesWithBreakdown > 0)
             " · " + CodeGPTBundle.get("ui.usage.breakdown", number.format(entry.inputTokens), number.format(entry.outputTokens)) else ""
-        return "$date · $amount · $counts$breakdown"
+        val estimate = if (entry.responsesWithEstimate > 0)
+            " · " + CodeGPTBundle.get("ui.usage.estimateCount", number.format(entry.estimatedTokens)) else ""
+        return "$date · $amount$estimate · $counts$breakdown"
     }
 
     private fun scroll(content: Component) = JBScrollPane(
@@ -182,12 +187,17 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
             val left = (this.width - width) / 2
             graphics.color = axisColor
             graphics.drawLine(0, axis, this.width, axis)
-            if (entry.responsesWithUsage > 0) {
-                val barHeight = ((axis - gap) * (entry.totalTokens.toDouble() / maximum)).toInt().coerceAtLeast(2)
-                graphics.color = activityColors.last()
+            val barHeight = ((axis - gap) * (entry.chartTokens.toDouble() / maximum)).toInt().coerceAtLeast(2)
+            if (entry.responsesWithEstimate > 0) {
+                graphics.color = estimateColor
                 graphics.fillRoundRect(left, axis - barHeight, width, barHeight, gap, gap)
             }
-            if (entry.responses > entry.responsesWithUsage) {
+            if (entry.responsesWithUsage > 0 && (entry.totalTokens > 0 || entry.responsesWithEstimate == 0L)) {
+                val reported = ((axis - gap) * (entry.totalTokens.toDouble() / maximum)).toInt().coerceAtLeast(2)
+                graphics.color = activityColors.last()
+                graphics.fillRoundRect(left, axis - reported, width, reported, gap, gap)
+            }
+            if (entry.responses > entry.responsesWithUsage + entry.responsesWithEstimate) {
                 graphics.color = foreground
                 graphics.fillOval((this.width - gap) / 2, axis + gap, gap, gap)
             }
@@ -224,14 +234,20 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
             val entry = cell?.entry ?: return
             val inset = JBUI.scale(2)
             val size = (minOf(width, height) - inset * 2).coerceAtLeast(1)
-            val level = ((entry.totalTokens.toDouble() / maximum) * activityColors.size).toInt()
+            val level = ((entry.chartTokens.toDouble() / maximum) * activityColors.size).toInt()
                 .coerceIn(0, activityColors.lastIndex)
             graphics.color = when {
                 entry.responsesWithUsage > 0 -> activityColors[level]
                 else -> axisColor
             }
             graphics.fillRoundRect(inset, inset, size, size, inset, inset)
-            if (entry.responses > entry.responsesWithUsage) {
+            if (entry.responsesWithEstimate > 0) {
+                val portion = ((entry.estimatedTokens.toDouble() / entry.chartTokens.coerceAtLeast(1)) * size)
+                    .toInt().coerceAtLeast(1)
+                graphics.color = estimateColor
+                graphics.fillRoundRect(inset, inset, size, portion, inset, inset)
+            }
+            if (entry.responses > entry.responsesWithUsage + entry.responsesWithEstimate) {
                 val dot = JBUI.scale(3)
                 graphics.color = foreground
                 graphics.fillOval((width - dot) / 2, (height - dot) / 2, dot, dot)
@@ -244,6 +260,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
     }
 
     private companion object {
+        val estimateColor = JBColor(Color(189, 106, 15), Color(236, 168, 75))
         val axisColor = JBColor(Color(222, 227, 231), Color(70, 75, 82))
         val activityColors = listOf(
             JBColor(Color(134, 217, 189), Color(39, 108, 91)),

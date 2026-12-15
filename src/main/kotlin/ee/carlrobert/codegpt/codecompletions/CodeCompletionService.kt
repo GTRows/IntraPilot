@@ -46,7 +46,7 @@ class CodeCompletionService {
 
     internal fun isCurrentEditorRequest(version: Long): Boolean =
         version == editorRequestVersion.get() &&
-            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpTrigger == InlineHelpTrigger.LINE_COMMENTS &&
+            ConfigurationSettings.getState().codeCompletionSettings.inlineHelpMode == InlineHelpTrigger.LINE_COMMENTS &&
             isCodeCompletionsEnabled()
 
     fun getSelectedModelCode(): String {

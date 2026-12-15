@@ -27,6 +27,7 @@ class TagManager {
             .toSet()
     }
 
+    @Synchronized
     fun containsTag(file: VirtualFile): Boolean = tags.any { tag ->
         when (tag) {
             is SelectionTagDetails -> tag.virtualFile == file
@@ -42,6 +43,7 @@ class TagManager {
         val wasAdded = synchronized(this) {
             if (tagDetails is EditorSelectionTagDetails) {
                 remove(tagDetails)
+                if (alreadyPinned(tagDetails)) return
             }
 
             if (tagDetails is EditorTagDetails) {
@@ -61,9 +63,31 @@ class TagManager {
         }
     }
 
+    private fun alreadyPinned(tag: EditorSelectionTagDetails): Boolean =
+        tags.any { it is SelectionTagDetails && it.selected && it.virtualFile == tag.virtualFile &&
+            it.lines == tag.lines && it.selectedText == tag.selectedText }
+
+    internal fun pinSelection(tag: EditorSelectionTagDetails) {
+        val current = getTags()
+        if (tag.selectedText.isNullOrEmpty() || current.none { it === tag }) return
+        val snapshot = tag.snapshot()
+        val existing = current.firstOrNull { it == snapshot }
+        if (existing != null) {
+            existing.selected = true
+            remove(tag)
+            notifyTagUpdated(existing)
+        } else {
+            updateTag(tag, snapshot)
+        }
+    }
+
     fun updateSelectionTag(tag: EditorSelectionTagDetails) {
         val updated = synchronized(this) {
             val previous = tags.filterIsInstance<EditorSelectionTagDetails>().firstOrNull()
+            if (alreadyPinned(tag)) {
+                previous?.let(::remove)
+                return
+            }
             if (previous?.virtualFile == tag.virtualFile && previous.selectionModel === tag.selectionModel) {
                 tags.remove(previous)
                 tags.add(tag)

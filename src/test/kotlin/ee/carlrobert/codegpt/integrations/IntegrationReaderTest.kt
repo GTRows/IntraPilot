@@ -396,4 +396,186 @@ class IntegrationReaderTest {
         """.trimIndent().toByteArray()
         return IntegrationPolicy.parse(bytes, provider, configured ?: IntegrationConnection(true, base, scope))
     }
+
+    private val reviewUrl = "https://fixture.internal.example/projects/TEAM/repos/repo/pull-requests/7"
+    private val syntheticPatch = """
+        diff --git a/src/Sample.java b/src/Sample.java
+        --- a/src/Sample.java
+        +++ b/src/Sample.java
+        @@ -41,3 +41,3 @@
+         before
+        -guard();
+        +run();
+         after
+    """.trimIndent()
+
+    private fun fixtureReview() = PrSnapshot(
+        IntegrationConnection(true, "https://fixture.internal.example", "TEAM/repo"),
+        "TEAM/repo", "7", "a".repeat(40), "b".repeat(40), "Example", syntheticPatch, "test", ""
+    )
+
+    private val syntheticResult = """{"findings":[{"id":2,"severity":"HIGH","title":"Missing guard","impact":"Invalid input fails","evidence":"Caller permits null","fix":"Restore guard","category":"Reliability","prior":""}],"fixed":[],"tests":["Null input"]}"""
+
+    @Test
+    fun reviewCommandsCheckScopeAndCheckHeadAroundDiff() = runBlocking {
+        val snapshot = fixtureReview()
+        val approval = approve(BITBUCKET, "TEAM/repo")
+        assertNull(ReviewCommand.parse("/other $reviewUrl"))
+        assertTrue(ReviewCommand.parse("/re-review $reviewUrl")!!.repeat)
+        assertThrows(ReviewProblem::class.java) { ReviewCommand.parse("/review-pr http://invalid.example") }
+        var fetches = 0
+        suspend fun load(url: String, connection: IntegrationConnection, changed: Boolean) =
+            PrSnapshot.load(url, connection, approval) { req ->
+                fetches++
+                assertEquals("fixture.internal.example", req.uri.host)
+                val head = if (changed && fetches == 3) "c".repeat(40) else snapshot.head
+                val target = snapshot.target
+                if (req.uri.path.endsWith(".diff")) syntheticPatch.toByteArray()
+                else """{"id":7,"state":"OPEN","fromRef":{"latestCommit":"$head"},"toRef":{"latestCommit":"$target"}}""".toByteArray()
+            }
+        assertTrue(runCatching { load(reviewUrl, snapshot.connection.copy(readDiff = false), false) }.isFailure)
+        assertTrue(runCatching { load(reviewUrl.replace("TEAM", "OTHER"), snapshot.connection, false) }.isFailure)
+        assertTrue(runCatching { load(reviewUrl.replace("fixture", "other"), snapshot.connection, false) }.isFailure)
+        assertEquals(0, fetches)
+        assertTrue(runCatching { load(reviewUrl, snapshot.connection, true) }.exceptionOrNull() is ReviewProblem)
+        fetches = 0
+        assertEquals(syntheticPatch, load(reviewUrl, snapshot.connection, false).raw)
+        assertEquals(3, fetches)
+    }
+
+    @Test
+    fun reviewAnchorsOnlyActualChangedLinesAndSummaryHasNoAnchor() = runBlocking<Unit> {
+        val snapshot = fixtureReview()
+        val part = snapshot.patch.parts.single()
+        assertEquals(listOf(42, 42), part.lines.values.map { it.line })
+        val finding = decodeReview(syntheticResult, part, emptyList()).findings.single()
+        assertTrue(snapshot.patchFor(finding.anchor).second > 0)
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeReview(syntheticResult.replace("\"id\":2", "\"id\":42"), part, emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) { snapshot.plan("Comment", finding.anchor.copy(line = 43)) }
+        val plan = snapshot.plan("Comment", finding.anchor)
+        assertTrue(plan.preview.contains("src/Sample.java:42 (+)"))
+        val anchor = IntegrationPolicy.mapper.readTree(plan.json).path("anchor")
+        assertEquals("ADDED", anchor.path("lineType").asText())
+        assertEquals("TO", anchor.path("fileType").asText())
+        assertEquals(42, anchor.path("line").intValue())
+        assertTrue(snapshot.plan("Old", part.lines[1]).json.contains("REMOVED"))
+        assertFalse(snapshot.plan("Summary", null).json.contains("anchor"))
+        var sent = 0
+        plan.confirmAndSend({ _, _ -> false }) { sent++; byteArrayOf() }
+        assertTrue(runCatching {
+            snapshot.plan("Note", finding.anchor).confirmAndSend({ _, _ -> true }) {
+                snapshot.checkCurrent(snapshot.copy(head = "d".repeat(40)))
+                sent++
+                byteArrayOf()
+            }
+        }.isFailure)
+        assertEquals(0, sent)
+        assertThrows(IllegalArgumentException::class.java) {
+            snapshot.copy(connection = snapshot.connection.copy(askComment = false)).plan("Test", finding.anchor)
+        }
+    }
+
+    @Test
+    fun reviewerHandlesLargePatchesMissingHunksAndUnsafePaths() {
+        val raw = (1..20).joinToString("\n") { syntheticPatch.replace("Sample", "Sample$it") }
+        val parts = ReviewPatch.parse(raw)
+        assertEquals(16, parts.parts.size)
+        assertEquals(4, parts.omitted)
+        assertTrue(parts.parts.last().path.contains("Sample16"))
+        assertThrows(ReviewProblem::class.java) { ReviewPatch.parse(syntheticPatch.replace("src/", "../")) }
+        assertThrows(ReviewProblem::class.java) { ReviewPatch.parse(syntheticPatch.substringBefore(" after")) }
+        assertThrows(ReviewProblem::class.java) { ReviewPatch.parse("binary") }
+        assertThrows(ReviewProblem::class.java) { ReviewPatch.parse(syntheticPatch + "\n\n+unmapped") }
+        val large = syntheticPatch.replace("+run();", (1..500).joinToString("\n") {
+            "+runWithSyntheticArguments(longArgument, anotherArgument, $it);"
+        }).replace("+41,3", "+41,502")
+        assertTrue(large.length > 24000)
+        val divided = ReviewPatch.parse(large)
+        assertEquals(0, divided.omitted)
+        assertEquals(501, divided.parts.sumOf { it.lines.size })
+        assertEquals(541, divided.parts.last().lines.values.last().line)
+    }
+
+    @Test
+    fun reviewUsesRelevantLocalKnowledgeOnly() {
+        val index = "[Controller](rules/controller.md)\n[Data](persistence.md)\n[Controller](../outside.md)\n" +
+            "[Controller](https://unapproved.invalid/a.md)\n[Controller](/root.md)"
+        assertEquals(listOf("rules/controller.md"), knowledgeLinks(index, "src/OrderController.java"))
+        assertThrows(IllegalArgumentException::class.java) { ReviewOptions(knowledge = "../unsafe").validate() }
+        val options = ReviewOptions(knowledge = "docs/knowledge")
+        val mapper = IntegrationPolicy.mapper
+        assertEquals(options, mapper.readValue(mapper.writeValueAsBytes(options), ReviewOptions::class.java))
+        assertEquals("{fix}", renderReview("{title}", mapOf("title" to "{fix}", "fix" to "wrong")))
+    }
+
+    @Test
+    fun reviewVerifiesFindingsAndRechecksPreviousIssuesWithoutReposting() = runBlocking {
+        val snapshot = fixtureReview()
+        val options = ReviewOptions()
+        var calls = 0
+        suspend fun inspect(previous: ReviewBaseline, response: String) =
+            ReviewEngine(options).inspect(snapshot, previous, "", linkedSetOf(), emptySet(),
+                { "Local caller sample" }) { _, request ->
+                calls++
+                assertTrue("Local caller sample" in request)
+                assertFalse(snapshot.connection.baseUrl in request)
+                response
+            }
+        val first = inspect(ReviewBaseline(), syntheticResult)
+        assertEquals(2, calls)
+        val issue = first.findings.single()
+        val key = issue.postKey()
+        val saved = first.saved(snapshot.head, listOf(key))
+        val mapper = IntegrationPolicy.mapper
+        assertEquals(saved, mapper.readValue(mapper.writeValueAsBytes(saved), ReviewBaseline::class.java))
+        val linked = inspect(saved, syntheticResult.replace("\"prior\":\"\"", "\"prior\":\"$key\""))
+        assertTrue(linked.findings.single().postKey() in saved.sent)
+        assertTrue(linked.unresolved.isEmpty())
+        val missing = inspect(saved, """{"findings":[],"fixed":[],"tests":[]}""")
+        assertEquals(key, missing.unresolved.single().key)
+        assertTrue(missing.summary(snapshot, options, emptyList()).contains("Incomplete review"))
+        val resolved = inspect(saved, """{"findings":[],"fixed":[{"prior":"$key","evidence":"Guard restored"}],"tests":[]}""")
+        assertEquals("Guard restored", resolved.fixed[key])
+        assertTrue(resolved.saved(snapshot.head, saved.sent).issues.isEmpty())
+        assertTrue(first.summary(snapshot, options, first.findings).contains("Changes requested"))
+    }
+
+    @Test
+    fun reviewerRejectsHallucinatedResultsAndPropagatesCancellation() = runBlocking {
+        val snapshot = fixtureReview()
+        suspend fun attempt(answer: () -> String) = runCatching {
+            ReviewEngine(ReviewOptions()).inspect(snapshot, ReviewBaseline(), "", mutableSetOf(),
+                emptySet(), { "" }) { _, _ -> answer() }
+        }.exceptionOrNull()
+        assertTrue(attempt { """{"findings":[{"id":999}]}""" } is ReviewProblem)
+        assertTrue(attempt { throw kotlinx.coroutines.CancellationException() } is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test
+    fun reviewPreservesPriorIdentityAfterLineMovement() = runBlocking {
+        val snapshot = fixtureReview()
+        val original = decodeReview(syntheticResult, snapshot.patch.parts.single(), emptyList()).findings.single()
+        val old = ReviewBaseline(snapshot.head, mutableListOf(SavedIssue(original.key, original.anchor.path, 42, original.title)))
+        val moved = snapshot.copy(raw = syntheticPatch.replace("+41,3", "+91,3"))
+        val compared = ReviewEngine(ReviewOptions(verify = false)).inspect(
+            moved, old, "", linkedSetOf(), emptySet(), { "" }) { _, _ -> syntheticResult }
+        assertEquals(92, compared.findings.single().anchor.line)
+        assertEquals(original.key, compared.findings.single().postKey())
+        assertTrue(compared.unresolved.isEmpty())
+    }
+
+    @Test
+    fun reviewPartialResponsesKeepUsefulFindings() = runBlocking {
+        val snapshot = fixtureReview().copy(raw = syntheticPatch + "\n" + syntheticPatch.replace("Sample", "Another"))
+        var calls = 0
+        val result = ReviewEngine(ReviewOptions(verify = false)).inspect(
+            snapshot, ReviewBaseline(), "", linkedSetOf(), emptySet(), { "" }) { _, _ ->
+            if (++calls == 1) syntheticResult else "invalid"
+        }
+        assertEquals(1, result.completed)
+        assertEquals("src/Sample.java", result.findings.single().anchor.path)
+        assertTrue(result.notes.isNotEmpty())
+    }
 }

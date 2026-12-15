@@ -11,6 +11,7 @@ import com.intellij.openapi.vcs.FileStatusManager
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.IconUtil
 import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.ui.textarea.PromptTextField
 import ee.carlrobert.codegpt.ui.textarea.header.PaintUtil
 import java.awt.*
@@ -65,7 +66,7 @@ abstract class TagPanel(
         closeButton.isVisible = tagDetails.isRemovable
         label.update(text, icon, isSelected, foregroundColor)
         tagDetails.getTooltipText()?.let { tooltip ->
-            val relativeTooltipText = toProjectRelative(tooltip)
+            val relativeTooltipText = tagTooltip(tooltip)
             this.toolTipText = relativeTooltipText
             label.toolTipText = relativeTooltipText
         }
@@ -100,7 +101,7 @@ abstract class TagPanel(
         isSelected = tagDetails.selected
         closeButton.isVisible = tagDetails.isRemovable
         tagDetails.getTooltipText()?.let { tooltip ->
-            val relativeTooltipText = toProjectRelative(tooltip)
+            val relativeTooltipText = tagTooltip(tooltip)
             this.toolTipText = relativeTooltipText
             label.toolTipText = relativeTooltipText
         }
@@ -156,6 +157,13 @@ abstract class TagPanel(
             onClose()
             e.consume()
         }
+    }
+
+    private fun tagTooltip(path: String): String? {
+        val relative = toProjectRelative(path)
+        return if (tagDetails is EditorSelectionTagDetails) {
+            CodeGPTBundle.get("userInput.pinSelection") + " - " + relative
+        } else relative
     }
 
     private fun toProjectRelative(path: String): String? {
@@ -232,17 +240,15 @@ class SelectionTagPanel(
     private val promptTextField: PromptTextField,
     project: Project,
     private val onRemove: (TagDetails) -> Unit,
+    private val onPin: (EditorSelectionTagDetails) -> Unit,
 ) : TagPanel(tagDetails, true, project) {
 
     init {
-        cursor = Cursor(Cursor.DEFAULT_CURSOR)
-        update(
-            "${tagDetails.virtualFile.name}:${tagDetails.selectionModel.selectionStart}-${tagDetails.selectionModel.selectionEnd}",
-            tagDetails.virtualFile.fileType.icon
-        )
+        update(tagDetails.label, tagDetails.icon)
     }
 
     override fun onSelect(tagDetails: TagDetails) {
+        if (tagDetails is EditorSelectionTagDetails) onPin(tagDetails)
         promptTextField.requestFocus()
     }
 

@@ -64,6 +64,7 @@ class IntelliJSearchTool(
 
     companion object {
         const val NAME = "IntelliJSearch"
+        internal const val TIMEOUT_MESSAGE = "Search timed out. Match count unknown. Narrow the scope or use Read on a known file. Do not repeat the same search."
         const val MAX_CONTEXT_CHARS = 200
         const val MAX_OUTPUT_LINES = 100
         const val MAX_OUTPUT_CHARS = 6000
@@ -123,12 +124,21 @@ class IntelliJSearchTool(
     }
 
     @Serializable
+    enum class Status { COMPLETE, TIMED_OUT, FAILED, DENIED }
+
+    @Serializable
     data class Result(
         val pattern: String,
         val scope: String,
-        val totalMatches: Int,
+        val totalMatches: Int?,
         val matches: List<SearchMatch>,
-        val output: String
+        val output: String,
+        val status: Status = when {
+            matches.isEmpty() && output.startsWith("Search timed out.") -> Status.TIMED_OUT
+            matches.isEmpty() && output.startsWith("Search failed:") -> Status.FAILED
+            totalMatches == null -> Status.FAILED
+            else -> Status.COMPLETE
+        }
     )
 
     @Serializable
@@ -189,12 +199,14 @@ class IntelliJSearchTool(
                 output = output
             )
         } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             return Result(
                 pattern = args.pattern,
                 scope = args.scope ?: "project",
-                totalMatches = 0,
+                totalMatches = null,
                 matches = emptyList(),
-                output = "Search timed out. Try a more specific pattern or lower scope."
+                output = TIMEOUT_MESSAGE,
+                status = Status.TIMED_OUT
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -203,7 +215,7 @@ class IntelliJSearchTool(
         }
     }
 
-    private fun failedSearch(reason: String) = Result("", "", 0, emptyList(), "Search failed: $reason")
+    private fun failedSearch(reason: String) = Result("", "", null, emptyList(), "Search failed: $reason", Status.FAILED)
 
     override fun createDeniedResult(
         originalArgs: Args,
@@ -212,9 +224,10 @@ class IntelliJSearchTool(
         return Result(
             pattern = originalArgs.pattern,
             scope = originalArgs.scope ?: "project",
-            totalMatches = 0,
+            totalMatches = null,
             matches = emptyList(),
-            output = deniedReason
+            output = deniedReason,
+            status = Status.DENIED
         )
     }
 
@@ -519,6 +532,12 @@ class IntelliJSearchTool(
     }
 
     override fun encodeResultToString(result: Result, serializer: JSONSerializer): String {
+        when (result.status) {
+            Status.TIMED_OUT -> return TIMEOUT_MESSAGE
+            Status.FAILED -> return result.output.truncateToolResult()
+            Status.DENIED -> return "Search denied. No results were obtained. Respect the current permissions."
+            Status.COMPLETE -> Unit
+        }
         val raw = result.output
         val lines = if (raw.isEmpty()) emptyList() else raw.lines()
         val limitedLines = lines.take(MAX_OUTPUT_LINES)

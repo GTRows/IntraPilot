@@ -909,6 +909,117 @@ class SkillsTest : BasePlatformTestCase() {
         assertEquals("Verified result", file.readText())
     }
 
+    fun testWritableChildBoundsCompletedEmptySearchAcrossFormatsAndFreshIds() {
+        val root = File(requireNotNull(project.basePath))
+        val file = File(root, "includes/synthetic.txt")
+        file.parentFile.mkdirs()
+        file.writeText("PrivateFixture")
+        val fs = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+        val directory = requireNotNull(fs.refreshAndFindFileByIoFile(root))
+        if (!com.intellij.openapi.roots.ProjectFileIndex.getInstance(project).isInContent(directory)) {
+            com.intellij.testFramework.PsiTestUtil.addContentRoot(myFixture.module, directory)
+        }
+        requireNotNull(fs.refreshAndFindFileByIoFile(file))
+        fun lookup(id: String, format: String = "content", term: String = "example.jsp") =
+            Message.Tool.Call(id, "IntelliJSearch",
+                """{"path":"includes","mode":"text","scope":"directory","pattern":"$term","limit":5,"outputMode":"$format"}""",
+                ResponseMetaInfo.Empty)
+        fun alternate(id: String) = Message.Tool.Call(id, "IntelliJSearch",
+            """{"limit":5,"pattern":"EXAMPLE.jsp","mode":"text","caseSensitive":false,"scope":"DIRECTORY","path":"includes/"}""",
+            ResponseMetaInfo.Empty)
+        for (continueWork in listOf(false, true)) {
+            var turns = 0
+            val output = runReview(names = setOf("read", "intellijsearch", "edit", "write", "exit"),
+                run = { child ->
+                    com.intellij.testFramework.PlatformTestUtil.waitForFuture(java.util.concurrent.CompletableFuture.supplyAsync {
+                        runBlocking { withTimeout(15_000) { child.run("Locate the synthetic template.") } }
+                    })
+                }) { turn, prompt, _ ->
+                turns++
+                val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+                when (turn) {
+                    1 -> listOf(lookup("first"), alternate("duplicate"))
+                    2 -> {
+                        assertThat(results.single().content).contains("Total matches: 0").doesNotContain("timed out")
+                        listOf(lookup("second", "count"))
+                    }
+                    3 -> {
+                        assertThat(results.last().content).contains("Total matches: 0")
+                        listOf(lookup("third", "files_with_matches"), alternate("fourth"))
+                    }
+                    4 -> {
+                        assertThat(results.last().content).contains("Skipped").doesNotContain("timed out")
+                        if (!continueWork) listOf(alternate("fifth")) else listOf(
+                            lookup("again"), lookup("changed", term = "PrivateFixture"),
+                            Message.Tool.Call("direct", "Read", """{"file_path":"includes/synthetic.txt"}""", ResponseMetaInfo.Empty)
+                        )
+                    }
+                    5 -> {
+                        assertEquals(2, results.count { it.content.contains("Total matches: 0") })
+                        if (continueWork) {
+                            assertEquals(listOf("changed", "direct"), results.takeLast(2).map { it.id })
+                            assertThat(results[results.lastIndex - 1].content).contains("Total matches: 1")
+                            assertThat(results.last().content).contains("PrivateFixture")
+                            listOf(Message.Assistant("Verified", ResponseMetaInfo.Empty))
+                        } else {
+                            assertEquals(2, results.count { it.content.contains("Skipped") })
+                            listOf(lookup("sixth"))
+                        }
+                    }
+                    else -> error("Unbounded retry")
+                }
+            }
+            assertEquals(5, turns)
+            if (continueWork) assertEquals("Verified", output)
+            else assertThat(output).startsWith("Incomplete:").doesNotContain("example.jsp", "includes", "PrivateFixture", root.path)
+        }
+    }
+
+    fun testWritableChildBoundsTimedOutSearchAndKeepsUnrelatedReads() {
+        val root = File(requireNotNull(project.basePath))
+        File(root, "webapp").mkdirs()
+        File(root, "Entry.java").writeText("class PrivateEntry {}")
+        fun lookup(id: String, explicit: Boolean) = Message.Tool.Call(id, "IntelliJSearch", if (explicit)
+            """{"mode":"text","caseSensitive":false,"scope":"directory","outputMode":"content","path":"webapp","limit":30,"pattern":"WIDGET-1.2.js"}"""
+            else """{"pattern":"widget-1.2.js","limit":30,"path":"webapp","scope":"directory","mode":"text"}""",
+            ResponseMetaInfo.Empty)
+        com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+            val output = runReview(names = setOf("read", "intellijsearch", "edit", "write", "exit"),
+                run = { child ->
+                    com.intellij.testFramework.PlatformTestUtil.waitForFuture(java.util.concurrent.CompletableFuture.supplyAsync {
+                        runBlocking { withTimeout(15_000) { child.run("Inspect the synthetic project.") } }
+                    })
+                }) { turn, prompt, _ ->
+                val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+                when (turn) {
+                    1 -> listOf(lookup("first", false), lookup("duplicate", true))
+                    2 -> {
+                        assertThat(results.single().content).contains("Search timed out").doesNotContain("Total matches")
+                        listOf(lookup("repeat", true), lookup("repeat2", false))
+                    }
+                    3 -> {
+                        assertThat(results.last().content).contains("Skipped", "unknown", "independent")
+                        listOf(lookup("again", false), reviewRead(turn))
+                    }
+                    4 -> {
+                        assertEquals(listOf("first", "repeat", "read-3"), results.map { it.id })
+                        assertThat(results.last().content).contains("PrivateEntry")
+                        listOf(lookup("retry", false))
+                    }
+                    5 -> {
+                        assertThat(results.last().content).contains("Skipped")
+                        listOf(lookup("end", true))
+                    }
+                    else -> error("Unbounded retry")
+                }
+            }
+            assertThat(output).startsWith("Incomplete:").contains("Confirmed file changes: 0")
+                .doesNotContain("PrivateEntry", "webapp", "widget", "Entry.java", root.path)
+        }
+    }
+
     fun testWritableChildStopsStagnantAndInvalidRounds() {
         File(requireNotNull(project.basePath), "Entry.java").writeText("class PrivateEntry {}")
         for (invalid in listOf(false, true)) {

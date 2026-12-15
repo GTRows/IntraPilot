@@ -17,7 +17,9 @@ AI method name suggestions are off by default. You can enable them under **Chat 
 
 Regular Chat and Agent history stays in the IDE profile or project state, depending on the feature. Temporary sessions keep their session history in memory. File changes you approve during a temporary session still apply to the project. API keys are stored with the IDE's credential store when required by a connection.
 
-If you enable collection, Usage keeps daily response counts and server-reported token totals on the workstation, grouped by model and feature. It does not store source code, prompts, responses, or credentials in the Usage ledger. The control is in **Settings > Tools > IntraPilot > Usage > Collection settings**. Disabling collection stops new records and preserves existing counts. IntraPilot does not transmit these records to the publisher.
+Local usage recording and requests for token counts in streaming responses are enabled by default in new profiles. Usage keeps daily response counts, server-reported totals, optional cached and reasoning counts, separate local estimates and matched response totals on the workstation, grouped by model and feature. It does not store source code, prompts, responses, or credentials in the Usage ledger. Recording can be turned off in **Settings > Tools > IntraPilot > Usage**. Streaming counts can be turned off under **Collection settings**. Disabling collection stops new records and preserves existing counts. IntraPilot does not transmit these records to the publisher.
+
+Regular Bitbucket reviews keep a local baseline of issue titles, paths, line numbers, revisions and submission fingerprints for re-review. Temporary reviews do not save this baseline. The review can include approved local project context and explicitly selected guidance in requests to the configured model.
 
 ## Approved services
 

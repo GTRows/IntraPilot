@@ -69,6 +69,12 @@ import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.util.StringUtil.stripThinkingBlocks
 import ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
+import ee.carlrobert.codegpt.integrations.BitbucketReviewer
+import ee.carlrobert.codegpt.integrations.ReviewCommand
+import ee.carlrobert.codegpt.integrations.ReviewProblem
+import ee.carlrobert.codegpt.integrations.IntegrationIssue
+import ee.carlrobert.codegpt.integrations.IntegrationReader
+import ee.carlrobert.codegpt.settings.models.ModelSelection
 import kotlinx.coroutines.*
 import java.awt.FlowLayout
 import java.util.*
@@ -118,6 +124,7 @@ class AgentToolWindowTabPanel(
 
     private val loadingLabel = RequestProgressLabel(AnimatedIcon.Default())
     private val tokenUsageCounterPanel = TokenUsageCounterPanel(project, sessionId)
+    private var reviewJob: Job? = null
     private var compactJob: Job? = null
     private val compactStatus = JBLabel()
     private val pinnedContextLink = ActionLink(CodeGPTBundle.get("ui.agent.pinnedContext")) { editPinnedContext() }
@@ -353,6 +360,17 @@ class AgentToolWindowTabPanel(
             OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
             return
         }
+        if (reviewJob != null) return
+        val review = try {
+            ReviewCommand.parse(message.text)
+        } catch (problem: ReviewProblem) {
+            OverlayUtil.showNotification(problem.explanation, NotificationType.WARNING)
+            return
+        }
+        if (review != null) {
+            startReview(review, selectedModel)
+            return
+        }
         compactStatus.text = ""
         clearLandingView()
         selectedModel.let {
@@ -424,7 +442,49 @@ class AgentToolWindowTabPanel(
         agentService.submitMessage(message, eventHandler, sessionId)
     }
 
+    private fun startReview(command: ReviewCommand, model: ModelSelection) {
+        if (agentSession.mode != AgentRunMode.BUILD || project.service<AgentService>().isSessionRunning(sessionId)) {
+            OverlayUtil.showNotification("Use an idle Build tab for PR reviews.", NotificationType.WARNING)
+            return
+        }
+        clearLandingView()
+        userInputPanel.setSubmitEnabled(false)
+        userInputPanel.setStopEnabled(true)
+        compactLink.isEnabled = false
+        compactStatus.text = "Reading Bitbucket PR..."
+        var result = "Review cancelled"
+        val task = backgroundScope.launch {
+            result = try {
+                BitbucketReviewer(project, model, conversation.isTemporary) { stage ->
+                    withContext(Dispatchers.EDT) { compactStatus.text = stage }
+                }.run(command)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (problem: ReviewProblem) {
+                problem.explanation
+            } catch (issue: IntegrationIssue) {
+                IntegrationReader.diagnostic(issue)
+            } catch (_: Exception) {
+                "Review stopped. Check the PR URL, permissions, size and model connection."
+            }
+        }
+        reviewJob = task
+        task.invokeOnCompletion {
+            ApplicationManager.getApplication().invokeLater {
+                if (!project.isDisposed && reviewJob === task) {
+                    reviewJob = null
+                    compactStatus.text = result
+                    compactStatus.toolTipText = result
+                    compactLink.isEnabled = true
+                    userInputPanel.setSubmitEnabled(true)
+                    userInputPanel.setStopEnabled(false)
+                }
+            }
+        }
+    }
+
     private fun handleCancel() {
+        reviewJob?.let { it.cancel(); return }
         if (agentSession.mode == AgentRunMode.PLAN) {
             planRequestId = null
             completedPlan = null

@@ -85,6 +85,14 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     private var lastToday = LocalDate.now(zone)
     private val unsubscribe: () -> Unit
     private val tokens = JBLabel()
+    private val local = JBLabel()
+    private val difference = JBLabel()
+    private val cached = JBLabel()
+    private val reasoning = JBLabel()
+    private val comparison = JBLabel()
+    private val percent = NumberFormat.getPercentInstance(DynamicBundle.getLocale()).apply {
+        maximumFractionDigits = 1
+    }
     private val responses = JBLabel()
     private val input = JBLabel()
     private val output = JBLabel()
@@ -95,7 +103,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         rowHeight = JBUI.scale(25)
         fillsViewportHeight = true
         tableHeader.reorderingAllowed = false
-        autoResizeMode = JTable.AUTO_RESIZE_ALL_COLUMNS
+        autoResizeMode = JTable.AUTO_RESIZE_OFF
     }
     private val viewChoice = controls(chartChoice, tableChoice, modelChoice, featureChoice)
     private val displayLayout = CardLayout()
@@ -130,16 +138,26 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             add(navigation)
             add(periods)
         }
-        val summary = JPanel(GridLayout(0, 2, JBUI.scale(10), JBUI.scale(8))).apply {
+        val summary = JPanel(GridLayout(0, 3, JBUI.scale(10), JBUI.scale(8))).apply {
             add(metric(CodeGPTBundle.get("ui.usage.reportedTokens"), tokens))
-            add(metric(CodeGPTBundle.get("ui.usage.completedResponses"), responses))
+            add(metric(CodeGPTBundle.get("ui.usage.local"), local))
+            add(metric(CodeGPTBundle.get("ui.usage.difference"), difference))
             add(metric(CodeGPTBundle.get("ui.usage.inputTokens"), input))
             add(metric(CodeGPTBundle.get("ui.usage.outputTokens"), output))
+            add(metric(CodeGPTBundle.get("ui.usage.completedResponses"), responses))
+            add(metric(CodeGPTBundle.get("ui.usage.cached"), cached))
+            add(metric(CodeGPTBundle.get("ui.usage.reasoning"), reasoning))
+            add(metric(CodeGPTBundle.get("ui.usage.account"), JBLabel(CodeGPTBundle.get("ui.usage.unavailable")).apply {
+                toolTipText = CodeGPTBundle.get("ui.usage.accountHelp")
+            }))
         }
         val content = JPanel(BorderLayout(0, JBUI.scale(9))).apply {
             add(JPanel(BorderLayout(0, JBUI.scale(6))).apply {
                 add(summary, BorderLayout.NORTH)
-                add(coverage, BorderLayout.CENTER)
+                add(JPanel(GridLayout(0, 1)).apply {
+                    add(coverage)
+                    add(comparison)
+                }, BorderLayout.CENTER)
                 add(viewChoice, BorderLayout.SOUTH)
             }, BorderLayout.NORTH)
             add(display, BorderLayout.CENTER)
@@ -247,6 +265,20 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             !state.tracking -> CodeGPTBundle.get("ui.usage.disabled")
             else -> CodeGPTBundle.get("ui.usage.noActivity")
         }
+        local.text = localValue(totals)
+        difference.text = differenceValue(totals)
+        cached.text = detail(totals.cachedTokens, totals.cachedResponses)
+        reasoning.text = detail(totals.reasoningTokens, totals.reasoningResponses)
+        val matched = CodeGPTBundle.get("ui.usage.matched", number.format(totals.comparedResponses),
+            number.format(totals.comparedReported), number.format(totals.comparedLocal))
+        comparison.text = matched
+        difference.toolTipText = CodeGPTBundle.get("ui.usage.differenceHelp")
+        local.toolTipText = CodeGPTBundle.get("ui.usage.responsesCounted",
+            number.format(totals.responsesWithEstimate + totals.comparedResponses), number.format(totals.responses))
+        cached.toolTipText = CodeGPTBundle.get("ui.usage.responsesCounted",
+            number.format(totals.cachedResponses), number.format(totals.responses))
+        reasoning.toolTipText = CodeGPTBundle.get("ui.usage.responsesCounted",
+            number.format(totals.reasoningResponses), number.format(totals.responses))
         responses.text = number.format(totals.responses)
         input.text = if (totals.responsesWithBreakdown > 0) number.format(totals.inputTokens) else "—"
         output.text = if (totals.responsesWithBreakdown > 0) number.format(totals.outputTokens) else "—"
@@ -268,7 +300,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             }.toMutableMap()
             val older = totals.subtract(classified)
             if (older.responses > 0) grouped.getOrPut("") { UsageDay() }.add(older)
-            updateTable(grouped.entries.sortedByDescending { it.value.totalTokens }.map {
+            updateTable(grouped.entries.sortedByDescending { it.value.chartTokens }.map {
                 it.key.ifBlank { CodeGPTBundle.get("ui.usage.notRecorded") } to it.value
             }, label)
         } else {
@@ -284,9 +316,19 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             java.time.LocalTime.now(zone).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
     }
 
+    private fun detail(value: Long, count: Long) = if (count > 0) number.format(value) else "—"
+
+    private fun localValue(entry: UsageDay) =
+        detail(entry.localTokens, entry.responsesWithEstimate + entry.comparedResponses)
+
+    private fun differenceValue(entry: UsageDay) = entry.relativeDifference?.let { percent.format(it) } ?: "—"
+
     private fun updateTable(entries: List<Pair<String, UsageDay>>, firstColumn: String) {
         table.model = object : AbstractTableModel() {
-            private val columns = listOf(firstColumn, CodeGPTBundle.get("ui.usage.reportedTokens"), CodeGPTBundle.get("ui.usage.input"), CodeGPTBundle.get("ui.usage.output"), CodeGPTBundle.get("ui.usage.responsesWithUsage"))
+            private val columns = listOf(firstColumn, CodeGPTBundle.get("ui.usage.reportedTokens"), CodeGPTBundle.get("ui.usage.input"), CodeGPTBundle.get("ui.usage.output"), CodeGPTBundle.get("ui.usage.responsesWithUsage"),
+                CodeGPTBundle.get("ui.usage.local"), CodeGPTBundle.get("ui.usage.difference"),
+                CodeGPTBundle.get("ui.usage.cached"), CodeGPTBundle.get("ui.usage.reasoning"),
+                CodeGPTBundle.get("ui.usage.pairs"))
             override fun getRowCount() = entries.size
             override fun getColumnCount() = columns.size
             override fun getColumnName(column: Int) = columns[column]
@@ -301,13 +343,22 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
                     }
                     2 -> if (entry.responsesWithBreakdown > 0) number.format(entry.inputTokens) else "—"
                     3 -> if (entry.responsesWithBreakdown > 0) number.format(entry.outputTokens) else "—"
-                    else -> number.format(entry.responsesWithUsage) + " / " + number.format(entry.responses)
+                    4 -> number.format(entry.responsesWithUsage) + " / " + number.format(entry.responses)
+                    5 -> localValue(entry)
+                    6 -> differenceValue(entry)
+                    7 -> detail(entry.cachedTokens, entry.cachedResponses)
+                    8 -> detail(entry.reasoningTokens, entry.reasoningResponses)
+                    else -> number.format(entry.comparedResponses)
                 }
             }
         }
         val numbers = DefaultTableCellRenderer().apply { horizontalAlignment = SwingConstants.RIGHT }
         for (column in 1 until table.columnCount) table.columnModel.getColumn(column).cellRenderer = numbers
-        table.columnModel.getColumn(4).preferredWidth = JBUI.scale(135)
+        val metrics = table.tableHeader.getFontMetrics(table.tableHeader.font)
+        for (column in 0 until table.columnCount) {
+            val width = metrics.stringWidth(table.getColumnName(column)) + JBUI.scale(24)
+            table.columnModel.getColumn(column).preferredWidth = maxOf(width, JBUI.scale(108))
+        }
     }
 
     private fun metric(label: String, value: JBLabel) = JPanel(BorderLayout(0, JBUI.scale(2))).apply {

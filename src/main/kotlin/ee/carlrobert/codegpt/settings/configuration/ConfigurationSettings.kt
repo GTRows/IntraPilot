@@ -59,10 +59,11 @@ class ChatCompletionSettingsState : BaseState() {
     var sendWithShiftEnter by property(false)
 }
 
-enum class InlineHelpTrigger { SELECTION_TOOLBAR, LINE_COMMENTS }
+enum class InlineHelpTrigger { OFF, SELECTION_TOOLBAR, LINE_COMMENTS }
 
 class CodeCompletionSettingsState : BaseState() {
-    var inlineHelpTrigger by enum(InlineHelpTrigger.SELECTION_TOOLBAR)
+    // A new preference requires opt-in even for profiles that previously enabled automatic comments.
+    var inlineHelpMode by enum(InlineHelpTrigger.OFF)
     var treeSitterProcessingEnabled by property(true)
     var gitDiffEnabled by property(false)
     var collectDependencyStructure by property(false)

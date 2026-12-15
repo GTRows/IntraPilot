@@ -14,11 +14,12 @@ import ee.carlrobert.codegpt.CodeGPTBundle
 
 class CodeCompletionConfigurationForm {
 
-    private val inlineHelpTrigger = ComboBox(InlineHelpTrigger.entries.toTypedArray()).apply {
-        selectedItem = service<ConfigurationSettings>().state.codeCompletionSettings.inlineHelpTrigger
+    private val inlineHelpMode = ComboBox(InlineHelpTrigger.entries.toTypedArray()).apply {
+        selectedItem = service<ConfigurationSettings>().state.codeCompletionSettings.inlineHelpMode
         renderer = SimpleListCellRenderer.create("") { trigger ->
             CodeGPTBundle.get(
                 when (trigger) {
+                    InlineHelpTrigger.OFF -> "configurationConfigurable.inlineHelp.off"
                     InlineHelpTrigger.SELECTION_TOOLBAR -> "configurationConfigurable.inlineHelp.toolbar"
                     InlineHelpTrigger.LINE_COMMENTS -> "configurationConfigurable.inlineHelp.comments"
                 }
@@ -45,7 +46,7 @@ class CodeCompletionConfigurationForm {
     fun createPanel(): DialogPanel {
         return panel {
             row(CodeGPTBundle.get("configurationConfigurable.inlineHelp.trigger")) {
-                cell(inlineHelpTrigger)
+                cell(inlineHelpMode)
                     .comment(CodeGPTBundle.get("configurationConfigurable.inlineHelp.description"))
             }
             row {
@@ -71,7 +72,7 @@ class CodeCompletionConfigurationForm {
     }
 
     fun resetForm(prevState: CodeCompletionSettingsState) {
-        inlineHelpTrigger.selectedItem = prevState.inlineHelpTrigger
+        inlineHelpMode.selectedItem = prevState.inlineHelpMode
         treeSitterProcessingCheckBox.isSelected = prevState.treeSitterProcessingEnabled
         gitDiffCheckBox.isSelected = prevState.gitDiffEnabled
         collectDependencyStructureBox.isSelected = prevState.collectDependencyStructure
@@ -80,7 +81,7 @@ class CodeCompletionConfigurationForm {
 
     fun getFormState(): CodeCompletionSettingsState {
         return CodeCompletionSettingsState().apply {
-            this.inlineHelpTrigger = this@CodeCompletionConfigurationForm.inlineHelpTrigger.item
+            this.inlineHelpMode = this@CodeCompletionConfigurationForm.inlineHelpMode.item
             this.treeSitterProcessingEnabled = treeSitterProcessingCheckBox.isSelected
             this.gitDiffEnabled = gitDiffCheckBox.isSelected
             this.collectDependencyStructure = collectDependencyStructureBox.isSelected

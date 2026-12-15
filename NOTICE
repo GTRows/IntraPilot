@@ -9,6 +9,9 @@ IntraPilot contributors updated parent search recovery, context detection,
 model server controls, localized messages, documentation and tests.
 IntraPilot contributors updated parent and child step handling, duplicate
 change prevention, completion hooks and regression tests.
+IntraPilot contributors updated prompt context selection, file lookup,
+editor behavior, inline help, project commands, search progress, encoding,
+usage reporting, Bitbucket review, localizations, tests and documentation.
 Original source: https://github.com/carlrobertoh/ProxyAI
 Upstream baseline: 21a3b291f9dbbc4f8d8788446a85d127fbdcdca0
 
@@ -118,7 +121,7 @@ keeps the current turn and completed tool response for continuation.
 Editor Autocomplete and its Git diff context require explicit opt-in for new
 connections. The distribution omits the unused Flexmark PDF converter.
 
-Inline help defaults to an explicit request from the editor selection toolbar.
+Inline help starts disabled. Users can enable the editor selection toolbar.
 Users can choose automatic suggestions while typing standalone line comments.
 
 AI method name suggestions require user opt-in and read code only from an

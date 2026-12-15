@@ -20,7 +20,7 @@ internal class SlashCommandMenu(
     private val onChoose: (Entry) -> Unit,
     private val onDismiss: () -> Unit
 ) : JPanel(BorderLayout()) {
-    data class Entry(val name: String, val skillDescription: String? = null)
+    data class Entry(val name: String, val skillDescription: String? = null, val builtIn: Boolean = false)
 
     private var loading = false
     private val hint = JBLabel().apply { border = JBUI.Borders.empty(3, 8) }
@@ -32,7 +32,7 @@ internal class SlashCommandMenu(
                 list: JList<out Entry>, value: Entry, index: Int, selected: Boolean, hasFocus: Boolean
             ) {
                 append("/" + value.name, SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES)
-                val detail = value.skillDescription?.let { CodeGPTBundle.get("ui.command.skill") + "  " + it }
+                val detail = if (value.builtIn) value.skillDescription.orEmpty() else value.skillDescription?.let { CodeGPTBundle.get("ui.command.skill") + "  " + it }
                     ?: CodeGPTBundle.get("ui.command.project")
                 append("    " + detail, SimpleTextAttributes.GRAYED_ATTRIBUTES)
             }

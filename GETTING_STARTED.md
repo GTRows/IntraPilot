@@ -24,18 +24,46 @@ in place. Edit the number at any time and click **Apply** to save it for Agent a
 
 ## Local usage
 
-In **Settings > Tools > IntraPilot > Usage**, select **Record local token usage**
-and click **Apply**. Recording is off by default and only covers future responses.
-The open view updates when a response completes. Counts are local to this IDE
-profile. The panel shows response counts even when token numbers are unavailable.
+Local recording and streaming usage requests start enabled in new profiles.
+Usage counts completed model requests across this IDE profile. A single Agent
+turn can include several requests, each with its own input context. The server
+total comes from each response or its input and output counts. Cached input
+and reasoning output are details of those counts and are never added again.
+A dash indicates missing data or an undefined percentage.
 
-For compatible streaming servers, open **Collection settings**, select **Request
-token counts in streaming responses** and apply. An explicit value for
-`stream_options.include_usage` in the connection body takes precedence.
+IntraPilot also estimates message text locally using CL100K_BASE and a
+four-token allowance per prompt message. Delta-only output uses about one
+token per four characters. Tool schemas, hidden reasoning and different
+tokenizers can cause discrepancies. The estimate is not a billing measure.
+
+Difference is (local minus server) divided by server, using only responses
+with both counts. A zero server sum has no percentage. The graph uses the
+server value when available and estimates only to fill gaps. Older records
+retain their original coverage. Account-wide usage across other clients is
+unavailable through the configured completion requests.
+
+In **Settings > Tools > IntraPilot > Usage**, clear **Record local token usage**
+and click **Apply** to stop collecting new records. For servers that reject
+streaming counts, clear **Request token counts in streaming responses** under
+**Collection settings**. An explicit value for `stream_options.include_usage` in
+the connection body takes precedence.
+
+## Adding multiple selections
+
+Select code and click its live chip above the Chat or Agent input to pin that
+snippet to the current prompt. Repeat in the same file or another file. Each
+pin keeps the selected text and line range. Remove an individual pin with its
+close button. An unpinned chip still follows the latest editor selection.
+
+Type `@` to open the categories. Files starts with open and recent files
+and their folders. Type a name or path to search the IDE index. Use at least
+two characters for a dedicated folder search.
 
 ## Inline help and Autocomplete
 
-By default, select code in the editor and click **IntraPilot** in the selection toolbar to open inline help. Enter your instructions and submit when ready. This uses the approved model selected for **Inline Edit**.
+Inline help starts **Off** on first use and on upgrade from earlier versions. This leaves Chat, Agent, saved connections and model choices intact. To opt in, open **Chat and Editor > Code Completion > Inline help trigger**.
+
+For manual help, choose **Selection toolbar (manual)**. Select code in the editor and click **IntraPilot** in the selection toolbar. Enter your instructions and submit when ready. This uses the approved model selected for **Inline Edit**.
 
 To use automatic suggestions, choose **Standalone line comments (automatic)** under **Chat and Editor → Code Completion → Inline help trigger**. In the connection's **Code Completions** tab, configure the approved endpoint and `model` request field, and enable code completions. For a Chat Completions endpoint, select **Chat-based FIM**. Save the connection, then select the model under **Models → Autocomplete**.
 
@@ -53,6 +81,11 @@ then click a row or use Up/Down and Tab or Enter. Esc closes the list.
 Choosing a skill inserts its name with a space for your instructions.
 Choosing a project command expands its template into an editable draft and
 asks for arguments if needed. Neither action sends a message.
+
+Commands must be regular local files of at most 32 KiB (32,768 bytes).
+UTF-8 with or without a leading byte order mark is supported. Tabs and
+line breaks are allowed. A failed read leaves the draft intact. If a file
+changed during loading, finish saving and select it again from the slash menu.
 
 ## Read-only Agent planning
 
@@ -137,6 +170,19 @@ Leave the repository or space key blank to use the resources available to your t
 Enable Read for the integration in Connections. Paste a supported HTTPS link into Agent and send your question. IntraPilot reads the resource and supplies the result to the selected approved model before it responds. For a long URL, paste the link by itself and type your question separately in the same message. Chat still lets you preview the content before attaching it.
 
 Agent recognizes Confluence page links, Bitbucket and GitHub Enterprise pull requests, and GitLab merge requests within configured scopes. Submit up to eight distinct links per message. Links in a retrieved page are not followed automatically. To read another page, send its link in your own message.
+
+## Reviewing a Bitbucket pull request
+
+1. In a trusted project, enable **Bitbucket**, **Read** and **Diff** in **Connections > Internal Integrations**. Comment permission is optional. Use an approved internal model in Agent Build.
+2. Open **Settings > Tools > IntraPilot > PR Reviewer**. Choose a depth, response language, severity levels and comment templates. Keep the mandatory template fields. Custom mode requires review criteria.
+3. To include local guidance, enter a project-relative folder such as `docs/knowledge`. In its `INDEX.md`, link relevant pages using Markdown, for example `[Controller conventions](web/controller.md)`. The reviewer uses a bounded index excerpt and up to three matching pages. Only authorized local files qualify. No directory is built in.
+4. In an idle Agent Build tab, type `/review-pr` followed by an approved Bitbucket PR URL. Optionally add one approved Confluence page URL after it. The reviewer does not follow links in retrieved content. Only the supplied URLs and reviewer context are used. Attachments and previous chat messages are not included.
+5. Inspect the highlighted added or removed lines, the local coverage report and the proposed comments. Edit drafts or deselect individual comments. Check the final summary separately. Each post requires its own confirmation and a fresh PR check. Inline comments go first and the summary goes last. No branch checkout, code edit, merge, approval or change request is made. "Changes requested" is advisory text.
+6. Run `/re-review` with the same PR URL after a push. Include the optional specification URL again if needed. Review prior findings, possible fixes with evidence and unverified items. Missing findings are not automatically counted as fixed. Both commands use a prior local baseline when available. The reviewer suppresses previously submitted findings it recognizes and the same summary revision. It does not read other reviewers' threads. Check Bitbucket manually after uncertain delivery.
+
+Quick reviews use the PR data without local files. Standard adds changed source excerpts and optional related files. Deep and Custom can also use the IntelliJ Java reference index. Use the PR source commit in a single matching local Git checkout. Unavailable, modified or excluded files can reduce coverage. A separate, tool-free model pass can check proposed findings. Both passes use the selected Agent model. The plugin accepts at most 256 KiB per integration response, reviews up to 16 text sections and marks unsupported or skipped sections. A review is not a guarantee of correctness.
+
+Regular reviews keep a local, non-roaming baseline of up to 80 issues per PR, including titles, relative paths, line numbers, revision and submission fingerprints. Temporary Agent reviews are preview-only and do not save a baseline. Review settings are local to the IDE and project. No project files are created.
 
 ## Opening a pull or merge request
 
