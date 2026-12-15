@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-16
+
+### Improved
+
+- Detect limit checks the approved model catalog and recognizes more server responses.
+- If the server reports a context error without a number, IntraPilot tests common window sizes and checks the boundary with a longer prompt.
+- When only a tested input count is available, IntraPilot shows it separately and preserves the existing setting. Probes use synthetic text and can consume gateway quota.
+
 ## [0.1.22] - 2026-12-16
 
 ### Fixed
@@ -35,132 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.19] - 2026-12-15
 
-### Changed
-
-- Click a code selection chip to pin that snippet to the current Chat or Agent prompt. Add more ranges from the same file or different files and remove each pin independently.
-- The @ picker uses indexed IntelliJ file and folder lookup. It no longer walks all project content to build folder suggestions. Prompt lookups discard stale results and defer layout during bulk edits.
-- Inline help now starts off, including after upgrading from older trigger settings. To enable it, go to Chat and Editor > Code Completion and choose the selection toolbar or standalone comments.
-- Review and re-review Bitbucket pull requests with /review-pr. Inspect drafts on changed lines and a separate summary. Posting requires explicit confirmation.
-- Usage refreshes after completed responses. Local recording and streaming token requests start enabled for new profiles. Reported counts and local estimates are distinguished. Existing saved choices are retained.
-- Improve project command errors, distinguish search timeouts from empty results and limit repeated searches. Keep the original encoding when editing legacy files.
-
-## [0.1.12] - 2026-12-15
-
-### Fixed
-
-- Long Agent runs and write-capable subagents now finish with an incomplete status before reaching the step limit. The status includes tool result and confirmed file change counts.
-- Stop after four consecutive tool rounds without progress. Skip duplicate file changes in a batch and avoid repeating the last confirmed change for a file.
-- Preserve paired tool results, cancellation and approval checks. An internal link read can still receive a final answer when no further tools can run.
-
-## [0.1.11] - 2026-12-14
-
-### Changed
-
-- In Model Server, click Detect limit to fill the editable context length for the saved chat model. Load Models no longer changes this value.
-- Use the approved catalog first. If needed, send one short synthetic streaming probe to the approved chat endpoint. A high output ceiling may reserve gateway quota. Keep the current limit when the server does not report a clear value.
-- Give Agent up to two opportunities per turn to move past repeated searches, use known files or continue independent tasks. The final stop message no longer includes raw tool excerpts or paths.
-
-## [0.1.10] - 2026-12-14
-
-### Changed
-
-- Keep chat permissions on the same line as Accept and Reject when space allows. Narrow panels wrap them onto the next line.
-- Collapse the Changes list in Agent and keep the file count visible as changes arrive.
-- Stop repeated searches when the same query returns unchanged results. Keep partial findings and allow fresh searches after edits.
-- Show a safe correction for incomplete Edit requests without modifying files or breaking the tool card.
-- Run up to eight read-only subagent calls per batch and report any omitted requests so the agent can ask for the rest.
-
-## [0.1.9] - 2026-12-14
-
-### Changed
-
-- Follow subagent activity and stop an individual task without cancelling the parent conversation.
-- Set project tool preferences and reuse supported approvals within a chat. Pull requests and comments still require individual confirmation.
-- Type / to discover commands and filter Agent skills in the prompt field.
-- See Usage refresh after each completed response when local tracking is enabled. Missing token reports are identified separately.
-- Keep partial findings when read-only helpers reach their limits or repeat the same work. This also applies to custom and general-purpose read-only profiles.
-- Handle whole-number decimal line ranges and invalid task, search and diagnostics arguments more reliably.
-
-## [0.1.8] - 2026-12-14
-
-### Changed
-
-- Agent and Plan automatically read optional instructions from AGENTS.md at the project root. Both work without the file. Initialize Project preserves an existing file.
-- Manage project settings and subagents in .intrapilot/settings.json and skills in .intrapilot/skills/. Existing .agents/skills/ and .intrapilot/commands/ remain supported.
-- If native settings are absent, existing legacy settings are read without modifying the original file. Review the migration guide before moving project instructions or skills.
-
-## [0.1.7] - 2026-12-14
-
-### Changed
-
-- In Agent, send supported internal links to read permitted Confluence pages and code reviews before the model answers. Chat keeps the preview step.
-- Preserve paragraph and table boundaries in Confluence text and keep long standalone links visible in the Agent input.
-- In Build mode, propose a pull or merge request between existing remote branches or post a review comment. Each action requires its own confirmation. No push, merge, review approval or branch deletion.
-- Control creation and comments separately in Connections. Managed integrations also require explicit reviewActions grants.
-
-## [0.1.6] - 2026-12-14
-
-### Fixed
-
-- Accept lowercase task statuses from the model in both regular and temporary Agents.
-- Restore syntax highlighting in Agent change previews, tool history and undo comparisons for recognized file types.
-- Navigate from an approved edit to its first changed line and column. Show Windows file names correctly.
-- Release temporary editors after file decisions and keep pending questions visible while file approvals wait.
-- Use consistent inline review buttons and show shortcut labels only for mapped single-stroke shortcuts.
-
-## [0.1.5] - 2026-12-14
-
-### Fixed
-
-- Keep selected code and included files with follow-up Agent instructions, including queued requests after automatic compaction.
-- Release temporary code block editors when replaced or closed.
-- Restore file and folder attachments and the original selected lines when editing an Agent prompt in the current session.
-
-### Changed
-
-- Preview up to eight distinct supported internal links together in Chat and Agent before attaching the results. This covers Confluence pages, Bitbucket and GitHub Enterprise pull requests and GitLab merge requests.
-- The existing server, scope, credential and read permission checks still apply. No general web access is added.
-
-## [0.1.4] - 2026-12-14
-
-### Fixed
-
-- Use the IntelliJ file encoding for Agent reads, text search, approved edits and rollback. Target selected line ranges and Java method declarations.
-- Preserve the Agent draft when a model is missing, tolerate older service settings and handle task updates without a title.
-
-### Changed
-
-- Bitbucket and Confluence support direct HTTPS server and token setup with optional repository and space restrictions. Existing managed policies take precedence.
-- Choose read, search and diff permissions separately where applicable. Find Bitbucket repositories from matching Git remotes, PR links or a repository search.
-
-## [0.1.3] - 2026-12-12
-
-### Changed
-
-- Interactive model connections use IntelliJ IDEA server certificate settings. Headless connections retain strict certificate validation.
-- Verify the requested hostname independently of the IDE trust decision. Automatic acceptance of untrusted certificates in the IDE still weakens protection against impersonation.
-
-## [0.1.2] - 2026-12-12
-
-### Fixed
-
-- Include trusted IntelliJ IDEA certificates when validating internal model connections.
-- Test the configured Chat Completions route with a minimal request and report the failure category without displaying secrets.
-- Save new local model registrations only after a valid reply.
-
-## [0.1.1] - 2026-12-12
-
-- Support direct setup of private model servers in profiles without a managed policy.
-
-## [0.1.0]
-
 ### Added
 
 - Connect Chat, Agent, and editor autocomplete to approved organization-hosted models.
 - Read and search project files, review edit previews, and approve changes in the IDE.
 - Use local Skills and delegate read-only investigation to Explorer.
 - Display model request progress and elapsed time in supported editor and tool-window workflows.
-- Open inline help from the selection toolbar by default, with automatic suggestions in standalone line comments available as an option.
+- Inline help starts disabled. Enable the selection toolbar or suggestions in standalone comments in Chat and Editor settings.
 
 ### Fixed
 
@@ -1039,7 +928,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Three new providers - **Ollama**, **Google** and **CodeGPT** ðŸš€ðŸš€ðŸš€
+- Three new providers - **Ollama**, **Google** and **CodeGPT** 🚀🚀🚀
 - OpenAI GPT-4o model (#547)
 - New provider configuration user interface (#538)
 - Support Phi-3 Mini, CodeGemma and CodeQwen1.5 models (#516, #524, #525, #527)

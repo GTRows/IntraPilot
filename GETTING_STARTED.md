@@ -12,12 +12,17 @@ IntraPilot requires IntelliJ IDEA 2026.1 and an approved, organization-hosted Op
 ### Context length
 
 After **Apply** and **Test Connection**, click **Detect limit** next to the editable context length.
-IntraPilot checks the approved catalog when one is available. If needed, it sends one
-short synthetic streaming request to the saved chat endpoint with a high output ceiling
-(262,145 tokens) to request context validation. The client stops an accepted stream
-immediately. A gateway may still reserve quota or count this request. No project text is sent.
-Only an explicit server limit fills the field. If unavailable, the previous value stays
-in place. Edit the number at any time and click **Apply** to save it for Agent and Chat.
+IntraPilot checks the approved catalog first. If needed, it tests the saved chat endpoint
+with synthetic requests only. The first request asks the server to validate a 262,145-token
+output ceiling. If the server rejects the context without reporting a number, IntraPilot
+uses its input token count to narrow down common window sizes. It checks the boundary
+with one more output token and a longer input before filling the field.
+If the server accepts the ceiling or restricts output separately, two one-token responses
+can test inputs with up to 8,192 repetitions of a short marker. The largest reported
+input count is shown separately and never replaces the maximum.
+Detection stops within 20 seconds or nine chat requests. Cancel stops the check.
+The gateway may reserve quota or charge for probes. No project text is sent.
+Edit the result at any time and click **Apply** to save it for Agent and Chat.
 **Load Models** only lists models.
 
 ## Local usage

@@ -24,6 +24,7 @@ import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.agent.clients.ContextDetection
 import ee.carlrobert.codegpt.agent.clients.ModelDiscovery
 import ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile
 import ee.carlrobert.codegpt.settings.service.custom.DetectedModelContext
@@ -65,10 +66,10 @@ import java.net.URL
 import javax.swing.*
 import javax.swing.event.DocumentEvent
 
-class CustomServiceForm(
+class CustomServiceForm internal constructor(
     private val service: CustomServicesSettings,
     private val coroutineScope: CoroutineScope,
-    private val detectLimit: suspend (String, String, String) -> Long? = ModelDiscovery::detectContext
+    private val detectLimit: suspend (String, String, String) -> ContextDetection = ModelDiscovery::detectContext
 ) {
 
     private var savedFormState = service.state.mapToData()
@@ -569,7 +570,8 @@ class CustomServiceForm(
         detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.detecting")
         detection = coroutineScope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
             try {
-                val tokens = detectLimit(id, endpoint, model)
+                val result = detectLimit(id, endpoint, model)
+                val tokens = result.limit
                 ensureActive()
                 if (!isSavedChatConnection(id, endpoint, model) || getSelectedServiceId() != id ||
                     chatCompletionsForm.url.trim() != endpoint || chatCompletionsForm.modelId != model) return@launch
@@ -577,6 +579,8 @@ class CustomServiceForm(
                     detectedContext = DetectedModelContext(endpoint, model, tokens)
                     useDetectedContext = true
                     displayContext()
+                } else if (result.minimum != null) {
+                    detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.minimum", result.minimum.toString())
                 } else {
                     detectedContextStatus.text = CodeGPTBundle.get("ui.connection.context.undetected")
                 }

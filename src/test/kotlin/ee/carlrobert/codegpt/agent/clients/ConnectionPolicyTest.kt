@@ -10,6 +10,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import ai.koog.http.client.KoogHttpClientException
+import ee.carlrobert.codegpt.agent.clients.ModelDiscovery.Probe
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.coroutines.EmptyCoroutineContext
@@ -226,19 +227,104 @@ class ConnectionPolicyTest {
         assertNull(ModelDiscovery.probeLimit(ByteArray(16_385)))
     }
 
+    @Test fun contextValidationChecksBothSidesAndChangesInput() {
+        kotlinx.coroutines.runBlocking {
+            for (window in listOf(2048, 12288, 32768, 65536, 128000, 131072, 262144, 50000)) {
+                val calls = mutableListOf<Pair<Int, Int>>()
+                val measured = ModelDiscovery.measureContext { output, padding ->
+                    calls += output to padding
+                    val input = 17L + padding
+                    if (input + output > window) Probe.ContextExceeded else Probe.Accepted(if (output == 1) input else null)
+                }
+                assertTrue(calls.size <= 9)
+                if (window == 50000) {
+                    assertNull(measured.limit)
+                } else {
+                    assertEquals(window.toLong(), measured.limit)
+                    assertTrue((window - 17 to 0) in calls)
+                    assertTrue((window - 16 to 0) in calls)
+                    assertTrue((window - 17 to 64) in calls)
+                }
+            }
+            val outputOnly = ModelDiscovery.measureContext { output, _ ->
+                if (output > 8192 - 17) Probe.ContextExceeded else Probe.Accepted(17)
+            }
+            assertNull(outputOnly.limit)
+        }
+    }
+
+    @Test fun contextSilentClampShowsOnlyMeasuredInputsAndStopsOnErrors() {
+        kotlinx.coroutines.runBlocking {
+            val approval = ConnectionPolicy.parse(policy(), "synthetic-service", url)
+            val calls = mutableListOf<Pair<Int, Int>>()
+            val measured = ModelDiscovery.measureContext { output, padding ->
+                calls += output to padding
+                val body = ModelDiscovery.probeBody("synthetic-model", output, padding)
+                assertEquals(body, approval.validateRequest("POST", url, body.toByteArray()))
+                assertTrue(body.length < 17000)
+                if (padding > 0) assertTrue(body.contains("\"max_tokens\":1") && body.contains("\"stream\":false"))
+                Probe.Accepted(13L + padding)
+            }
+            assertEquals(listOf(262145 to 0, 1 to 2048, 1 to 8192), calls)
+            assertNull(measured.limit)
+            assertEquals(8205L, measured.minimum)
+            val smaller = ModelDiscovery.measureContext { output, padding ->
+                if (output > 1) Probe.OutputRestricted
+                else if (padding == 8192) Probe.Reported(4096) else Probe.Accepted(2060)
+            }
+            assertEquals(4096L, smaller.limit)
+            for (first in listOf(Probe.Unknown, Probe.Reported(24576))) {
+                var count = 0
+                val result = ModelDiscovery.measureContext { _, _ -> count++; first }
+                assertEquals(1, count)
+                assertEquals((first as? Probe.Reported)?.limit, result.limit)
+            }
+            var attempts = 0
+            val failure = runCatching {
+                ModelDiscovery.measureContext { _, _ ->
+                    if (++attempts == 1) Probe.ContextExceeded else throw ModelCatalogHttpError(429)
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is ModelCatalogHttpError)
+            assertEquals(2, attempts)
+            attempts = 0
+            val cancelled = runCatching {
+                ModelDiscovery.measureContext { _, _ ->
+                    if (++attempts == 1) Probe.ContextExceeded else throw kotlinx.coroutines.CancellationException()
+                }
+            }.exceptionOrNull()
+            assertTrue(cancelled is kotlinx.coroutines.CancellationException)
+            assertEquals(2, attempts)
+        }
+    }
+
+    @Test fun contextProbeDistinguishesGatewayErrorsFromModelTextAndOutputCaps() {
+        fun probe(json: String, status: Int = 400) = ModelDiscovery.parseProbe(status, json.toByteArray())
+        assertEquals(Probe.Reported(32768), probe("""{"error":{"message":"{\"error\":{\"max_context_length\":32768}}"}}"""))
+        assertEquals(Probe.Reported(65536), probe("""{"error":{"message":"maximum context window is 65536 tokens"}}""", 200))
+        assertEquals(Probe.ContextExceeded, probe("""{"error":{"code":"context_length_exceeded"}}"""))
+        assertEquals(Probe.Reported(8192), probe("""{"error":{"n_ctx":8192,"n_prompt_tokens":8201}}"""))
+        assertEquals(Probe.Unknown, probe("""{"error":{"n_ctx":8192}}"""))
+        assertEquals(Probe.OutputRestricted, probe("""{"error":{"message":"max_tokens cannot exceed 4096"}}"""))
+        assertEquals(Probe.Unknown, probe("""{"error":{"message":"request rejected"}}"""))
+        assertEquals(Probe.Unknown, probe("""{"error":{"message":"max_model_len=8192","context_window":4096}}"""))
+        assertEquals(Probe.Accepted(57), probe("""{"choices":[{"message":{"content":"max_model_len=999"}}],"usage":{"prompt_tokens":57}}""", 200))
+        assertEquals(Probe.Unknown, probe("""{"usage":{"prompt_tokens":123}}""", 200))
+    }
+
     @Test fun contextLookupStopsAtFirstSupportedAnswerAndHonorsDeniedCatalog() {
         kotlinx.coroutines.runBlocking {
             var probes = 0
-            suspend fun probe(): Long { probes++; return 8_192L }
+            suspend fun probe(): ContextDetection { probes++; return ContextDetection(8_192L) }
             assertEquals(12_288L, ModelDiscovery.resolveContext("a", true,
-                { listOf(CatalogModel("a", 12_288L)) }, ::probe))
+                { listOf(CatalogModel("a", 12_288L)) }, ::probe).limit)
             assertEquals(0, probes)
             assertEquals(8_192L, ModelDiscovery.resolveContext("a", false,
-                { error("Catalog not approved") }, ::probe))
+                { error("Catalog not approved") }, ::probe).limit)
             assertEquals(8_192L, ModelDiscovery.resolveContext("a", true,
-                { listOf(CatalogModel("b", 65_536L), CatalogModel("a", null)) }, ::probe))
+                { listOf(CatalogModel("b", 65_536L), CatalogModel("a", null)) }, ::probe).limit)
             assertEquals(8_192L, ModelDiscovery.resolveContext("a", true,
-                { throw ModelCatalogHttpError(404) }, ::probe))
+                { throw ModelCatalogHttpError(404) }, ::probe).limit)
             val failure = runCatching { ModelDiscovery.resolveContext("a", true,
                 { throw ModelCatalogHttpError(403) }, ::probe) }.exceptionOrNull()
             assertTrue(failure is ModelCatalogHttpError)

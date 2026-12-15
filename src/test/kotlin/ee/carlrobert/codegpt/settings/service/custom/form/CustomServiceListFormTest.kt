@@ -2,6 +2,7 @@
 
 package ee.carlrobert.codegpt.settings.service.custom.form
 
+import ee.carlrobert.codegpt.agent.clients.ContextDetection
 import com.intellij.openapi.components.service
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -385,7 +386,7 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             chatCompletionSettings.body["model"] = "approved-a"
         }
         var requests = 0
-        var reply = CompletableDeferred<Long?>()
+        var reply = CompletableDeferred<ContextDetection>()
         val form = CustomServiceForm(settings, scope) { id, url, model ->
             assertEquals(saved.id, id)
             assertEquals(endpoint, url)
@@ -406,7 +407,7 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             button.doClick(0)
             drain()
             assertEquals("Cancel", button.text)
-            reply.complete(12_288L)
+            reply.complete(ContextDetection(12_288L))
             drain()
             assertEquals("Detect limit", button.text)
             assertEquals(12_288L, spinner.value)
@@ -430,23 +431,31 @@ class CustomServiceListFormTest : BasePlatformTestCase() {
             reply = CompletableDeferred()
             button.doClick(0)
             drain()
-            reply.complete(null)
+            reply.complete(ContextDetection(minimum = 8201L))
+            drain()
+            assertEquals(12_288L, spinner.value)
+            assertTrue(ui.filter(javax.swing.JLabel::class.java).any { it.text?.contains("8201 input tokens") == true })
+            assertFalse(form.isModified())
+            reply = CompletableDeferred()
+            button.doClick(0)
+            drain()
+            reply.complete(ContextDetection())
             drain()
             assertEquals(12_288L, spinner.value)
             reply = CompletableDeferred()
             button.doClick(0)
             drain()
             button.doClick(0)
-            reply.complete(16_384L)
+            reply.complete(ContextDetection(16_384L))
             drain()
             assertEquals(12_288L, spinner.value)
             reply = CompletableDeferred()
             button.doClick(0)
             drain()
             spinner.value = 10_240L
-            reply.complete(65_536L)
+            reply.complete(ContextDetection(65_536L))
             drain()
-            assertEquals(4, requests)
+            assertEquals(5, requests)
             assertEquals(10_240L, spinner.value)
             form.applyChanges()
             form.resetForm()

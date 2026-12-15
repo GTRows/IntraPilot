@@ -135,3 +135,6 @@ records with no recorded hour from hourly activity.
 
 IntraPilot 0.1.22 adds explicit previews for nested folder creation, improves
 Write failure recovery and handles cancelled HTTP session shutdown diagnostics.
+
+IntraPilot 0.1.23 updates model context detection, settings feedback,
+localized messages, setup instructions and regression coverage.
