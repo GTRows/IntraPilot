@@ -1,13 +1,22 @@
 package ee.carlrobert.codegpt.agent
 
+import ai.koog.agents.core.agent.context.AIAgentContext
+import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.environment.ToolResultKind
+import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
+import ai.koog.serialization.JSONObject
+import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
+import ee.carlrobert.codegpt.agent.tools.WriteTool
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.security.MessageDigest
 
 internal class ExploreBudget {
     private val requested = mutableSetOf<Pair<String, JsonObject>>()
@@ -134,5 +143,94 @@ internal class ExploreBudget {
             }
         }
         return listOf(Message.Assistant(report, ResponseMetaInfo.Empty))
+    }
+}
+
+internal class ToolRunProgress {
+    private val seen = linkedSetOf<String>()
+    private val applied = mutableMapOf<String, String>()
+    private var staleRounds = 0
+    private var resultsReceived = 0
+    private var confirmedChanges = 0
+
+    fun newInput() {
+        seen.clear()
+        staleRounds = 0
+    }
+
+    private fun digest(text: String) = java.util.HexFormat.of().formatHex(
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+    )
+
+    private fun mutation(call: Message.Tool.Call): Pair<String, String>? {
+        if (call.tool != EditTool.NAME && call.tool != WriteTool.NAME) return null
+        return when (val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content)) {
+            is EditTool.Args -> digest(args.filePath) to digest(Json.encodeToString(EditTool.Args.serializer(), args.copy(shortDescription = "")))
+            is WriteTool.Args -> digest(args.filePath) to digest("Write:" + args.content)
+            else -> null
+        }
+    }
+
+    suspend fun execute(
+        environment: AIAgentEnvironment,
+        calls: List<Message.Tool.Call>
+    ): List<ReceivedToolResult> {
+        currentCoroutineContext().ensureActive()
+        val mutations = calls.map(::mutation)
+        val batch = mutableSetOf<Pair<String, String>>()
+        val skipped = mutations.map { key ->
+            key != null && (applied[key.first] == key.second || !batch.add(key))
+        }
+        val pending = calls.filterIndexed { index, _ -> !skipped[index] }
+        val executed = if (pending.isEmpty()) emptyList() else environment.executeCheckedTools(pending)
+        currentCoroutineContext().ensureActive()
+        val remaining = executed.iterator()
+        var progress = false
+        val results = calls.mapIndexed { index, call ->
+            if (skipped[index]) {
+                val hint = "Skipped duplicate file change. Check the existing result and do not repeat it."
+                val empty = JSONObject(emptyMap())
+                return@mapIndexed ReceivedToolResult(call.id, call.tool, empty, call.tool, hint,
+                    ToolResultKind.ValidationError(AIAgentError("Duplicate change", hint, "")), empty)
+            }
+            val result = remaining.next()
+            val key = mutations[index]
+            if (result.resultKind is ToolResultKind.Success) {
+                if (key != null) {
+                    when (result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }) {
+                        is EditTool.Result.Success, is WriteTool.Result.Success -> {
+                            applied[key.first] = key.second
+                            confirmedChanges++
+                            newInput()
+                            progress = true
+                        }
+                    }
+                } else {
+                    val fingerprint = call.tool + ":" + digest(call.content) + digest(result.content)
+                    if (seen.add(fingerprint)) progress = true
+                    if (seen.size > 256) seen.remove(seen.first())
+                }
+            }
+            result
+        }
+        staleRounds = if (progress) 0 else staleRounds + 1
+        return results
+    }
+
+    suspend fun finish(context: AIAgentContext, resultCount: Int): Message.Assistant? {
+        currentCoroutineContext().ensureActive()
+        resultsReceived += resultCount
+        // Another batch needs both execute and send-results nodes, then a finish node.
+        val remaining = context.config.maxAgentIterations - context.stateManager.withStateLock { it.iterations }
+        val reason = when {
+            remaining <= 4 -> "step budget reached"
+            staleRounds >= 4 -> "repeated tools made no progress"
+            else -> return null
+        }
+        return Message.Assistant(
+            "Incomplete: $reason. Tool results: $resultsReceived. Confirmed file changes: $confirmedChanges. " +
+                "Check existing results before continuing only unresolved items. Do not replay changes or restart discovery.",
+            ResponseMetaInfo.Empty
+        )
     }
 }

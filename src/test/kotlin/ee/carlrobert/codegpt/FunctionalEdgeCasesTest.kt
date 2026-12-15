@@ -2456,7 +2456,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     }
 
     private fun captureAgentTurn(
-        input: MessageWithContext, resume: Boolean = true, linkReader: ReadInternalLinksTool? = null
+        input: MessageWithContext, resume: Boolean = true, linkReader: ReadInternalLinksTool? = null,
+        requestAnotherTool: Boolean = false
     ): List<PromptMessage> {
         val session = "selection-continuation-fixture"
         val continuations = java.util.concurrent.ConcurrentHashMap<String, PendingRunContinuation>()
@@ -2470,6 +2471,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val executor = object : PromptExecutor() {
             override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): List<PromptMessage.Response> {
                 requests += prompt
+                if (requestAnotherTool) return listOf(searchCall("late"))
                 return listOf(PromptMessage.Assistant("Finished.", ResponseMetaInfo.Empty))
             }
             override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
@@ -2516,7 +2518,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
         val agent = runBlocking { service.createAgent() }
         try {
-            runBlocking { withTimeout(15_000) { agent.run(input) } }
+            val output = runBlocking { withTimeout(15_000) { agent.run(input) } }
+            if (requestAnotherTool) assertThat(output).startsWith("Incomplete: step budget")
+            else assertEquals("Finished.", output)
         } finally {
             runBlocking { agent.close() }
         }
@@ -2525,7 +2529,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     private fun runParentFixture(
         approve: (String) -> Boolean = { error("Unexpected edit approval") },
-        respond: (Int, Prompt) -> List<PromptMessage.Response>
+        maxSteps: Int = 20,
+        respond: suspend (Int, Prompt) -> List<PromptMessage.Response>
     ): String {
         val session = "guard-fixture-" + java.util.UUID.randomUUID()
         val model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
@@ -2554,7 +2559,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             ),
             agentConfig = AIAgentConfig(
                 prompt = prompt("guard-fixture") { system("Inspect the synthetic example.") },
-                model = model, maxAgentIterations = 20, serializer = koogJsonSerializer
+                model = model, maxAgentIterations = maxSteps, serializer = koogJsonSerializer
             ),
             toolRegistry = ToolRegistry {
                 tool(IntelliJSearchTool(project, session, hooks))
@@ -2587,6 +2592,89 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     private fun searchCall(id: String, term: String = "widget", directory: String = "webapp", extra: String = "") =
         PromptMessage.Tool.Call(id, "IntelliJSearch",
             """{"pattern":"$term","path":"$directory","scope":"directory","mode":"text"$extra}""", ResponseMetaInfo.Empty)
+
+    fun testParentFinalLinkAnswerCannotStartMoreTools() {
+        val entry = service<ee.carlrobert.codegpt.integrations.IntegrationSettings>().state.confluence
+        val previous = entry.snapshot()
+        val base = "https://fixture.internal.example/wiki"
+        try {
+            entry.set(IntegrationConnection(true, base, "TEAM"))
+            val message = MessageWithContext("$base/spaces/TEAM/pages/42/Example")
+            message.submittedLinks = IntegrationReader.agentLinks(message.text)
+            val reader = ReadInternalLinksTool(project, "final-link", HookManager(project)) { "Synthetic notes" }
+            val messages = captureAgentTurn(message, false, reader, requestAnotherTool = true)
+            assertEquals("ReadInternalLinks", messages.filterIsInstance<PromptMessage.Tool.Call>().single().tool)
+            assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content).contains("Synthetic notes")
+        } finally {
+            entry.set(previous)
+        }
+    }
+
+    fun testParentLongProductiveRunStopsBeforeHardLimit() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "steps/book.txt", (1..140).joinToString("\n") { "PRIVATE_$it" })
+        var requests = 0
+        val output = runParentFixture(maxSteps = 250) { turn, prompt ->
+            requests++
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            if (turn > 1) assertThat(results.last().content).contains("PRIVATE_" + (turn - 1))
+            listOf(PromptMessage.Tool.Call("page-$turn", "Read",
+                """{"file_path":"steps/book.txt","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
+        }
+        assertThat(requests).isBetween(120, 124)
+        assertThat(output).startsWith("Incomplete: step budget").contains("Tool results: $requests.")
+            .doesNotContain("book.txt", "PRIVATE_", requireNotNull(project.basePath))
+    }
+
+    fun testParentRepeatedChangeIsNotReplayedAndReadsStayPaired() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "steps/example.md", "before")
+        var approvals = 0
+        val output = runParentFixture(approve = { approvals++; true }) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            fun edit() = PromptMessage.Tool.Call("e-$turn", "Edit",
+                """{"file_path":"steps/example.md","old_string":"before","new_string":"before updated","short_description":"Test $turn"}""",
+                ResponseMetaInfo.Empty)
+            val read = PromptMessage.Tool.Call("r-$turn", "Read",
+                """{"file_path":"steps/example.md"}""", ResponseMetaInfo.Empty)
+            when (turn) {
+                1 -> listOf(edit())
+                2 -> listOf(edit(), read)
+                else -> {
+                    assertThat(results[1].content).contains("Skipped duplicate")
+                    assertThat(results.last().content).contains("before updated")
+                    listOf(read)
+                }
+            }
+        }
+        assertEquals(1, approvals)
+        assertEquals("before updated", Files.readString(root.resolve("steps/example.md")))
+        assertThat(output).startsWith("Incomplete: repeated tools").contains("Confirmed file changes: 1.")
+            .doesNotContain("example.md", "before updated", "updated")
+    }
+
+    fun testParentCancellationBeforeProposedChangeIsPropagated() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "steps/cancel.txt", "before")
+        var approvals = 0
+        val failure = runCatching {
+            runParentFixture(approve = { approvals++; true }) { turn, _ ->
+                if (turn == 1) listOf(PromptMessage.Tool.Call("r", "Read",
+                    """{"file_path":"steps/cancel.txt"}""", ResponseMetaInfo.Empty))
+                else {
+                    kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.cancel()
+                    listOf(PromptMessage.Tool.Call("e", "Edit",
+                        """{"file_path":"steps/cancel.txt","old_string":"before","new_string":"after","short_description":"Test"}""",
+                        ResponseMetaInfo.Empty))
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(generateSequence(failure) { it.cause }.any { it is java.util.concurrent.CancellationException })
+        assertEquals(0, approvals)
+        assertEquals("before", Files.readString(root.resolve("steps/cancel.txt")))
+    }
 
     fun testParentSkipsRepeatedSearchAndContinuesWithKnownFile() {
         addSearchFile(useSearchContentRoot(), "known-file/example.txt", "initial finding")

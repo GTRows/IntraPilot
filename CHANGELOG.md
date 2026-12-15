@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-15
+
+### Fixed
+
+- Long Agent runs and write-capable subagents now finish with an incomplete status before reaching the step limit. The status includes tool result and confirmed file change counts.
+- Stop after four consecutive tool rounds without progress. Skip duplicate file changes in a batch and avoid repeating the last confirmed change for a file.
+- Preserve paired tool results, cancellation and approval checks. An internal link read can still receive a final answer when no further tools can run.
+
 ## [0.1.11] - 2026-12-14
 
 ### Changed

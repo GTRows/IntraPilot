@@ -718,6 +718,7 @@ class SkillsTest : BasePlatformTestCase() {
     private fun runReview(
         general: Boolean = false,
         names: Set<String> = reviewTools,
+        approve: (suspend (String, String) -> Boolean)? = null,
         run: suspend (GraphAIAgent<String, String>) -> String = { it.run("Review the entry point.") },
         respond: suspend (Int, Prompt, List<ToolDescriptor>) -> List<Message.Response>
     ): String {
@@ -742,7 +743,7 @@ class SkillsTest : BasePlatformTestCase() {
                 SubagentTool.parse(names), executor, fixtureModel(), null, HookManager(project))
         } else {
             factory.invoke(AgentFactory, project, session, "Impact review", "Check the entry point.",
-                names, null, install, executor, fixtureModel(), null, HookManager(project))
+                names, approve, install, executor, fixtureModel(), null, HookManager(project))
         } as GraphAIAgent<String, String>
         try {
             return runBlocking { withTimeout(10_000) { run(child) } }
@@ -856,11 +857,83 @@ class SkillsTest : BasePlatformTestCase() {
         }
     }
 
-    fun testCancelManualReviewDuringFollowUp() {
+    fun testCancelManualReviewDuringFollowUp() = cancelReview(reviewTools)
+
+    fun testCancelWritableChildDuringFollowUp() = cancelReview(reviewTools + setOf("edit", "write"))
+
+    fun testWritableChildLongProductiveRunStopsBeforeHardLimit() {
+        File(requireNotNull(project.basePath), "Book.txt").writeText((1..140).joinToString("\n") { "PRIVATE_$it" })
+        var requests = 0
+        val output = runReview(names = reviewTools + setOf("edit", "write")) { turn, prompt, tools ->
+            requests++
+            assertThat(tools.map { it.name }).contains("Read", "Write", "Edit")
+            val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+            if (turn > 1) assertThat(results.last().content).contains("PRIVATE_" + (turn - 1))
+            listOf(Message.Tool.Call("page-$turn", "Read",
+                """{"file_path":"Book.txt","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
+        }
+        assertThat(requests).isBetween(120, 124)
+        assertThat(output).startsWith("Incomplete: step budget").contains("Tool results: $requests.")
+            .doesNotContain("Book.txt", "PRIVATE_", requireNotNull(project.basePath))
+    }
+
+    fun testWritableChildHonorsRejectionAndSkipsRepeatedApprovedWrite() {
+        val file = File(requireNotNull(project.basePath), "Report.md")
+        var approvals = 0
+        val output = runReview(names = reviewTools + setOf("edit", "write"), approve = { name, details ->
+            assertEquals("Write", name)
+            assertThat(details).contains("Report.md", "Verified result")
+            ++approvals == 2
+        }, run = { child ->
+            com.intellij.testFramework.PlatformTestUtil.waitForFuture(java.util.concurrent.CompletableFuture.supplyAsync {
+                runBlocking { withTimeout(8_000) { child.run("Write a synthetic report.") } }
+            })
+        }) { turn, prompt, _ ->
+            val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                2 -> assertFalse(file.exists())
+                3 -> assertEquals("Verified result", file.readText())
+                4 -> {
+                    assertThat(results.last().content).contains("Skipped duplicate")
+                    return@runReview listOf(Message.Assistant("Checked", ResponseMetaInfo.Empty))
+                }
+                else -> check(turn == 1)
+            }
+            listOf(Message.Tool.Call("write-$turn", "Write",
+                """{"file_path":"Report.md","content":"Verified result"}""", ResponseMetaInfo.Empty))
+        }
+        assertEquals("Checked", output)
+        assertEquals(2, approvals)
+        assertEquals("Verified result", file.readText())
+    }
+
+    fun testWritableChildStopsStagnantAndInvalidRounds() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class PrivateEntry {}")
+        for (invalid in listOf(false, true)) {
+            var requests = 0
+            val output = runReview(names = reviewTools + setOf("edit", "write")) { turn, prompt, _ ->
+                requests++
+                check(turn <= 6)
+                val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+                if (invalid) listOf(Message.Tool.Call("bad-$turn", "Edit",
+                    """{"file_path":"Entry.java","old_string":"PrivateEntry","new_string":"Hidden$turn"}""",
+                    ResponseMetaInfo.Empty))
+                else listOf(reviewRead(turn))
+            }
+            assertEquals(if (invalid) 4 else 5, requests)
+            assertThat(output).startsWith("Incomplete: repeated tools").contains("Confirmed file changes: 0.")
+                .doesNotContain("PrivateEntry", "Hidden", "Entry.java", requireNotNull(project.basePath))
+        }
+    }
+
+    private fun cancelReview(names: Set<String>) {
         File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
         val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val output = runReview(run = { child ->
+        val output = runReview(names = names, run = { child ->
             kotlinx.coroutines.coroutineScope {
                 val job = async { child.run("Inspect the entry point.") }
                 started.await()

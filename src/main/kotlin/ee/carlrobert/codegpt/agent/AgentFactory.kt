@@ -51,6 +51,8 @@ import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.settings.skills.SkillPromptFormatter
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
@@ -441,7 +443,9 @@ object AgentFactory {
         selectedTools: Set<SubagentTool>
     ) = strategy<String, String>("subagent_single_run_sequential") {
         val explore = if (selectedTools.isReadOnly()) ExploreBudget() else null
+        var progress: ToolRunProgress? = null
         val nodeCallLLM by node<String, List<Message.Response>> { input ->
+            if (explore == null) progress = ToolRunProgress()
             llm.writeSession {
                 appendPrompt { user(input) }
                 val responses =
@@ -457,13 +461,20 @@ object AgentFactory {
             }
         }
         val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-            environment.executeCheckedTools(calls)
+            progress?.execute(environment, calls) ?: environment.executeCheckedTools(calls)
         }
         val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>> { results ->
+            currentCoroutineContext().ensureActive()
+            val stop = progress?.finish(this, results.size)
             llm.writeSession {
                 val bounded = explore?.collect(results) ?: results
                 appendPrompt {
                     bounded.forEach { tool { result(it) } }
+                }
+                if (stop != null) {
+                    currentCoroutineContext().ensureActive()
+                    appendPrompt { message(stop) }
+                    return@writeSession listOf(stop)
                 }
                 val responses =
                     requestResponses(
@@ -513,6 +524,7 @@ object AgentFactory {
             tokenCounter?.addAndGet(input)
         }
         val modelResponses = discardPrematureAgentExit(executor.execute(preparedPrompt, model, tools))
+        currentCoroutineContext().ensureActive()
         val responses = resolveAgentExit(modelResponses)?.let(::listOf) ?: modelResponses
         val appendableResponses = appendableResponses(responses, model.provider)
         val output = countResponseTokens(appendableResponses)

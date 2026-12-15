@@ -7,6 +7,8 @@ IntraPilot contributors updated approval layout, the Changes panel, search
 progress checks, subagent call batching, Edit validation and tests.
 IntraPilot contributors updated parent search recovery, context detection,
 model server controls, localized messages, documentation and tests.
+IntraPilot contributors updated parent and child step handling, duplicate
+change prevention, completion hooks and regression tests.
 Original source: https://github.com/carlrobertoh/ProxyAI
 Upstream baseline: 21a3b291f9dbbc4f8d8788446a85d127fbdcdca0
 

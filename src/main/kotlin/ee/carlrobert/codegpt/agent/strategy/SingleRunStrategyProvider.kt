@@ -14,6 +14,7 @@ import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.serialization.JSONObject
+import ee.carlrobert.codegpt.agent.ToolRunProgress
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,7 +41,6 @@ import ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.normalizeToolArgumentsJson
 import ee.carlrobert.codegpt.agent.prepareToolCall
-import ee.carlrobert.codegpt.agent.executeCheckedTools
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil
 import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
@@ -96,12 +96,14 @@ internal class SingleRunStrategyProvider(
             val planCreated = AtomicBoolean(false)
             val clarificationAttempts = AtomicInteger()
             val searches = ParentSearchProgress()
+            var progress = ToolRunProgress()
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
             ) { restored ->
                 // Checkpoint deserialization drops transient IDE tags. Use this run's original input.
                 val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 clarificationAttempts.set(0)
+                progress = ToolRunProgress()
                 searches.reset()
                 planCreated.store(false)
                 llm.writeSession {
@@ -134,17 +136,32 @@ internal class SingleRunStrategyProvider(
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
                 currentCoroutineContext().ensureActive()
                 searches.skippedResult(calls)?.let { return@node listOf(it) }
-                environment.executeCheckedTools(calls).also {
+                progress.execute(environment, calls).also {
                     currentCoroutineContext().ensureActive()
                     searches.record(calls, it)
                 }
             }
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
+                val stop = progress.finish(this, results.size)
                 llm.writeSession {
                     val toolTurnStart = prompt.messages.indexOfLast { it !is Message.Response } + 1
                     appendPrompt {
                         results.forEach { tool { result(it) } }
+                    }
+
+                    if (stop != null) {
+                        currentCoroutineContext().ensureActive()
+                        // The IDE can supply a link result before the model has had a turn.
+                        if (linkReader != null && results.singleOrNull()?.tool == linkReader.name) {
+                            return@writeSession requestAndPublish(
+                                executor, config, tokenizer(), events, sessionId, provider, stream,
+                                clarificationAttempts, searches, finalOnly = stop
+                            )
+                        }
+                        appendPrompt { message(stop) }
+                        if (stream) events.onTextReceived("\n\n" + stop.content)
+                        return@writeSession listOf(stop)
                     }
 
                     val messages = prompt.messages
@@ -181,6 +198,7 @@ internal class SingleRunStrategyProvider(
                     }
                     if (queuedMessages.isNotEmpty()) {
                         searches.reset()
+                        progress.newInput()
                         queuedMessages.forEach {
                             val input = it.promptText(project)
                             appendPrompt { user(input) }
@@ -251,11 +269,14 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     provider: ServiceType,
     stream: Boolean,
     clarificationAttempts: AtomicInteger,
-    searches: ParentSearchProgress
+    searches: ParentSearchProgress,
+    finalOnly: Message.Assistant? = null
 ): List<Message.Response> {
     val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
     currentCoroutineContext().ensureActive()
-    val limited = searches.select(limitAgentClarifications(modelResponses, clarificationAttempts))
+    val limited = if (finalOnly != null && modelResponses.any { it is Message.Tool.Call && it.tool != ExitTool.name }) {
+        listOf(finalOnly)
+    } else searches.select(limitAgentClarifications(modelResponses, clarificationAttempts))
     val exitResponse = resolveAgentExit(limited)
     val response = exitResponse?.let(::listOf) ?: limited
     appendableResponses(response, model.provider).forEach { appendPrompt { message(it) } }

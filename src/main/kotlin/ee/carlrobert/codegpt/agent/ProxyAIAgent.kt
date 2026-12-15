@@ -267,7 +267,9 @@ object ProxyAIAgent {
                     hookManager.executeHooksForEvent(
                         HookEventType.STOP,
                         mapOf(
-                            "status" to "completed",
+                            "status" to if ((context.result as? String)?.startsWith("Incomplete:") == true) {
+                                "incomplete"
+                            } else "completed",
                             "agent_id" to context.agentId
                         ),
                         sessionId = sessionId
