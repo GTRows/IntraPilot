@@ -114,6 +114,14 @@ class ProxyAISettingsService(private val project: Project) {
         return snapshot().ignoreMatcher.matches(path, basePath)
     }
 
+    internal fun isWritePathIgnored(path: java.nio.file.Path, root: java.nio.file.Path): Boolean {
+        val matcher = snapshot().ignoreMatcher
+        val base = root.toString().replace('\\', '/')
+        return generateSequence(path) { it.parent }.takeWhile { it != root }.any {
+            matcher.matches(it.toString(), base) || matcher.matches(root.relativize(it).toString(), "")
+        }
+    }
+
     fun isPathVisible(path: String): Boolean {
         return !isPathIgnored(path)
     }

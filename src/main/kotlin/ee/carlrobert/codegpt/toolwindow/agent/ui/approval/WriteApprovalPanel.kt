@@ -63,6 +63,9 @@ class WriteApprovalPanel(
                 }
             }
 
+            payload?.folderPanel()?.let { folders ->
+                row { cell(folders).align(Align.FILL) }
+            }
             if (!metrics.isNullOrBlank()) row { comment(metrics) }
 
             if (editorComponent != null) row {

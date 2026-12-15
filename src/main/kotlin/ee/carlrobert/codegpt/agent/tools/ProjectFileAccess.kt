@@ -34,8 +34,10 @@ internal class ProjectFileAccess(basePath: String?) {
     fun resolve(requested: String, creating: Boolean = false): Path =
         resolve(requested, creating, allowMissingParents = false)
 
-    fun resolveHistorical(requested: String): Path =
+    fun resolveWriteTarget(requested: String): Path =
         resolve(requested, creating = true, allowMissingParents = true)
+
+    fun resolveHistorical(requested: String): Path = resolveWriteTarget(requested)
 
     private fun resolve(requested: String, creating: Boolean, allowMissingParents: Boolean): Path {
         require(requested.isNotBlank() && requested.length <= 4096 && !requested.startsWith("\\\\") && !requested.startsWith("//")) { "Project path required" }
@@ -120,8 +122,95 @@ internal class ProjectFileAccess(basePath: String?) {
         current.exists == expected.exists && current.key == expected.key && current.modified == expected.modified && current.bytes.contentEquals(expected.bytes)
     }.getOrDefault(false)
 
+    internal data class ParentPlan(val existing: Map<Path, Any>, val missing: List<Path>)
+
+    private fun directoryKey(path: Path, attrs: BasicFileAttributes): Any {
+        noLink(path, attrs)
+        require(attrs.isDirectory && path.toRealPath() == path) { "A parent is not a local directory" }
+        attrs.fileKey()?.let { return it }
+        // BasicFileAttributes can omit the file key on Windows even on NTFS.
+        require(System.getProperty("os.name").startsWith("Windows", true)) { "Directory identity is unavailable" }
+        val kernel = Kernel32.INSTANCE
+        val handle = kernel.CreateFile(path.toString(), WinNT.FILE_READ_ATTRIBUTES,
+            WinNT.FILE_SHARE_READ or WinNT.FILE_SHARE_WRITE or WinNT.FILE_SHARE_DELETE, null,
+            WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_BACKUP_SEMANTICS or WinNT.FILE_FLAG_OPEN_REPARSE_POINT, null)
+        require(handle != null && handle != WinBase.INVALID_HANDLE_VALUE) { "Directory identity is unavailable" }
+        try {
+            val info = WinBase.FILE_ID_INFO()
+            require(kernel.GetFileInformationByHandleEx(handle, WinBase.FileIdInfo, info.pointer,
+                WinDef.DWORD(info.size().toLong()))) { "Directory identity is unavailable" }
+            // Compare the full volume serial number and 128-bit file ID by value.
+            return info.pointer.getByteArray(0, info.size()).toList()
+        } finally {
+            kernel.CloseHandle(handle)
+        }
+    }
+
+    private fun parentPlan(path: Path): ParentPlan {
+        val keys = linkedMapOf<Path, Any>()
+        val missing = mutableListOf<Path>()
+        var parent = root
+        keys[root] = directoryKey(root, requireNotNull(attributes(root)))
+        for (part in root.relativize(path).toList().dropLast(1)) {
+            parent = parent.resolve(part)
+            val attrs = attributes(parent)
+            if (attrs == null) {
+                missing.add(parent)
+            } else {
+                require(missing.isEmpty()) { "Folder changed during preview" }
+                keys[parent] = directoryKey(parent, attrs)
+            }
+        }
+        require(missing.size <= 32) { "Too many new folders" }
+        return ParentPlan(keys, missing)
+    }
+
+    private fun checkParents(path: Path, expected: ParentPlan) {
+        resolve(path.toString(), creating = true, allowMissingParents = true)
+        require(parentPlan(path) == expected) { "Folder changed after preview" }
+    }
+
+    fun createApprovedFile(mutation: Mutation, checkActive: () -> Unit) {
+        require(!mutation.disk.exists)
+        val plan = requireNotNull(mutation.parents)
+        val created = linkedMapOf<Path, Any>()
+        val bytes = encode(mutation.after)
+        try {
+            for (folder in plan.missing) {
+                checkParents(mutation.path, ParentPlan(plan.existing + created, plan.missing.drop(created.size)))
+                checkActive()
+                Files.createDirectory(folder)
+                created[folder] = directoryKey(folder, requireNotNull(attributes(folder)))
+            }
+            checkParents(mutation.path, ParentPlan(plan.existing + created, emptyList()))
+            checkActive()
+            Files.write(mutation.path, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS)
+        } catch (failure: Exception) {
+            // Only remove empty directories still owned by this attempt.
+            for (folder in created.keys.toList().asReversed()) {
+                try {
+                    resolve(folder.toString())
+                    if (directoryKey(folder, requireNotNull(attributes(folder))) != created[folder]) break
+                    Files.delete(folder)
+                } catch (_: Exception) {
+                    break
+                }
+            }
+            throw failure
+        }
+    }
+
     fun capture(project: Project, requested: String, args: Any, creating: Boolean, replacement: (String) -> String): Mutation {
-        val path = resolve(requested, creating)
+        val path = resolve(requested, creating, allowMissingParents = creating)
+        val parents = if (creating) parentPlan(path) else null
+        if (parents != null && parents.missing.isNotEmpty()) {
+            val after = normalizeText(replacement(""))
+            encode(after)
+            checkParents(path, parents)
+            return Mutation(path, args, Revision(false, null, null, ByteArray(0), Charsets.UTF_8),
+                null, null, "", after, parents)
+        }
         val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
         val disk = revision(path, fileCharset(project, vf))
         require(creating || disk.exists) { "File does not exist" }
@@ -134,20 +223,22 @@ internal class ProjectFileAccess(basePath: String?) {
         val after = normalizeText(replacement(before))
         encode(after, disk.charset)
         require(matches(path, disk)) { "File changed while preparing approval" }
-        return Mutation(path, args, disk, document, stamp, before, after)
+        return Mutation(path, args, disk, document, stamp, before, after, parents)
     }
 
-    internal class Mutation(val path: Path, private val args: Any, val disk: Revision, val document: Document?, val stamp: Long?, val before: String, val after: String) {
+    internal class Mutation(val path: Path, private val args: Any, val disk: Revision, val document: Document?, val stamp: Long?, val before: String, val after: String, val parents: ParentPlan? = null) {
         private val consumed = AtomicBoolean()
         fun claim(actual: Any): Boolean = actual === args && consumed.compareAndSet(false, true)
     }
 
-    fun unchanged(mutation: Mutation): Boolean = matches(mutation.path, mutation.disk) && runReadAction {
-        mutation.document?.let {
-            FileDocumentManager.getInstance().getFile(it)?.charset == mutation.disk.charset &&
-                it.modificationStamp == mutation.stamp && it.text == mutation.before
-        } ?: !mutation.disk.exists
-    }
+    fun unchanged(mutation: Mutation): Boolean =
+        (mutation.parents == null || runCatching { checkParents(mutation.path, mutation.parents) }.isSuccess) &&
+            matches(mutation.path, mutation.disk) && runReadAction {
+                mutation.document?.let {
+                    FileDocumentManager.getInstance().getFile(it)?.charset == mutation.disk.charset &&
+                        it.modificationStamp == mutation.stamp && it.text == mutation.before
+                } ?: !mutation.disk.exists
+            }
 
     private fun attributes(path: Path): BasicFileAttributes? = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: NoSuchFileException) { null }
     fun encode(text: String, charset: Charset = Charsets.UTF_8): ByteArray {

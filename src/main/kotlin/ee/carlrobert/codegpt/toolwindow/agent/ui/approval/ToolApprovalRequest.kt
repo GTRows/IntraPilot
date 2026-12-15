@@ -40,7 +40,9 @@ data class ToolApprovalRequest(
             }
             require(details.length <= 16 * 1024 * 1024) { "File preview is too large" }
             val preview = Json.parseToJsonElement(details).jsonObject
-            require(preview.keys == setOf("format", "type", "path", "before", "after", "description", "old", "new", "all")) { "Invalid file preview" }
+            val hasFolders = type == ToolApprovalType.WRITE && "newDirectoryCount" in preview
+            val keys = if (hasFolders) preview.keys - "newDirectoryCount" else preview.keys
+            require(keys == setOf("format", "type", "path", "before", "after", "description", "old", "new", "all")) { "Invalid file preview" }
             fun text(key: String): String {
                 val value = preview.getValue(key).jsonPrimitive
                 require(value.isString) { "Invalid file preview text" }
@@ -53,7 +55,11 @@ data class ToolApprovalRequest(
             require(path.isNotBlank() && path.length <= 4096 && before.length <= 1024 * 1024 && after.length <= 1024 * 1024) { "Invalid file preview bounds" }
             require('\r' !in before && '\r' !in after) { "File preview must use normalized line endings" }
             val payload = if (type == ToolApprovalType.WRITE) {
-                WritePayload(path, after, before)
+                val count = if (hasFolders) preview.getValue("newDirectoryCount").jsonPrimitive.int else 0
+                require(count in 0..32 && (count == 0 || before.isEmpty() && count < java.nio.file.Path.of(path).nameCount)) {
+                    "Invalid folder preview"
+                }
+                WritePayload(path, after, before, count)
             } else {
                 val all = preview.getValue("all").jsonPrimitive
                 require(!all.isString) { "Invalid file preview replacement mode" }
@@ -72,7 +78,8 @@ internal fun fileApprovalDetails(
     description: String,
     oldString: String = "",
     newString: String = "",
-    replaceAll: Boolean = false
+    replaceAll: Boolean = false,
+    newDirectoryCount: Int = 0
 ): String = buildJsonObject {
     put("format", "intrapilot-file-preview-1")
     put("type", type.name)
@@ -83,4 +90,5 @@ internal fun fileApprovalDetails(
     put("old", oldString)
     put("new", newString)
     put("all", replaceAll)
+    if (newDirectoryCount > 0) put("newDirectoryCount", newDirectoryCount)
 }.toString()

@@ -2631,6 +2631,175 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertNull(ToolSpecs.decodeArgsOrNull(TodoWriteTool.NAME, """{"title":"Missing list"}"""))
     }
 
+    private fun nestedWrite(path: String, approve: suspend (ToolApprovalRequest) -> Boolean): WriteTool.Result {
+        val tool = WriteTool(project, "nested-preview", HookManager(project))
+        val confirmed = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(tool) { name, details ->
+            approve(ToolApprovalRequest.fromDetails(ToolApprovalType.WRITE, name, details))
+        }
+        return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { confirmed.execute(WriteTool.Args(path, "# Demo\r\nBody\n")) }
+        })
+    }
+
+    fun testNestedWriteExactPreviewAndFreshApproval() {
+        val root = useSearchContentRoot()
+        val target = root.resolve("notes/projects/demo/phase1/README.md")
+        val preferences = ee.carlrobert.codegpt.settings.agents.AgentPreferences(project)
+        val op = ee.carlrobert.codegpt.settings.agents.AgentOperation.WRITE
+        val previous = preferences.choice(op)
+        val choice = ee.carlrobert.codegpt.settings.agents.AgentChoice.ALLOW
+        fun setChoice(value: ee.carlrobert.codegpt.settings.agents.AgentChoice) =
+            preferences.save(ee.carlrobert.codegpt.settings.agents.AgentOperation.entries.associateWith {
+                if (it == op) value else preferences.choice(it)
+            })
+        try {
+            setChoice(choice)
+            val result = nestedWrite("notes/projects/demo/phase1/README.md") { request ->
+                val preview = request.payload as WritePayload
+                assertEquals(4, preview.newDirectoryCount)
+                assertEquals(target, Path.of(preview.filePath))
+                assertEquals("", preview.beforeContent)
+                assertEquals("# Demo\nBody\n", preview.content)
+                assertThat(preview.folderPreview).contains(root.relativize(target.parent).toString(), target.toString())
+                assertFalse(Files.exists(root.resolve("notes")))
+                assertEquals(ee.carlrobert.codegpt.settings.agents.AgentChoice.ASK,
+                    ee.carlrobert.codegpt.settings.agents.ChatPermissions(project).decide(request))
+                assertNull(request.sessionLabel)
+                true
+            }
+            assertThat(result).isInstanceOf(WriteTool.Result.Success::class.java)
+            assertEquals("# Demo\nBody\n", Files.readString(target))
+            assertNotNull(LocalFileSystem.getInstance().findFileByNioFile(target))
+        } finally {
+            setChoice(previous)
+        }
+    }
+
+    fun testNestedWriteRejectCancelAndRaces() {
+        val root = useSearchContentRoot()
+        val target = root.resolve("pending-folders/sub/part/README.md")
+        assertFalse(Files.exists(root.resolve("pending-folders")))
+        val rejected = nestedWrite(target.toString()) { false }
+        assertThat((rejected as WriteTool.Result.Error).error).contains("not approved")
+        assertFalse(Files.exists(root.resolve("pending-folders")))
+        val cancelled = runCatching {
+            nestedWrite(target.toString()) { throw kotlinx.coroutines.CancellationException("Stopped") }
+        }.exceptionOrNull()
+        assertTrue(generateSequence(cancelled) { it.cause }.any { it is java.util.concurrent.CancellationException })
+        assertFalse(Files.exists(root.resolve("pending-folders")))
+        val appeared = nestedWrite(target.toString()) {
+            Files.createDirectory(root.resolve("pending-folders"))
+            true
+        }
+        assertThat((appeared as WriteTool.Result.Error).error).contains("changed", "preview")
+        assertFalse(Files.exists(target.parent.parent))
+        val swapped = nestedWrite(target.toString()) {
+            Files.move(root.resolve("pending-folders"), root.resolve("pending-original"))
+            Files.createDirectory(root.resolve("pending-folders"))
+            true
+        }
+        assertThat((swapped as WriteTool.Result.Error).error).contains("changed")
+        assertFalse(Files.exists(target.parent.parent))
+        val raced = nestedWrite(target.toString()) {
+            Files.createDirectories(target.parent)
+            Files.writeString(target, "independent")
+            true
+        }
+        assertTrue(raced is WriteTool.Result.Error)
+        assertEquals("independent", Files.readString(target))
+    }
+
+    fun testNestedWriteCancelDuringCreationOnlyCleansOwnEmptyFolders() {
+        val root = useSearchContentRoot()
+        val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(root.toString())
+        val existing = Files.createDirectory(root.resolve("existing"))
+        for (keep in listOf(false, true)) {
+            val first = existing.resolve(if (keep) "keep" else "empty")
+            val file = first.resolve("deep/README.md")
+            val args = WriteTool.Args(file.toString(), "approved")
+            val mutation = access.capture(project, file.toString(), args, true) { args.content }
+            assertTrue(mutation.claim(args))
+            var checks = 0
+            val error = runCatching {
+                access.createApprovedFile(mutation) {
+                    if (++checks == 3) {
+                        if (keep) Files.writeString(first.resolve("independent.md"), "other")
+                        throw kotlinx.coroutines.CancellationException("Stop before file creation")
+                    }
+                }
+            }.exceptionOrNull()
+            assertTrue(error is kotlinx.coroutines.CancellationException)
+            assertFalse(Files.exists(file.parent))
+            assertEquals(keep, Files.exists(first))
+            if (keep) assertEquals("other", Files.readString(first.resolve("independent.md")))
+            assertTrue(Files.isDirectory(existing))
+        }
+    }
+
+    fun testNestedWriteRejectsIgnoredProtectedAndLinkedTargets() {
+        val root = useSearchContentRoot()
+        val config = root.resolve(".intrapilot/settings.json")
+        Files.createDirectories(config.parent)
+        Files.writeString(config, """{"ignore":["ignored"],"permissions":{"deny":["Write(denied/sub/file.md)"]}}""")
+        val original = Files.writeString(root.resolve("source.md"), "preserve")
+        Files.createLink(root.resolve("alias.md"), original)
+        for (name in listOf("ignored/sub/file.md", "denied/sub/file.md", "new/.git/file.md",
+            "new/.idea/file.md", "../outside/sub.md", "alias.md", "alias.md/sub/file.md")) {
+            val error = nestedWrite(name) { error("Unexpected approval for blocked target") }
+            assertTrue(name, error is WriteTool.Result.Error)
+        }
+        val late = nestedWrite("later/sub/file.md") {
+            Files.writeString(config, """{"ignore":["later/**"]}""")
+            true
+        }
+        assertThat((late as WriteTool.Result.Error).error).contains("ignored")
+        for (name in listOf("new", "ignored", "denied", "later")) assertFalse(Files.exists(root.resolve(name)))
+        assertEquals("preserve", Files.readString(original))
+    }
+
+    fun testNestedWriteFailurePreservesSuccessAndBoundsReads() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "reports/INDEX.md", "private marker")
+        Files.writeString(root.resolve("reports/conflict"), "independent")
+        val badPath = "reports/conflict/sub/INDEX.md"
+        val failed = nestedWrite(badPath) { error("Unexpected approval") } as WriteTool.Result.Error
+        val descriptor = ToolCallDescriptorFactory.create(project, WriteTool.NAME, WriteTool.Args(badPath, "text"), failed)
+        assertThat(descriptor.tooltip).contains("not a directory", "Choose")
+        assertThat(descriptor.secondaryBadges.single().text).contains("not a directory")
+        var approvals = 0
+        val output = runParentFixture(approve = { approvals++; true }, maxSteps = 45) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            fun write(name: String) = PromptMessage.Tool.Call("w-$turn", "Write",
+                """{"file_path":"$name","content":"report"}""", ResponseMetaInfo.Empty)
+            fun read() = PromptMessage.Tool.Call("r-$turn", "Read", if (turn == 6)
+                """{"file_path":"reports/INDEX.md"}""" else
+                """{"limit":250,"offset":1,"file_path":"reports/INDEX.md"}""", ResponseMetaInfo.Empty)
+            when (turn) {
+                in 1..4 -> listOf(write("reports/$turn.md"))
+                5 -> listOf(write(badPath))
+                6 -> {
+                    assertThat(results.last().content).contains("not a directory", "Choose")
+                    listOf(read())
+                }
+                7 -> {
+                    assertThat(results.last().content).contains("private marker")
+                    listOf(write("reports/1.md"), read())
+                }
+                8 -> {
+                    assertThat(results.last().content).contains("Skipped repeated Read")
+                    listOf(write(badPath), read())
+                }
+                else -> error("Repeated calls were not bounded")
+            }
+        }
+        assertEquals(4, approvals)
+        for (i in 1..4) assertEquals("report", Files.readString(root.resolve("reports/$i.md")))
+        assertEquals("independent", Files.readString(root.resolve("reports/conflict")))
+        assertThat(output).contains("Incomplete", "not a directory", "Confirmed file changes: 4")
+            .doesNotContain("private marker", "INDEX.md", root.toString())
+    }
+
     fun testMarkdownWindows1254WriteAndEditPreserveBytesOnEncodingFailure() {
         val root = useSearchContentRoot()
         val encoding = charset("windows-1254")
@@ -3203,6 +3372,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             toolRegistry = ToolRegistry {
                 tool(IntelliJSearchTool(project, session, hooks))
                 tool(ReadTool(project, session, hooks))
+                tool(ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(WriteTool(project, session, hooks)) {
+                    _, details -> approve(details)
+                })
                 tool(ee.carlrobert.codegpt.agent.tools.ConfirmingEditTool(EditTool(project, session, hooks)) {
                     _, details -> approve(details)
                 })

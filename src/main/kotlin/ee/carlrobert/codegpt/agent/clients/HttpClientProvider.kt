@@ -90,6 +90,18 @@ object HttpClientProvider {
         }
     }
 
+    internal fun cancelledDuringSessionShutdown(error: Exception): Boolean {
+        if (error !is java.nio.channels.CancelledKeyException) return false
+        val frames = error.stackTrace
+        val enqueue = frames.indexOfFirst {
+            it.className == "org.apache.hc.core5.reactor.IOSessionImpl" && it.methodName == "setEvent"
+        }
+        return enqueue >= 0 && frames.drop(enqueue + 1).any {
+            it.className == "org.apache.hc.core5.reactor.SingleCoreIOReactor" &&
+                it.methodName == "initiateSessionShutdown"
+        }
+    }
+
     internal fun createPinnedClient(
         approvedHost: String,
         resolvePinned: (String) -> Array<InetAddress>,
@@ -107,6 +119,17 @@ object HttpClientProvider {
                     setRedirectsEnabled(false)
                 }
                 customizeClient {
+                    // The reactor has already caught this exception. Keep request failures visible.
+                    setIoReactorExceptionCallback { error ->
+                        val log = com.intellij.openapi.diagnostic.Logger.getInstance(HttpClientProvider::class.java)
+                        if (cancelledDuringSessionShutdown(error)) {
+                            log.debug("HTTP session already cancelled during reactor shutdown")
+                        } else {
+                            val diagnostic = IllegalStateException("HTTP reactor failed: " + error.javaClass.simpleName)
+                            diagnostic.stackTrace = error.stackTrace
+                            log.error(diagnostic)
+                        }
+                    }
                     disableAutomaticRetries()
                     disableRedirectHandling()
                     disableCookieManagement()

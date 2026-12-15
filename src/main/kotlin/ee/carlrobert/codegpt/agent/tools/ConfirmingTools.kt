@@ -20,19 +20,23 @@ class ConfirmingWriteTool(
     description = delegate.descriptor.description
 ) {
 
+    override fun encodeResultToString(result: WriteTool.Result, serializer: ai.koog.serialization.JSONSerializer): String =
+        if (result is WriteTool.Result.Error) result.error else delegate.encodeResultToString(result, serializer)
+
     override suspend fun execute(args: WriteTool.Args): WriteTool.Result {
         val mutation = try { delegate.prepareApproval(args) } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            return WriteTool.Result.Error(args.filePath, error.message ?: "File approval preparation failed")
+            return WriteTool.Result.Error(args.filePath, WriteTool.failure(error))
         }
         val details = fileApprovalDetails(ToolApprovalType.WRITE, mutation.path.toString(),
-            mutation.before, mutation.after, "Write ${mutation.path.fileName}")
+            mutation.before, mutation.after, "Write ${mutation.path.fileName}",
+            newDirectoryCount = mutation.parents?.missing?.size ?: 0)
         val ok = approve("Write", details)
         if (!ok) {
             return WriteTool.Result.Error(
                 filePath = args.filePath,
-                error = "User rejected write operation"
+                error = WriteTool.NOT_APPROVED
             )
         }
         currentCoroutineContext().ensureActive()

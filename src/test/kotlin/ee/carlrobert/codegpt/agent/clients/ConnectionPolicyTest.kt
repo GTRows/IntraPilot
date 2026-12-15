@@ -16,6 +16,23 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration
 
 class ConnectionPolicyTest {
+    @Test fun cancelledKeyIsExpectedOnlyWhenEnqueuingShutdown() {
+        val event = StackTraceElement("org.apache.hc.core5.reactor.IOSessionImpl", "setEvent", "IOSessionImpl.java", 168)
+        val shutdown = StackTraceElement("org.apache.hc.core5.reactor.SingleCoreIOReactor",
+            "initiateSessionShutdown", "SingleCoreIOReactor.java", 155)
+        val enqueue = StackTraceElement("org.apache.hc.core5.reactor.IOSessionImpl", "enqueue", "IOSessionImpl.java", 110)
+        val error = java.nio.channels.CancelledKeyException()
+        error.stackTrace = arrayOf(event, enqueue, shutdown)
+        assertTrue(HttpClientProvider.cancelledDuringSessionShutdown(error))
+        assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(
+            java.io.IOException().apply { stackTrace = error.stackTrace }))
+        for (other in listOf(arrayOf(event, enqueue), arrayOf(shutdown), arrayOf(shutdown, event))) {
+            error.stackTrace = other
+            assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(error))
+        }
+        assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(java.util.concurrent.CancellationException()))
+    }
+
     private val url = "https://model.internal.example/v1/chat/completions"
     private fun policy(address: String = "10.20.30.40", extra: String = "") = """
         {"version":1,"connections":[{"serviceId":"synthetic-service","url":"$url",

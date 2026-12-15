@@ -69,7 +69,7 @@ class AgentApprovalManager(
     }
 
     fun openWriteApprovalDiff(payload: WritePayload, decision: CompletableDeferred<Boolean>, sessionAction: Pair<String, () -> Unit>? = null) {
-        openCapturedApprovalDiff("Write File", payload.filePath, payload.beforeContent, payload.content, decision, sessionAction)
+        openCapturedApprovalDiff("Write File", payload.filePath, payload.beforeContent, payload.content, decision, sessionAction, payload)
     }
 
     fun openEditApprovalDiff(payload: EditPayload, decision: CompletableDeferred<Boolean>, sessionAction: Pair<String, () -> Unit>? = null) {
@@ -82,21 +82,23 @@ class AgentApprovalManager(
         before: String,
         after: String,
         decision: CompletableDeferred<Boolean>,
-        sessionAction: Pair<String, () -> Unit>?
+        sessionAction: Pair<String, () -> Unit>?,
+        write: WritePayload? = null
     ) {
         runInEdt {
             if (project.isDisposed || decision.isCompleted) return@runInEdt
             val request = DiffViewAction.snapshotRequest(
                 project, filePath, before, after, title, "Current", "Proposed"
             )
-            attachApprovalActionsAndShowDiff(request, decision, sessionAction)
+            attachApprovalActionsAndShowDiff(request, decision, sessionAction, write)
         }
     }
 
     private fun attachApprovalActionsAndShowDiff(
         request: SimpleDiffRequest,
         decision: CompletableDeferred<Boolean>,
-        sessionAction: Pair<String, () -> Unit>?
+        sessionAction: Pair<String, () -> Unit>?,
+        write: WritePayload?
     ) {
         val diffId = UUID.randomUUID().toString()
         val applyText = CodeGPTBundle.get("shared.apply")
@@ -115,7 +117,13 @@ class AgentApprovalManager(
         request.putUserData(DiffUserDataKeys.CONTEXT_ACTIONS, listOf(applyTop, rejectTop))
 
         val bottomPanel = createBottomPanel(applyText, rejectText, sessionAction) { resolveApproval(it) }
-        request.putUserData(DiffUserDataKeysEx.BOTTOM_PANEL, bottomPanel)
+        val panel = write?.folderPanel()?.let { folders ->
+            JPanel(java.awt.BorderLayout()).apply {
+                add(folders, java.awt.BorderLayout.CENTER)
+                add(bottomPanel, java.awt.BorderLayout.SOUTH)
+            }
+        } ?: bottomPanel
+        request.putUserData(DiffUserDataKeysEx.BOTTOM_PANEL, panel)
         request.putUserData(AGENT_DIFF_REQUEST_KEY, diffId)
 
         runInEdt { if (!project.isDisposed && !decision.isCompleted) DiffManager.getInstance().showDiff(project, request) }

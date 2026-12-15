@@ -82,6 +82,8 @@ internal class ChatPermissions(private val project: Project) {
         val target = request.target
         val policy = request.policy
         if (policy == Decision.DENY) return AgentChoice.DENY
+        val write = request.payload as? ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
+        if (write != null && write.newDirectoryCount > 0) return AgentChoice.ASK
         val sensitive = operation.mutates && target.replace('\\', '/').split('/').any {
             it.equals("AGENTS.md", true) || it.startsWith('.') || it.equals("gradlew", true) ||
                 it.equals("gradlew.bat", true)

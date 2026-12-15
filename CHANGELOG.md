@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-16
+
+### Fixed
+
+- Write previews missing project folders and creates them only after explicit approval. It rechecks the path before writing.
+- Write errors explain how to proceed. The agent skips repeated reads after a failed write and keeps confirmed changes.
+- An already cancelled HTTP session during shutdown no longer triggers an IDE error report. Other reactor errors remain visible.
+
 ## [0.1.21] - 2026-12-15
 
 ### Fixed

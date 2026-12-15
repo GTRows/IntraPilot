@@ -282,7 +282,7 @@ object ToolCallDescriptorFactory {
 
 
                 is WriteTool.Result.Error -> {
-                    badges.add(Badge("Error", JBColor.RED))
+                    badges.add(Badge("Error: " + result.error.substringBefore(". "), JBColor.RED, result.error))
                 }
             }
         }
@@ -292,7 +292,7 @@ object ToolCallDescriptorFactory {
             icon = AllIcons.FileTypes.Text,
             titlePrefix = "Write:",
             titleMain = fileName,
-            tooltip = "Write file: ${writeArgs?.filePath ?: ""}",
+            tooltip = (result as? WriteTool.Result.Error)?.error ?: "Write file: ${writeArgs?.filePath ?: ""}",
             secondaryBadges = badges,
             fileLink = FileLink(
                 path = projectLink(project, (result as? WriteTool.Result.Success)?.filePath ?: writeArgs?.filePath.orEmpty()),

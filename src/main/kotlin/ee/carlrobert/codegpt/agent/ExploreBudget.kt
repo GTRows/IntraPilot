@@ -154,6 +154,9 @@ internal class ExploreBudget {
 internal class ToolRunProgress {
     private val seen = linkedSetOf<String>()
     private val applied = mutableMapOf<String, String>()
+    private val failedWrites = mutableSetOf<Pair<String, String>>()
+    private val readsAfterFailure = mutableSetOf<String>()
+    private var writeIssue: String? = null
     private var staleRounds = 0
     private var resultsReceived = 0
     private var confirmedChanges = 0
@@ -161,6 +164,9 @@ internal class ToolRunProgress {
 
     fun newInput() {
         searches.reset()
+        failedWrites.clear()
+        readsAfterFailure.clear()
+        writeIssue = null
         seen.clear()
         staleRounds = 0
     }
@@ -168,6 +174,15 @@ internal class ToolRunProgress {
     private fun digest(text: String) = java.util.HexFormat.of().formatHex(
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
     )
+
+    private fun readKey(call: Message.Tool.Call): String? {
+        if (writeIssue == null || call.tool != ReadTool.NAME) return null
+        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args ?: return null
+        return digest(Json.encodeToString(ReadTool.Args.serializer(), args.copy(
+            offset = (args.offset ?: 1).coerceAtLeast(1),
+            limit = (args.limit ?: ReadTool.MAX_PAGE_LINES).coerceIn(1, ReadTool.MAX_PAGE_LINES)
+        )))
+    }
 
     private fun mutation(call: Message.Tool.Call): Pair<String, String>? {
         if (call.tool != EditTool.NAME && call.tool != WriteTool.NAME) return null
@@ -187,26 +202,39 @@ internal class ToolRunProgress {
         val changesBefore = confirmedChanges
         val mutations = calls.map(::mutation)
         val batch = mutableSetOf<Pair<String, String>>()
-        val skipped = mutations.map { key ->
-            key != null && (applied[key.first] == key.second || !batch.add(key))
+        val skipped = mutations.mapIndexed { index, key ->
+            val read = readKey(calls[index])
+            when {
+                key != null && key in failedWrites -> "Skipped unchanged failed Write. $writeIssue"
+                key != null && (applied[key.first] == key.second || !batch.add(key)) ->
+                    "Skipped duplicate file change. Check the existing result and do not repeat it."
+                read != null && !readsAfterFailure.add(read) ->
+                    "Skipped repeated Read after Write failed. $writeIssue Use prior results or report the blocker."
+                else -> null
+            }
         }
-        val pending = calls.filterIndexed { index, _ -> !skipped[index] }
+        val pending = calls.filterIndexed { index, _ -> skipped[index] == null }
         val executed = if (pending.isEmpty()) emptyList() else environment.executeCheckedTools(pending)
         currentCoroutineContext().ensureActive()
         val remaining = executed.iterator()
         var progress = false
         val results = calls.mapIndexed { index, call ->
-            if (skipped[index]) {
-                val hint = "Skipped duplicate file change. Check the existing result and do not repeat it."
+            val hint = skipped[index]
+            if (hint != null) {
                 val empty = JSONObject(emptyMap())
                 return@mapIndexed ReceivedToolResult(call.id, call.tool, empty, call.tool, hint,
-                    ToolResultKind.ValidationError(AIAgentError("Duplicate change", hint, "")), empty)
+                    ToolResultKind.ValidationError(AIAgentError("Duplicate tool call", hint, "")), empty)
             }
             val result = remaining.next()
             val key = mutations[index]
             if (result.resultKind is ToolResultKind.Success) {
                 if (key != null) {
-                    when (result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }) {
+                    when (val outcome = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }) {
+                        is WriteTool.Result.Error -> {
+                            if (writeIssue == null) staleRounds = 0
+                            writeIssue = outcome.error
+                            if (outcome.error != WriteTool.NOT_APPROVED) failedWrites.add(key)
+                        }
                         is EditTool.Result.Success, is WriteTool.Result.Success -> {
                             applied[key.first] = key.second
                             confirmedChanges++
@@ -236,11 +264,13 @@ internal class ToolRunProgress {
         val remaining = context.config.maxAgentIterations - context.stateManager.withStateLock { it.iterations }
         val reason = when {
             remaining <= 4 -> "step budget reached"
+            writeIssue != null && staleRounds >= 2 -> "write blocked"
             staleRounds >= 4 -> "repeated tools made no progress"
             else -> return null
         }
         return Message.Assistant(
             "Incomplete: $reason. Tool results: $resultsReceived. Confirmed file changes: $confirmedChanges. " +
+                (writeIssue?.let { "Write: $it " } ?: "") +
                 "Check existing results before continuing only unresolved items. Do not replay changes or restart discovery.",
             ResponseMetaInfo.Empty
         )
