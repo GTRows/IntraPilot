@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-16
+
+### Fixed
+
+- Agent follow-ups wait for their own turn. Edit returns a queued prompt to the composer, Remove withdraws it, and Stop and run interrupts the active turn to run the selected prompt next.
+- Queued prompts keep their own file selections. The queue removes only the exact prompt being started, even when two prompts have identical text.
+
 ## [0.1.23] - 2026-12-16
 
 ### Improved

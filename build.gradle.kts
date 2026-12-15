@@ -52,6 +52,10 @@ kotlin {
     }
 }
 
+sourceSets.named("main") {
+    java.exclude("ee/carlrobert/codegpt/CodeGPTPlugin.java")
+}
+
 repositories {
     mavenCentral()
     gradlePluginPortal()

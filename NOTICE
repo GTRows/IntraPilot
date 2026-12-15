@@ -138,3 +138,6 @@ Write failure recovery and handles cancelled HTTP session shutdown diagnostics.
 
 IntraPilot 0.1.23 updates model context detection, settings feedback,
 localized messages, setup instructions and regression coverage.
+
+IntraPilot 0.1.24 updates the Agent prompt queue, UI controls, translations,
+regression coverage and IntelliJ platform compatibility.

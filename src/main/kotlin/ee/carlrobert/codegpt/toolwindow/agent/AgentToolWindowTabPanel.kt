@@ -78,7 +78,6 @@ import ee.carlrobert.codegpt.settings.models.ModelSelection
 import kotlinx.coroutines.*
 import java.awt.FlowLayout
 import java.util.*
-import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -262,16 +261,6 @@ class AgentToolWindowTabPanel(
     }
 
     private fun setupMessageBusSubscriptions() {
-        project.service<AgentService>().queuedMessageProcessed.let { flow ->
-            backgroundScope.launch {
-                flow.collect { processedMessage ->
-                    ApplicationManager.getApplication().invokeLater {
-                        removeQueuedMessage(processedMessage)
-                    }
-                }
-            }
-        }
-
         appMessageBusConnection.subscribe(
             AgentToolOutputNotifier.AGENT_TOOL_OUTPUT_TOPIC,
             object : AgentToolOutputNotifier {
@@ -380,12 +369,15 @@ class AgentToolWindowTabPanel(
 
         val agentService = project.service<AgentService>()
         if (agentService.isSessionRunning(sessionId)) {
-            addQueuedMessage(message.text)
+            val queued = MessageWithContext(
+                message.text, draftAttachments(message.tags, keepOtherTags = true),
+                uiText = message.uiText, pinnedContext = message.pinnedContext
+            ).also { it.submittedLinks = message.submittedLinks }
+            agentService.addToQueue(queued, sessionId)
+            refreshQueuedMessages()
             userInputPanel.clearText()
             userInputPanel.setSubmitEnabled(true)
             userInputPanel.setStopEnabled(true)
-
-            agentService.submitMessage(message, eventHandler, sessionId)
             return
         }
 
@@ -485,13 +477,16 @@ class AgentToolWindowTabPanel(
 
     private fun handleCancel() {
         reviewJob?.let { it.cancel(); return }
+        project.service<AgentService>().cancelCurrentRun(sessionId)
+        showStoppedRun(keepQueue = false)
+    }
+
+    private fun showStoppedRun(keepQueue: Boolean) {
         if (agentSession.mode == AgentRunMode.PLAN) {
             planRequestId = null
             completedPlan = null
             planHandoffLink.isEnabled = false
         }
-        val agentService = project.service<AgentService>()
-        agentService.cancelCurrentRun(sessionId)
         eventHandler.finishThinking()
         eventHandler.stopSubagents()
 
@@ -507,10 +502,10 @@ class AgentToolWindowTabPanel(
         rollbackPanel.refreshOperations()
 
         eventHandler.clearApprovalContainer()
-        clearQueuedMessages()
+        if (keepQueue) refreshQueuedMessages() else clearQueuedMessages()
         todoListPanel.clearTodos()
         loadingLabel.clearStage()
-        userInputPanel.setStopEnabled(false)
+        userInputPanel.setStopEnabled(keepQueue)
 
         runCatching {
             project.service<AgentToolWindowContentManager>()
@@ -818,37 +813,41 @@ class AgentToolWindowTabPanel(
         userInputPanel.requestFocus()
     }
 
-    fun addQueuedMessage(message: String) {
-        val queuedMessage = QueuedMessage(message)
-        val existingPanel = getQueuedMessagePanel()
-        if (existingPanel != null) {
-            val messages = existingPanel.getQueuedMessages().toMutableList()
-            messages.add(queuedMessage)
-            val updatedPanel = QueuedMessagePanel(messages)
-            val index = queuedMessageContainer.components.indexOf(existingPanel)
-            if (index >= 0) {
-                queuedMessageContainer.remove(existingPanel)
-                queuedMessageContainer.add(updatedPanel, index)
-            }
-        } else {
-            val queuedPanel = QueuedMessagePanel(listOf(queuedMessage))
-            if (queuedMessageContainer.componentCount > 0) {
-                queuedMessageContainer.add(Box.createVerticalStrut(4))
-            }
-
-            queuedPanel.alignmentX = LEFT_ALIGNMENT
-            queuedMessageContainer.add(queuedPanel)
+    private fun refreshQueuedMessages() {
+        val service = project.service<AgentService>()
+        val messages = service.getPendingMessages(sessionId)
+            .filter { it.uiVisible }
+            .map { QueuedMessage(it.uiText, it.id) }
+        queuedMessageContainer.removeAll()
+        if (messages.isNotEmpty()) {
+            val panel = QueuedMessagePanel(
+                messages,
+                onEdit = { id ->
+                    if (userInputPanel.currentPromptText().isNotEmpty()) {
+                        OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.queue.draft"), NotificationType.WARNING)
+                    } else {
+                        service.withdrawQueuedTurn(sessionId, id)?.let { message ->
+                            message.tags.forEach(userInputPanel::addContextTag)
+                            userInputPanel.setTextAndFocus(message.uiText)
+                        }
+                        refreshQueuedMessages()
+                    }
+                },
+                onRemove = { id ->
+                    service.withdrawQueuedTurn(sessionId, id)
+                    refreshQueuedMessages()
+                },
+                onRunNow = { id ->
+                    if (service.interruptForQueuedTurn(sessionId, id)) showStoppedRun(keepQueue = true)
+                    else refreshQueuedMessages()
+                }
+            )
+            panel.alignmentX = LEFT_ALIGNMENT
+            queuedMessageContainer.add(panel)
         }
-
-        queuedMessageContainer.isVisible = true
+        queuedMessageContainer.isVisible = messages.isNotEmpty()
         queuedMessageContainer.revalidate()
         queuedMessageContainer.repaint()
-    }
-
-    private fun getQueuedMessagePanel(): QueuedMessagePanel? {
-        return queuedMessageContainer.components
-            .filterIsInstance<QueuedMessagePanel>()
-            .firstOrNull()
     }
 
     fun clearQueuedMessages() {
@@ -859,7 +858,7 @@ class AgentToolWindowTabPanel(
     }
 
     private fun promoteQueuedMessageToActiveRun(message: MessageWithContext) {
-        removeQueuedMessage(message.uiText)
+        refreshQueuedMessages()
         runCatching {
             project.service<AgentToolWindowContentManager>()
                 .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
@@ -902,36 +901,7 @@ class AgentToolWindowTabPanel(
         scrollablePanel.update()
     }
 
-    fun removeQueuedMessage(messageText: String) {
-        val panel = getQueuedMessagePanel() ?: return
-
-        val messages = panel.getQueuedMessages().toMutableList()
-        val messageToRemove = messages.find { it.prompt == messageText }
-
-        if (messageToRemove != null) {
-            messages.remove(messageToRemove)
-
-            if (messages.isEmpty()) {
-                queuedMessageContainer.remove(panel)
-            } else {
-                val updatedPanel = QueuedMessagePanel(messages)
-                val index = queuedMessageContainer.components.indexOf(panel)
-                if (index >= 0) {
-                    queuedMessageContainer.remove(panel)
-                    queuedMessageContainer.add(updatedPanel, index)
-                }
-            }
-
-            queuedMessageContainer.revalidate()
-            queuedMessageContainer.repaint()
-
-            if (queuedMessageContainer.componentCount == 0) {
-                queuedMessageContainer.isVisible = false
-            }
-        }
-    }
-
-    private fun draftAttachments(tags: List<TagDetails>): List<TagDetails> {
+    private fun draftAttachments(tags: List<TagDetails>, keepOtherTags: Boolean = false): List<TagDetails> {
         val selected = tags.filter { it.selected }
         val snippets = selected.mapNotNull {
             when (it) {
@@ -947,7 +917,7 @@ class AgentToolWindowTabPanel(
                 is FileTagDetails -> FileTagDetails(it.virtualFile)
                 is EditorTagDetails -> if (it.virtualFile in snippets) null else FileTagDetails(it.virtualFile)
                 is FolderTagDetails -> FolderTagDetails(it.folder)
-                else -> null
+                else -> if (keepOtherTags) it else null
             }
         }.distinct()
     }

@@ -1061,6 +1061,84 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         else -> emptyList()
     }
 
+    fun testAgentQueueControlsSelectByIdAndWaitForCleanup() {
+        val model = service<ModelSettings>()
+        val previous = ModelSettingsState().apply { copyFrom(model.state) }
+        val services = service<CustomServicesSettings>().state.services
+        val fixture = CustomServiceSettingsState().apply {
+            name = "Queue fixture"
+            chatCompletionSettings.body["model"] = "synthetic-model"
+        }
+        services.add(fixture)
+        model.setModel(FeatureType.AGENT, fixture.id, ServiceType.CUSTOM_OPENAI)
+        val id = "queue-controls"
+        val panel = AgentToolWindowTabPanel(project, AgentSession(id, Conversation()))
+        val agent = project.service<AgentService>()
+        @Suppress("UNCHECKED_CAST")
+        val jobs = agent.javaClass.getDeclaredField("sessionJobs").apply { isAccessible = true }
+            .get(agent) as MutableMap<String, kotlinx.coroutines.Job>
+        val running = kotlinx.coroutines.Job()
+        jobs[id] = running
+        try {
+            fun pending() = agent.getPendingMessages(id).filter { it.uiVisible }
+            fun links(text: String) = settingsComponents(panel).filterIsInstance<ActionLink>()
+                .filter { it.text == text }.toList()
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val file = addSearchFile(useSearchContentRoot(), "queued/Example.txt", "ATTACHMENT")
+            val tag = ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails(file)
+            panel.submitMessage(MessageWithContext("same"))
+            panel.submitMessage(MessageWithContext("same", listOf(tag)))
+            tag.selected = false
+            panel.submitMessage(MessageWithContext("keep"))
+            panel.submitMessage(MessageWithContext("priority", pinnedContext = "PIN"))
+            val original = pending()
+            assertThat(original).hasSize(4)
+            val stale = links("Stop and run")[0]
+            links("Remove")[0].doClick(0)
+            assertThat(pending()).containsExactlyElementsOf(original.drop(1))
+            stale.doClick(0)
+            assertFalse(running.isCancelled)
+            input.setTextAndFocus("unsent")
+            links("Edit")[0].doClick(0)
+            assertEquals("unsent", input.currentPromptText())
+            assertEquals(3, pending().size)
+            input.clearText()
+            links("Edit")[0].doClick(0)
+            assertEquals("same", input.currentPromptText())
+            assertTrue(input.getSelectedTags().filterIsInstance<ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails>()
+                .any { it.virtualFile == file })
+            assertThat(pending()).containsExactly(original[2], original[3])
+            agent.addToQueue(MessageWithContext("internal", uiVisible = false), id)
+            val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+                .get(panel) as AgentEventHandler
+            events.onQueuedMessagesResolved(null)
+            assertEquals(2, links("Stop and run").size)
+            assertFalse(agent.interruptForQueuedTurn("another-session", original[3].id))
+            links("Stop and run").last().doClick(0)
+            assertTrue(running.isCancelled)
+            assertTrue(agent.isSessionRunning(id))
+            assertThat(agent.getPendingMessages(id)).containsExactly(original[3], original[2])
+            val unrelated = kotlinx.coroutines.Job().apply { complete() }
+            assertNull(agent.finishAndTakeNext(id, unrelated))
+            val selected = requireNotNull(agent.finishAndTakeNext(id, running))
+            assertSame(original[3], selected)
+            assertEquals("PIN", selected.pinnedContext)
+            assertNull(agent.finishAndTakeNext(id, running))
+            events.onQueuedMessagesResolved(selected)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(1, links("Stop and run").size)
+            assertThat(pending()).containsExactly(original[2])
+            assertEquals("same", input.currentPromptText())
+            links("Remove").single().doClick(0)
+            assertThat(links("Stop and run")).isEmpty()
+            assertThat(pending()).isEmpty()
+        } finally {
+            Disposer.dispose(panel)
+            services.remove(fixture)
+            model.loadState(previous)
+        }
+    }
+
     fun testStopDiscardsOnlyTheSelectedSessionsQueuedMessages() {
         val service = project.service<AgentService>()
         val stopped = "stop-queued-turn-fixture"
@@ -3704,7 +3782,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
             override fun onHistoryCompressionStateChanged(isCompressing: Boolean) {
                 compressionStates += isCompressing
-                if (isCompressing) queue.add(MessageWithContext("QUEUED_AFTER_READ", listOf(queuedTag)))
+                if (isCompressing) {
+                    queue.add(MessageWithContext("NEXT_USER_TURN", listOf(queuedTag)))
+                    queue.add(MessageWithContext("QUEUED_AFTER_READ", listOf(queuedTag), uiVisible = false))
+                }
             }
         }
         val executor = object : PromptExecutor() {
@@ -3781,8 +3862,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(users).containsOnlyOnce("Check the file.")
         assertThat(users.single { it.contains("QUEUED_AFTER_READ") }).contains("QUEUED_FILE_WITNESS")
         assertThat(continued.count { it.content.contains("COMPACT_FIXTURE_SUMMARY") }).isEqualTo(1)
-        assertThat(continued.joinToString { it.content }).doesNotContain("OLDER_FIXTURE_TURN")
-        assertThat(queue).isEmpty()
+        assertThat(continued.joinToString { it.content }).doesNotContain("OLDER_FIXTURE_TURN", "NEXT_USER_TURN")
+        assertThat(queue.single().text).isEqualTo("NEXT_USER_TURN")
+        assertThat(queue.single().tags.single()).isSameAs(queuedTag)
     }
 
     private fun useSearchContentRoot(): Path {

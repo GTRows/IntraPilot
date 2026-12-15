@@ -1,17 +1,25 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.queue
 
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.CodeGPTBundle
+import java.util.UUID
 import ee.carlrobert.codegpt.conversations.message.QueuedMessage
 import java.awt.BorderLayout
 import java.awt.Font
 import javax.swing.BorderFactory
 
 class QueuedMessagePanel(
-    private val queuedMessages: List<QueuedMessage>
+    private val queuedMessages: List<QueuedMessage>,
+    private val onEdit: (UUID) -> Unit,
+    private val onRemove: (UUID) -> Unit,
+    private val onRunNow: (UUID) -> Unit
 ) : JBPanel<QueuedMessagePanel>() {
 
     init {
@@ -40,11 +48,7 @@ class QueuedMessagePanel(
         }
 
         val count = queuedMessages.size
-        val labelText = if (count == 1) {
-            "QUEUED:"
-        } else {
-            "QUEUED ($count):"
-        }
+        val labelText = CodeGPTBundle.get("ui.agent.queue.title", count.toString())
 
         val label = JBLabel(labelText).apply {
             font = JBUI.Fonts.smallFont().deriveFont(Font.BOLD)
@@ -60,22 +64,30 @@ class QueuedMessagePanel(
         }
 
         for ((index, message) in queuedMessages.withIndex()) {
-            val messageLabel = JBLabel("↳ ${message.prompt}").apply {
+            val preview = message.prompt.take(160).replace('\n', ' ').replace('\r', ' ')
+            val messageLabel = JBLabel("${index + 1}. $preview").apply {
                 font = JBUI.Fonts.smallFont()
-                foreground = JBColor(0x808080, 0x808080)
-                border = JBUI.Borders.empty(2, 0)
+                border = JBUI.Borders.empty(2, 0, 2, 6)
+                minimumSize = java.awt.Dimension(0, preferredSize.height)
             }
-
             val gbc = java.awt.GridBagConstraints().apply {
                 gridx = 0
                 gridy = index
                 weightx = 1.0
-                weighty = 0.0
                 fill = java.awt.GridBagConstraints.HORIZONTAL
-                anchor = java.awt.GridBagConstraints.NORTHWEST
-                insets = java.awt.Insets(0, 0, 2, 0)
             }
             messagesContentPanel.add(messageLabel, gbc)
+            gbc.weightx = 0.0
+            gbc.insets = JBUI.insetsLeft(6)
+            fun action(key: String, handle: (UUID) -> Unit) {
+                gbc.gridx++
+                val link = ActionLink(CodeGPTBundle.get(key)) { handle(message.id) }
+                link.font = JBUI.Fonts.smallFont()
+                messagesContentPanel.add(link, gbc)
+            }
+            action("ui.agent.queue.edit", onEdit)
+            action("ui.agent.queue.remove", onRemove)
+            action("ui.agent.queue.run", onRunNow)
         }
 
         val scrollPane = JBScrollPane(messagesContentPanel).apply {
@@ -91,5 +103,4 @@ class QueuedMessagePanel(
         add(contentPanel, BorderLayout.CENTER)
     }
 
-    fun getQueuedMessages(): List<QueuedMessage> = queuedMessages
 }

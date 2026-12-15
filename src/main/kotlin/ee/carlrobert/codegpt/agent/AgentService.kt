@@ -27,8 +27,6 @@ import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.toolwindow.agent.AgentSession
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 
@@ -98,8 +96,26 @@ class AgentService(private val project: Project) {
     private val historyService = project.service<AgentCheckpointHistoryService>()
     private val checkpointStorage = historyService.checkpointStorage
 
-    private val _queuedMessageProcessed = MutableSharedFlow<String>()
-    val queuedMessageProcessed = _queuedMessageProcessed.asSharedFlow()
+    internal fun withdrawQueuedTurn(sessionId: String, messageId: UUID): MessageWithContext? {
+        val queue = pendingMessages[sessionId] ?: return null
+        return synchronized(queue) {
+            queue.firstOrNull { it.uiVisible && it.id == messageId }?.also { queue.remove(it) }
+        }
+    }
+
+    internal fun interruptForQueuedTurn(sessionId: String, messageId: UUID): Boolean {
+        val job = sessionJobs[sessionId] ?: return false
+        val queue = pendingMessages[sessionId] ?: return false
+        synchronized(queue) {
+            if (sessionJobs[sessionId] !== job || job.isCancelled) return false
+            val next = queue.firstOrNull { it.uiVisible && it.id == messageId } ?: return false
+            queue.removeIf { !it.uiVisible || it === next }
+            queue.addFirst(next)
+        }
+        // Only the old job's completion callback can start the selected turn.
+        job.cancel()
+        return true
+    }
 
     fun addToQueue(message: MessageWithContext, sessionId: String) {
         val queue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
@@ -268,9 +284,9 @@ class AgentService(private val project: Project) {
                 } finally {
                     ApplicationManager.getApplication().invokeLater {
                         // Queue handoff and the Agent panel's Stop action share the UI thread.
-                        if (sessionJobs.remove(sessionId, completedJob) && !project.isDisposed) {
-                            startNextQueuedMessage(sessionId, events)
-                        }
+                        val next = finishAndTakeNext(sessionId, completedJob) ?: return@invokeLater
+                        events.onQueuedMessagesResolved(next)
+                        submitMessage(next, events, sessionId)
                     }
                 }
             }
@@ -380,13 +396,14 @@ class AgentService(private val project: Project) {
             ?: agent.id
     }
 
-    private fun startNextQueuedMessage(sessionId: String, events: AgentEvents) {
-        val queue = pendingMessages[sessionId] ?: return
-        val next = synchronized(queue) { queue.pollFirst() } ?: return
-        if (next.uiVisible) {
-            events.onQueuedMessagesResolved(next)
+    internal fun finishAndTakeNext(sessionId: String, completedJob: Job): MessageWithContext? {
+        if (!sessionJobs.remove(sessionId, completedJob) || project.isDisposed) return null
+        val queue = pendingMessages[sessionId] ?: return null
+        return synchronized(queue) {
+            // Skill context belongs to the finished run and must never become its own turn.
+            queue.removeIf { !it.uiVisible }
+            queue.pollFirst()
         }
-        submitMessage(next, events, sessionId)
     }
 
     private fun ensureSessionRuntime(

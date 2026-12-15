@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui;
 
 import static com.intellij.notification.NotificationType.INFORMATION;
@@ -7,7 +9,6 @@ import static ee.carlrobert.codegpt.Icons.Default;
 import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 
-import com.intellij.execution.ExecutionBundle;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationListener;
 import com.intellij.notification.NotificationType;
@@ -120,12 +121,6 @@ public class OverlayUtil {
             }
           }
 
-          @NotNull
-          @Override
-          public String getDoNotShowMessage() {
-            return ExecutionBundle.message("don.t.ask.again");
-          }
-
           @Override
           public boolean shouldSaveOptionsOnCancel() {
             return true;
@@ -147,12 +142,6 @@ public class OverlayUtil {
             if (isSelected) {
               ConfigurationSettings.getState().setIgnoreGitCommitTokenLimit(true);
             }
-          }
-
-          @NotNull
-          @Override
-          public String getDoNotShowMessage() {
-            return ExecutionBundle.message("don.t.ask.again");
           }
 
           @Override

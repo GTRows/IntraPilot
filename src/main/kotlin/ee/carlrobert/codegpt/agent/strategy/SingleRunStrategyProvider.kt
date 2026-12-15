@@ -187,7 +187,10 @@ internal class SingleRunStrategyProvider(
                     }
 
                     val queuedMessages = synchronized(pendingMessageQueue) {
-                        pendingMessageQueue.toList().also { pendingMessageQueue.clear() }
+                        // Only internal context (e.g. an approved Skill) belongs to this run.
+                        pendingMessageQueue.filterNot { it.uiVisible }.also {
+                            pendingMessageQueue.removeIf { message -> !message.uiVisible }
+                        }
                     }
                     if (queuedMessages.isNotEmpty()) {
                         progress.newInput()
@@ -195,7 +198,6 @@ internal class SingleRunStrategyProvider(
                             val input = it.promptText(project)
                             appendPrompt { user(input) }
                         }
-                        events.onQueuedMessagesResolved()
                         linkReader?.prepare(queuedMessages.flatMap { it.submittedLinks })?.let { call ->
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)

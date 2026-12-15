@@ -585,15 +585,7 @@ class AgentEventHandler(
     }
 
     override fun onQueuedMessagesResolved(message: MessageWithContext?) {
-        val pendingMessage = message
-            ?: project.service<AgentService>()
-                .getPendingMessages(sessionId)
-                .firstOrNull { it.uiVisible }
-            ?: return
-        logger.debug(
-            "Resolving queued message in UI for session=$sessionId messageId=${pendingMessage.id} uiVisible=${pendingMessage.uiVisible} preview=[omitted]"
-        )
-        onQueuedMessagePromoted(pendingMessage)
+        if (message != null && message.uiVisible) onQueuedMessagePromoted(message)
     }
 
     override fun onRunCheckpointUpdated(runMessageId: UUID, ref: CheckpointRef?) {
