@@ -16,3 +16,9 @@ This release targets Windows x64, IntelliJ IDEA 2025.2.4 through 2026.3.x (build
 ## License
 
 IntraPilot is an independent fork of [ProxyAI 3.8.1](https://github.com/carlrobertoh/ProxyAI/releases/tag/3.8.1). ProxyAI copyright 2023 Carl-Robert Linnupuu. See [Apache-2.0](LICENSE) and [NOTICE](NOTICE).
+
+## Development builds
+
+This branch includes the repository safeguards described in [SECURITY.md](SECURITY.md).
+An unreviewed development build must not be installed or launched. For published
+source snapshots and packages, see [Releases](https://github.com/GTRows/IntraPilot/releases).
