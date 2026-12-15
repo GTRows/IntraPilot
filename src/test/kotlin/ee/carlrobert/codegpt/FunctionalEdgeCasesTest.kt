@@ -1776,6 +1776,106 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testUsageDailyTotalsWithoutHoursAndFirstNewResponse() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val settings = UsageConfigurable()
+        val date = LocalDate.of(2025, 4, 3)
+        try {
+            val fixture = UsageHistory().apply {
+                record(date, 70, 4, 74, "fixture", FeatureType.AGENT, hour = 8)
+                record(date, 20, 5, 25, "fixture", FeatureType.CHAT, hour = 10)
+            }.getState().apply { hours.clear() }
+            history.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(fixture), UsageHistoryState::class.java))
+            val pane = settings.createComponent()
+            fun parts() = settingsComponents(pane)
+            fun graph() = parts().filterIsInstance<UsagePlot>().first()
+            fun table() = parts().filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Usage data" }
+            fun view(label: String) = parts().filterIsInstance<JToggleButton>().single { it.text == label }.doClick(0)
+            parts().filterIsInstance<JSpinner>().single().value =
+                Date.from(date.atStartOfDay(ZoneId.systemDefault()).toInstant())
+            assertEquals(1, graph().componentCount)
+            assertThat((graph().getComponent(0) as JButton).toolTipText).contains("99 tokens", "Agent 74", "Chat 25")
+            val labels = parts().filterIsInstance<javax.swing.JLabel>().map { it.text }.toList()
+            assertThat(labels).anyMatch { it?.contains("Only the daily total") == true }
+            assertThat(labels).anyMatch { it?.startsWith("No tool calls recorded") == true }
+            view("Analytics")
+            assertEquals(1, table().rowCount)
+            assertEquals("99", table().getValueAt(0, 1))
+            view("Overview")
+            history.record(date, 8, 3, 11, "fixture", FeatureType.AGENT, hour = 16)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(24, graph().componentCount)
+            assertThat((graph().getComponent(16) as JButton).toolTipText).contains("16:00", "11 tokens")
+            assertThat((graph().getComponent(8) as JButton).toolTipText).contains("No responses")
+            assertTrue(parts().filterIsInstance<javax.swing.JLabel>().any {
+                it.text?.contains("1 of 3 responses. 99 tokens") == true
+            })
+            view("Analytics")
+            assertEquals("110", table().getValueAt(0, 1))
+            assertEquals("Hour unknown", table().getValueAt(1, 0))
+            assertEquals("99", table().getValueAt(1, 1))
+            assertEquals("16:00", table().getValueAt(9, 0))
+            assertEquals("11", table().getValueAt(9, 1))
+            assertEquals(1, history.getState().hours.size)
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
+        }
+    }
+
+    fun testUsageYearPaintsCalendarAndReplacesMonthlyPlot() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val settings = UsageConfigurable()
+        val date = LocalDate.of(2024, 2, 29)
+        try {
+            history.loadState(UsageHistory().apply {
+                record(date, 40, 6, 46, "fixture", FeatureType.CHAT)
+                record(date.minusDays(1), 10, 5, 15, "fixture", FeatureType.CHAT)
+                record(date.plusMonths(1), 4, 5, 9, "fixture", FeatureType.AGENT)
+                record(date.minusYears(1), 200, 50, 250, "fixture", FeatureType.AGENT)
+            }.getState())
+            val pane = settings.createComponent()
+            fun parts() = settingsComponents(pane)
+            fun period(name: String) = parts().filterIsInstance<JToggleButton>().single { it.name == "usage." + name }.doClick(0)
+            fun plot() = parts().filterIsInstance<UsagePlot>().first()
+            fun grids() = parts().filterIsInstance<JTable>().filter { it.accessibleContext.accessibleName == "Annual activity" }
+            parts().filterIsInstance<JSpinner>().single().value =
+                Date.from(date.atStartOfDay(ZoneId.systemDefault()).toInstant())
+            period("MONTH")
+            for (width in listOf(480, 1640)) {
+                assertEquals(29, plot().componentCount)
+                period("YEAR")
+                assertEquals(12, plot().componentCount)
+                assertThat((plot().getComponent(1) as JButton).toolTipText).contains("2024-02", "61 tokens")
+                assertThat((plot().getComponent(2) as JButton).toolTipText).contains("2024-03", "9 tokens")
+                val grid = grids().single()
+                grid.setSize(grid.preferredSize)
+                grid.doLayout()
+                val image = java.awt.image.BufferedImage(width, 300, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                val canvas = image.createGraphics()
+                try {
+                    grid.paint(canvas)
+                    plot().setSize(width, 220)
+                    plot().doLayout()
+                    plot().paint(canvas)
+                } finally {
+                    canvas.dispose()
+                }
+                val column = (0 until grid.columnCount).first { grid.getValueAt(3, it)?.toString()?.startsWith("2024-02-29") == true }
+                val renderer = grid.prepareRenderer(grid.getCellRenderer(3, column), 3, column)
+                assertThat(renderer.accessibleContext.accessibleName).contains("2024-02-29", "46 tokens")
+                period("MONTH")
+                assertTrue(grids().none())
+            }
+            assertEquals(29, plot().componentCount)
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
+        }
+    }
+
     fun testUsageSettingsRenderTheFourCalendarRanges() {
         checkOpenUsagePanelReceivesCompletedResponses()
         val settings = UsageConfigurable()

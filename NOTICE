@@ -129,3 +129,6 @@ eligible file in the current project.
 
 IntraPilot 0.1.20 adds native usage charts, hourly token counts and aggregate
 tool activity from main agent and subagent completion events.
+
+IntraPilot 0.1.21 fixes the annual Usage calendar and distinguishes daily
+records with no recorded hour from hourly activity.

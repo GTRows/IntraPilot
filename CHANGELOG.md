@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-15
+
+### Fixed
+
+- Day shows a daily total when older responses have no recorded hour. Mixed days distinguish hourly activity from earlier totals.
+- Year displays monthly totals and a daily heatmap. Switching from Month no longer leaves overlapping charts.
+- Tool activity explains when the selected period has no recorded calls.
+
 ## [0.1.20] - 2026-12-15
 
 ### Changed

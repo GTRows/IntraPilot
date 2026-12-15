@@ -339,15 +339,18 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             val currentHour = java.time.LocalTime.now(zone).hour
             val rows = buildList {
                 add(selected.toString() to totals)
+                if (unassigned.responses > 0 && unassigned.responses < totals.responses) {
+                    add(CodeGPTBundle.get("ui.usage.unknownHour") to unassigned)
+                }
+                if (unassigned.responses > 0 && unassigned.responses == totals.responses) return@buildList
                 for (slot in hours.asReversed()) {
                     val hour = checkNotNull(slot.hour)
                     if (selected != today || hour <= currentHour || slot.total.responses > 0) {
                         add(hour.toString().padStart(2, '0') + ":00" to slot.total)
                     }
                 }
-                if (unassigned.responses > 0) add(CodeGPTBundle.get("ui.usage.notRecorded") to unassigned)
             }
-            updateTable(rows, CodeGPTBundle.get("ui.usage.date"))
+            updateTable(rows, if (rows.size == 1) CodeGPTBundle.get("ui.usage.dayOnly") else CodeGPTBundle.get("ui.usage.date"))
         } else {
             updateTable(bins.asReversed().map { entry ->
                 val day = LocalDate.ofEpochDay(entry.day)

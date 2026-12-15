@@ -152,14 +152,19 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
         plot.removeAll()
         metrics.removeAll()
         val year = period == UsagePeriod.YEAR
-        actions.isVisible = !year
-        heading.text = if (year) CodeGPTBundle.get("ui.usage.dailyActivityYear", date.year.toString())
-            else CodeGPTBundle.get("ui.usage.history")
+        val byHour = period == UsagePeriod.DAY
+        val slots = state.slots(period, date)
+        val timed = if (byHour) UsageDay().apply { slots.forEach { add(it.total) } } else total
+        val dailyOnly = byHour && total.responses > 0 && timed.responses == 0L
+        heading.text = when {
+            year -> CodeGPTBundle.get("ui.usage.monthsOfYear", date.year.toString())
+            dailyOnly -> CodeGPTBundle.get("ui.usage.dayTotal", date.toString())
+            else -> CodeGPTBundle.get("ui.usage.history")
+        }
         metrics.add(metric(CodeGPTBundle.get("ui.usage.total"), if (total.responses > 0 && total.responsesWithUsage + total.responsesWithEstimate == 0L) "-" else number.format(total.chartTokens)))
         metrics.add(metric(CodeGPTBundle.get("ui.usage.input"), if (total.responsesWithBreakdown > 0) number.format(total.inputTokens) else "-"))
         metrics.add(metric(CodeGPTBundle.get("ui.usage.output"), if (total.responsesWithBreakdown > 0) number.format(total.outputTokens) else "-"))
         metrics.add(metric(CodeGPTBundle.get("ui.usage.completedResponses"), number.format(total.responses)))
-        val slots = state.slots(period, date)
         val labels = slots.map {
             when (period) {
                 UsagePeriod.DAY -> it.hour.toString().padStart(2, '0')
@@ -168,7 +173,6 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
                 UsagePeriod.YEAR -> it.date.month.getDisplayName(TextStyle.SHORT, DynamicBundle.getLocale())
             }
         }
-        val byHour = period == UsagePeriod.DAY
         val captions = slots.mapIndexed { i, slot ->
             if (byHour) labels[i] + ":00" else if (year) java.time.YearMonth.from(slot.date).toString() else slot.date.toString()
         }
@@ -178,45 +182,64 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
             add(footer, BorderLayout.SOUTH)
             border = JBUI.Borders.emptyBottom(18)
         })
-        if (year) {
-            plot.add(createYear(date, today, state.days), BorderLayout.CENTER)
-            details.text = describe(state.days.firstOrNull { it.day == date.toEpochDay() } ?: UsageDay(day = date.toEpochDay()))
-            footer.add(details)
-            if (total.responsesWithEstimate > 0) footer.add(JBLabel(CodeGPTBundle.get("ui.usage.estimateLegend")))
-        } else {
-            val model = split.selectedIndex == 1
-            val data = if (split.selectedIndex == 2) {
-                series(slots.map { it.tokenSplit() }) {
-                    when (it) {
-                        "input" -> CodeGPTBundle.get("ui.usage.input")
-                        "output" -> CodeGPTBundle.get("ui.usage.output")
-                        "estimate" -> CodeGPTBundle.get("ui.usage.estimatedTokens")
-                        else -> CodeGPTBundle.get("ui.usage.unclassified")
-                    }
+        val tokenSlots = if (dailyOnly) listOf(UsageSlot(date, null, total, state.dimensions, emptyList())) else slots
+        val tokenLabels = if (dailyOnly) listOf(date.toString()) else labels
+        val groupByModel = split.selectedIndex == 1
+        val data = if (split.selectedIndex == 2) {
+            series(tokenSlots.map { it.tokenSplit() }) {
+                when (it) {
+                    "input" -> CodeGPTBundle.get("ui.usage.input")
+                    "output" -> CodeGPTBundle.get("ui.usage.output")
+                    "estimate" -> CodeGPTBundle.get("ui.usage.estimatedTokens")
+                    else -> CodeGPTBundle.get("ui.usage.unclassified")
                 }
-            } else series(slots.map { it.breakdown(model).mapValues { part -> part.value.chartTokens } }) { name(it, model) }
-            val descriptions = slots.mapIndexed { i, slot ->
-                val text = describe(slot.total)
-                if (byHour) captions[i] + " · " + text else text
             }
-            details.text = CodeGPTBundle.get("ui.usage.coverage", number.format(total.responsesWithUsage),
-                number.format(total.responses), number.format(total.responsesWithBreakdown))
-            plot.add(UsagePlot(labels, descriptions, data, false, values.isSelected, number) {
-                details.text = it
-                details.toolTipText = it
-            }, BorderLayout.CENTER)
-            if (data.isNotEmpty()) plot.add(legend(data, true), BorderLayout.SOUTH)
-            footer.add(details)
-            if (byHour && total.responses > slots.sumOf { it.total.responses }) {
-                footer.add(JBLabel(CodeGPTBundle.get("ui.usage.noHours")))
+        } else series(tokenSlots.map { it.breakdown(groupByModel).mapValues { part -> part.value.chartTokens } }) { name(it, groupByModel) }
+        val descriptions = tokenSlots.mapIndexed { i, slot ->
+            when {
+                year -> describe(slot.total, captions[i])
+                dailyOnly -> describe(total)
+                byHour -> captions[i] + " · " + describe(slot.total)
+                else -> describe(slot.total)
             }
         }
+        details.text = CodeGPTBundle.get("ui.usage.coverage", number.format(total.responsesWithUsage),
+            number.format(total.responses), number.format(total.responsesWithBreakdown))
+        plot.add(UsagePlot(tokenLabels, descriptions, data, false, values.isSelected, number) {
+            details.text = it
+            details.toolTipText = it
+        }, BorderLayout.CENTER)
+        if (data.isNotEmpty()) plot.add(legend(data, true), BorderLayout.SOUTH)
+        if (dailyOnly) {
+            footer.add(JBLabel(CodeGPTBundle.get("ui.usage.noHours")))
+        } else if (byHour && total.responses > timed.responses) {
+            val untimed = total.subtract(timed)
+            val note = CodeGPTBundle.get("ui.usage.partialHours", number.format(timed.responses),
+                number.format(total.responses), number.format(untimed.chartTokens))
+            footer.add(JBLabel(note).apply { toolTipText = note })
+        }
+        footer.add(details)
         val reported = if (total.responses > 0 && total.responsesWithUsage == 0L)
             CodeGPTBundle.get("ui.usage.notReported") else number.format(total.totalTokens)
         footer.add(JBLabel(CodeGPTBundle.get("ui.usage.sources", reported,
             number.format(total.estimatedTokens), number.format(total.responsesWithEstimate))))
+        if (year) {
+            val calendar = section(CodeGPTBundle.get("ui.usage.dailyActivityYear", date.year.toString()))
+            val selected = JBLabel(describe(state.days.firstOrNull { it.day == date.toEpochDay() }
+                ?: UsageDay(day = date.toEpochDay())))
+            calendar.add(createYear(date, today, state.days, selected), BorderLayout.CENTER)
+            calendar.add(JPanel(GridLayout(0, 1)).apply {
+                add(selected)
+                if (total.responsesWithEstimate > 0) add(JBLabel(CodeGPTBundle.get("ui.usage.estimateLegend")))
+            }, BorderLayout.SOUTH)
+        }
         fun lines(title: String, filter: JComboBox<String>, data: List<Pair<String, List<Long>>>) {
-            val container = section(title + "    " + number.format(data.sumOf { it.second.sum() }), filter)
+            val count = data.sumOf { it.second.sum() }
+            val container = section(if (data.isEmpty()) title else title + "    " + number.format(count), filter)
+            if (data.isEmpty()) {
+                container.add(JBLabel(CodeGPTBundle.get("ui.usage.noActivity")), BorderLayout.CENTER)
+                return
+            }
             val legend = legend(data, false)
             val hint = JBLabel(" ")
             container.add(UsagePlot(labels, captions, data, true, false, number) {
@@ -230,12 +253,22 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
         }
         if (activity.isSelected) {
             val child = when (scope.selectedIndex) { 1 -> false; 2 -> true; else -> null }
-            lines(activity.text, scope, series(slots.map { it.toolCounts(child) }) { it.ifEmpty { other } })
+            if (slots.all { it.tools.isEmpty() }) {
+                section(activity.text, scope).add(JBLabel(CodeGPTBundle.get("ui.usage.noToolCounts")), BorderLayout.CENTER)
+            } else {
+                lines(activity.text, scope, series(slots.map { it.toolCounts(child) }) { it.ifEmpty { other } })
+            }
         }
         if (responses.isSelected) {
             val model = responseSplit.selectedIndex == 0
-            lines(responses.text, responseSplit,
-                series(slots.map { it.breakdown(model).mapValues { part -> part.value.responses } }) { name(it, model) })
+            if (dailyOnly) {
+                val counts = series(tokenSlots.map { it.breakdown(model).mapValues { part -> part.value.responses } }) { name(it, model) }
+                section(responses.text + "    " + number.format(total.responses), responseSplit)
+                    .add(legend(counts, false), BorderLayout.CENTER)
+            } else {
+                lines(responses.text, responseSplit,
+                    series(slots.map { it.breakdown(model).mapValues { part -> part.value.responses } }) { name(it, model) })
+            }
         }
         if (modelTable.isSelected) {
             val rows = UsageSlot(date, null, total, state.dimensions, emptyList()).breakdown(true)
@@ -300,7 +333,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
         return JBScrollPane(table).apply { border = JBUI.Borders.empty() }
     }
 
-    private fun createYear(date: LocalDate, today: LocalDate, days: List<UsageDay>): JScrollPane {
+    private fun createYear(date: LocalDate, today: LocalDate, days: List<UsageDay>, selected: JBLabel): JScrollPane {
         val first = date.withDayOfYear(1)
         val end = first.plusYears(1).minusDays(1)
         val gridStart = first.minusDays(first.dayOfWeek.value - 1L)
@@ -325,7 +358,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
 
             override fun changeSelection(rowIndex: Int, columnIndex: Int, toggle: Boolean, extend: Boolean) {
                 super.changeSelection(rowIndex, columnIndex, toggle, extend)
-                details.text = getValueAt(rowIndex, columnIndex)?.toString() ?: "No date selected."
+                selected.text = getValueAt(rowIndex, columnIndex)?.toString().orEmpty()
             }
         }.apply {
             accessibleContext.accessibleName = CodeGPTBundle.get("ui.usage.annualActivity")
@@ -370,8 +403,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
         return scroll(grid).apply { setColumnHeaderView(months) }
     }
 
-    private fun describe(entry: UsageDay): String {
-        val date = LocalDate.ofEpochDay(entry.day).toString()
+    private fun describe(entry: UsageDay, date: String = LocalDate.ofEpochDay(entry.day).toString()): String {
         if (entry.responses == 0L) return "$date · ${CodeGPTBundle.get("ui.usage.noResponses")}"
         val amount = if (entry.responsesWithUsage > 0) CodeGPTBundle.get("ui.usage.tokenCount", number.format(entry.totalTokens))
             else CodeGPTBundle.get("ui.usage.tokenCountUnavailable")
@@ -404,7 +436,7 @@ internal class UsageGraphs(private val number: NumberFormat) : JPanel(BorderLayo
             background = table.background
             foreground = table.foreground
             text = ""
-            accessibleContext.accessibleName = cell?.description.orEmpty()
+            getAccessibleContext().accessibleName = cell?.description.orEmpty()
             return this
         }
 
