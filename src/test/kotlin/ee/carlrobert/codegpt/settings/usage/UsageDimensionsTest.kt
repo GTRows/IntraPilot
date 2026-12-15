@@ -127,4 +127,53 @@ class UsageDimensionsTest {
             assertEquals(5L, bins.sumOf { it.totalTokens })
         }
     }
+    @Test
+    fun localHoursHandleMidnightAndDoNotInventLegacyActivity() {
+        val day = LocalDate.of(2028, 2, 29)
+        val history = UsageHistory()
+        history.loadState(UsageHistoryState(tracking = true, days = mutableListOf(
+            UsageDay(day = day.toEpochDay(), responses = 1, responsesWithUsage = 1, totalTokens = 80))))
+        history.record(day, 7, 3, null, "first", FeatureType.AGENT, hour = 23) { 15 }
+        history.record(day, null, null, null, "second", FeatureType.CHAT, hour = 23) { 20 }
+        history.record(day.plusDays(1), 1, 2, null, hour = 0)
+        val state = history.getState()
+        val hours = state.slots(UsagePeriod.DAY, day)
+        assertEquals(24, hours.size)
+        assertEquals(30L, hours.sumOf { it.total.chartTokens })
+        assertEquals(2L, hours.last().total.responses)
+        assertEquals(30L, hours.last().tokenSplit().values.sum())
+        assertEquals(20L, hours.last().breakdown(true).getValue("second").estimatedTokens)
+        assertEquals(10L, hours.last().breakdown(false).getValue("AGENT").totalTokens)
+        assertEquals(3L, state.slots(UsagePeriod.DAY, day.plusDays(1)).first().total.chartTokens)
+        val month = state.slots(UsagePeriod.MONTH, day)
+        assertEquals(29, month.size)
+        assertEquals(110L, month.sumOf { it.total.chartTokens })
+        assertEquals(80L, month.last().breakdown(true).getValue("").totalTokens)
+        assertEquals(113L, state.slots(UsagePeriod.WEEK, day).sumOf { it.total.chartTokens })
+        assertEquals(113L, state.slots(UsagePeriod.YEAR, day).sumOf { it.total.chartTokens })
+    }
+
+    @Test
+    fun toolActivityIsSeparateLocalAndHonorsOptOut() {
+        val day = LocalDate.of(2026, 12, 31)
+        val time = day.atTime(12, 30)
+        val history = UsageHistory()
+        repeat(3) { history.recordTool("Read", false, time) }
+        history.recordTool("IntelliJSearch", true, time)
+        history.recordTool("PRIVATE_UNKNOWN_TOOL", true, time)
+        history.recordTool("__exit__", false, time)
+        history.setPreferences(false, false)
+        history.recordTool("Write", true, time)
+        history.record(day, 3, 2, null)
+        val state = UsageHistory().apply { loadState(history.getState()) }.getState()
+        assertTrue(state.days.isEmpty())
+        assertTrue(state.hours.isEmpty())
+        assertEquals(3, state.tools.size)
+        val slot = state.slots(UsagePeriod.DAY, day)[12]
+        assertEquals(5L, slot.toolCounts(null).values.sum())
+        assertEquals(mapOf("Read" to 3L), slot.toolCounts(false))
+        assertEquals(mapOf("IntelliJSearch" to 1L, "" to 1L), slot.toolCounts(true))
+        assertEquals(5L, state.slots(UsagePeriod.WEEK, day).sumOf { it.toolCounts(null).values.sum() })
+        assertTrue(state.slots(UsagePeriod.MONTH, day.plusDays(1)).all { it.tools.isEmpty() })
+    }
 }

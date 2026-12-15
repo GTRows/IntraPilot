@@ -22,7 +22,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 import javax.swing.ButtonGroup
 import javax.swing.JButton
-import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JSpinner
@@ -44,11 +43,12 @@ class UsageConfigurable : Configurable {
         reset()
     }
 
-    override fun isModified(): Boolean = panel?.preferences()?.let { it != history.preferences() } ?: false
+    override fun isModified(): Boolean = panel?.let { it.preferences() != history.preferences() || it.viewOptions() != history.viewOptions() } ?: false
 
     override fun apply() {
         panel?.preferences()?.let {
             history.setPreferences(it.tracking, it.streamUsage)
+            panel?.let { view -> history.setViewOptions(view.viewOptions()) }
             panel?.reset(it)
         }
     }
@@ -66,7 +66,12 @@ class UsageConfigurable : Configurable {
 private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayout(0, JBUI.scale(12))) {
     private val number = NumberFormat.getIntegerInstance(DynamicBundle.getLocale())
     private val zone = ZoneId.systemDefault()
-    private val range = JComboBox(UsagePeriod.entries.toTypedArray()).apply { selectedItem = UsagePeriod.MONTH }
+    private val ranges = UsagePeriod.entries.associateWith { period ->
+        JToggleButton(period.toString(), period == UsagePeriod.DAY).apply {
+            name = "usage." + period.name
+            addActionListener { refresh() }
+        }
+    }
     private val date = JSpinner(SpinnerDateModel()).apply { editor = JSpinner.DateEditor(this, "yyyy-MM-dd") }
     private val enabled = JBCheckBox(CodeGPTBundle.get("ui.usage.recordLocalTokenUsage"))
     private val requestStreaming = JBCheckBox(CodeGPTBundle.get("ui.usage.requestTokenCountsInStreamingResponses"))
@@ -98,6 +103,15 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     private val output = JBLabel()
     private val coverage = JBLabel()
     private val graph = UsageGraphs(number)
+    private val summaryPanel = JPanel(BorderLayout(0, JBUI.scale(6)))
+    private val graphScroll = JBScrollPane(object : JPanel(BorderLayout()), javax.swing.Scrollable {
+        init { add(graph, BorderLayout.NORTH) }
+        override fun getPreferredScrollableViewportSize() = JBUI.size(550, 390)
+        override fun getScrollableTracksViewportWidth() = true
+        override fun getScrollableTracksViewportHeight() = false
+        override fun getScrollableUnitIncrement(rect: java.awt.Rectangle, orientation: Int, direction: Int) = JBUI.scale(18)
+        override fun getScrollableBlockIncrement(rect: java.awt.Rectangle, orientation: Int, direction: Int) = rect.height
+    }).apply { border = JBUI.Borders.empty() }
     private val table = JBTable().apply {
         accessibleContext.accessibleName = CodeGPTBundle.get("ui.usage.usageData")
         rowHeight = JBUI.scale(25)
@@ -108,13 +122,13 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     private val viewChoice = controls(chartChoice, tableChoice, modelChoice, featureChoice)
     private val displayLayout = CardLayout()
     private val display = JPanel(displayLayout).apply {
-        add(graph, "chart")
+        add(graphScroll, "chart")
         add(JBScrollPane(table), "table")
     }
 
     init {
         border = JBUI.Borders.empty(12)
-        range.accessibleContext.accessibleName = CodeGPTBundle.get("ui.usage.usagePeriod")
+        ButtonGroup().apply { ranges.values.forEach { add(it) } }
         date.accessibleContext.accessibleName = CodeGPTBundle.get("ui.usage.calendarDate")
         ButtonGroup().apply {
             add(overview)
@@ -131,9 +145,20 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         next.addActionListener { move(1) }
 
         todayButton.addActionListener { selectDate(LocalDate.now(zone)) }
-        val navigation = controls(overview, analytics, refreshStatus)
-        val periods = controls(range, button(CodeGPTBundle.get("ui.usage.previous")) { move(-1) }, date, next, todayButton,
-            button(CodeGPTBundle.get("conversation.refreshAction.title")) { refreshCurrentDate() })
+        val navigation = JPanel(BorderLayout()).apply {
+            add(controls(overview, analytics), BorderLayout.WEST)
+            add(controls(refreshStatus, button(CodeGPTBundle.get("conversation.refreshAction.title")) { refreshCurrentDate() }), BorderLayout.EAST)
+        }
+        val previous = button(CodeGPTBundle.get("ui.usage.previous")) { move(-1) }
+        listOf(previous to "<", next to ">").forEach { (button, symbol) ->
+            button.toolTipText = button.text
+            button.accessibleContext.accessibleName = button.text
+            button.text = symbol
+        }
+        val periods = JPanel(BorderLayout()).apply {
+            add(controls(*ranges.values.toTypedArray()), BorderLayout.WEST)
+            add(controls(previous, date, next, todayButton), BorderLayout.EAST)
+        }
         val top = JPanel(GridLayout(0, 1, 0, JBUI.scale(3))).apply {
             add(navigation)
             add(periods)
@@ -151,19 +176,21 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
                 toolTipText = CodeGPTBundle.get("ui.usage.accountHelp")
             }))
         }
+        summaryPanel.add(summary, BorderLayout.NORTH)
+        summaryPanel.add(JPanel(GridLayout(0, 1)).apply {
+            add(coverage)
+            add(comparison)
+        }, BorderLayout.CENTER)
         val content = JPanel(BorderLayout(0, JBUI.scale(9))).apply {
-            add(JPanel(BorderLayout(0, JBUI.scale(6))).apply {
-                add(summary, BorderLayout.NORTH)
-                add(JPanel(GridLayout(0, 1)).apply {
-                    add(coverage)
-                    add(comparison)
-                }, BorderLayout.CENTER)
+            add(JPanel(BorderLayout()).apply {
+                add(summaryPanel, BorderLayout.NORTH)
                 add(viewChoice, BorderLayout.SOUTH)
             }, BorderLayout.NORTH)
             add(display, BorderLayout.CENTER)
         }
         val collection = JPanel(GridLayout(0, 1, 0, JBUI.scale(3))).apply {
             border = JBUI.Borders.emptyLeft(4)
+            add(controls(*graph.options().toTypedArray()))
             add(requestStreaming)
             add(JBLabel(CodeGPTBundle.get("ui.usage.requestStreamingCountsWhenTheConfiguredServerSupportsThem")))
             isVisible = false
@@ -178,7 +205,6 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             add(collection, BorderLayout.CENTER)
             add(recordingStatus, BorderLayout.SOUTH)
         }, BorderLayout.SOUTH)
-        range.addActionListener { refresh() }
         date.addChangeListener { refresh() }
         enabled.addItemListener { updateRecordingStatus() }
         requestStreaming.addItemListener { updateRecordingStatus() }
@@ -215,9 +241,12 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         }
     }
 
+    fun viewOptions() = graph.preferences()
+
     fun preferences() = UsagePreferences(enabled.isSelected, requestStreaming.isSelected)
 
     fun reset(preferences: UsagePreferences) {
+        graph.reset(history.viewOptions())
         enabled.isSelected = preferences.tracking
         requestStreaming.isSelected = preferences.streamUsage
         updateRecordingStatus()
@@ -225,6 +254,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     }
 
     private fun showView() {
+        summaryPanel.isVisible = analytics.isSelected && !chartChoice.isSelected
         viewChoice.isVisible = analytics.isSelected
         displayLayout.show(display, if (analytics.isSelected && !chartChoice.isSelected) "table" else "chart")
     }
@@ -235,7 +265,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
 
     private fun selectedDate(): LocalDate = (date.value as Date).toInstant().atZone(zone).toLocalDate()
 
-    private fun selectedPeriod(): UsagePeriod = range.selectedItem as UsagePeriod
+    private fun selectedPeriod(): UsagePeriod = ranges.entries.first { it.value.isSelected }.key
 
     private fun adjacentDate(current: LocalDate, period: UsagePeriod, direction: Long): LocalDate = when (period) {
         UsagePeriod.DAY -> current.plusDays(direction)
@@ -255,7 +285,9 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         val period = selectedPeriod()
         val selected = selectedDate()
         val today = LocalDate.now(zone)
-        val state = history.getState()
+        val start = period.starts(selected).first().toEpochDay()
+        val end = minOf(period.starts(adjacentDate(selected, period, 1)).first().toEpochDay() - 1, today.toEpochDay())
+        val state = history.snapshot(start..end, period == UsagePeriod.DAY)
         val days = state.days.filter { it.day <= today.toEpochDay() }
         val bins = period.bins(selected, days).takeWhile { it.day <= today.toEpochDay() }
         val totals = UsageDay().apply { bins.forEach(::add) }
@@ -287,9 +319,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
         todayButton.isEnabled = selected != today
         next.isEnabled = period.starts(adjacentDate(selected, period, 1)).first() <= today
         if (analytics.isSelected && (modelChoice.isSelected || featureChoice.isSelected)) {
-            val start = period.starts(selected).first().toEpochDay()
-            val end = minOf(period.starts(adjacentDate(selected, period, 1)).first().toEpochDay() - 1, today.toEpochDay())
-            val entries = state.dimensions.filter { it.usage.day in start..end }
+            val entries = state.dimensions
             val label = if (modelChoice.isSelected) CodeGPTBundle.get("ui.usage.model") else CodeGPTBundle.get("ui.usage.feature")
             val classified = UsageDay()
             val grouped = entries.groupBy {
@@ -303,6 +333,21 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
             updateTable(grouped.entries.sortedByDescending { it.value.chartTokens }.map {
                 it.key.ifBlank { CodeGPTBundle.get("ui.usage.notRecorded") } to it.value
             }, label)
+        } else if (period == UsagePeriod.DAY && bins.isNotEmpty()) {
+            val hours = state.slots(period, selected)
+            val unassigned = totals.subtract(UsageDay().apply { hours.forEach { add(it.total) } })
+            val currentHour = java.time.LocalTime.now(zone).hour
+            val rows = buildList {
+                add(selected.toString() to totals)
+                for (slot in hours.asReversed()) {
+                    val hour = checkNotNull(slot.hour)
+                    if (selected != today || hour <= currentHour || slot.total.responses > 0) {
+                        add(hour.toString().padStart(2, '0') + ":00" to slot.total)
+                    }
+                }
+                if (unassigned.responses > 0) add(CodeGPTBundle.get("ui.usage.notRecorded") to unassigned)
+            }
+            updateTable(rows, CodeGPTBundle.get("ui.usage.date"))
         } else {
             updateTable(bins.asReversed().map { entry ->
                 val day = LocalDate.ofEpochDay(entry.day)
@@ -311,7 +356,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
                 label to entry
             }, CodeGPTBundle.get("ui.usage.date"))
         }
-        graph.update(period, bins, days, selected, today)
+        if (overview.isSelected || chartChoice.isSelected) graph.update(period, state, selected, today, totals)
         refreshStatus.text = CodeGPTBundle.get("ui.usage.refreshedAt",
             java.time.LocalTime.now(zone).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
     }
@@ -324,6 +369,7 @@ private class UsagePanel(private val history: UsageHistory) : JPanel(BorderLayou
     private fun differenceValue(entry: UsageDay) = entry.relativeDifference?.let { percent.format(it) } ?: "—"
 
     private fun updateTable(entries: List<Pair<String, UsageDay>>, firstColumn: String) {
+        table.setDefaultRenderer(Any::class.java, DefaultTableCellRenderer().apply { putClientProperty("html.disable", true) })
         table.model = object : AbstractTableModel() {
             private val columns = listOf(firstColumn, CodeGPTBundle.get("ui.usage.reportedTokens"), CodeGPTBundle.get("ui.usage.input"), CodeGPTBundle.get("ui.usage.output"), CodeGPTBundle.get("ui.usage.responsesWithUsage"),
                 CodeGPTBundle.get("ui.usage.local"), CodeGPTBundle.get("ui.usage.difference"),

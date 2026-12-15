@@ -2,14 +2,12 @@
 
 <!-- Modified by the IntraPilot contributors. -->
 
-IntraPilot requires IntelliJ IDEA 2025.2.4 (build 252.27397.103) or later in the 252 release line on Windows x64 and an approved, organization-hosted OpenAI-compatible Chat Completions endpoint. Ask your administrator for the endpoint, model ID, and any required API key.
+IntraPilot requires IntelliJ IDEA 2026.1 and an approved, organization-hosted OpenAI-compatible Chat Completions endpoint. Ask your administrator for the endpoint, model ID, and any required API key.
 
 1. In IntelliJ IDEA, open **Settings → Plugins**, then select **Install Plugin from Disk** from the gear menu. Select the verified ZIP supplied by your organization and restart IntelliJ IDEA.
 2. Open **Settings → Tools → IntraPilot → Connections → Model Server**. Configure the approved endpoint and model ID in **Chat Completions**. Enter an API key when the endpoint requires one. The IDE stores the key in its local credential store.
-3. Click **Apply**, then **Test Connection**. The test sends a short synthetic Chat Completions request. Only a valid assistant reply creates a new local registration for the exact endpoint, model and private IPv4 addresses. An existing managed policy takes precedence. If certificate validation fails, check the server chain and trusted certificates in IntelliJ IDEA with your organization.
+3. Click **Apply**, then **Test Connection**. The test resolves your saved organization's Chat Completions host, checks for private IPv4 addresses, and stores the exact endpoint and model in this IDE profile. An existing organization-managed model policy still takes precedence.
 4. Select the model roles in **Settings → Tools → IntraPilot → Models**. Open **IntraPilot → Chat** and send a short synthetic prompt before using project context. After changing the URL, model, or key, apply the changes and test the connection again.
-
-Interactive model connections use IntelliJ IDEA server certificate settings. If you enable automatic acceptance of untrusted certificates in the IDE, a forged certificate for the same hostname could be accepted. Use a trusted organizational certificate authority and keep automatic acceptance disabled where possible.
 
 ### Context length
 
@@ -42,6 +40,19 @@ server value when available and estimates only to fill gaps. Older records
 retain their original coverage. Account-wide usage across other clients is
 unavailable through the configured completion requests.
 
+Open **Settings > Tools > IntraPilot > Usage**. Day shows local hours 00-23,
+Week starts on Monday, Month follows calendar days and Year keeps the daily
+heatmap. Hover or select a column for exact figures. Group the bars by feature,
+model or input/output. The largest groups appear separately. Analytics keeps
+the detailed counts, including missing usage, with recent dates first.
+
+Hourly details and tool counts start with this update. Older responses remain
+in totals without invented timestamps. Tool activity counts calls returning
+a result, including errors, separately for the main agent and subagents.
+It stores only fixed tool categories and aggregated counts, never arguments,
+paths or results. Collection settings can hide optional charts and the model
+table. Hiding a view does not stop recording.
+
 In **Settings > Tools > IntraPilot > Usage**, clear **Record local token usage**
 and click **Apply** to stop collecting new records. For servers that reject
 streaming counts, clear **Request token counts in streaming responses** under
@@ -66,6 +77,31 @@ Inline help starts **Off** on first use and on upgrade from earlier versions. Th
 For manual help, choose **Selection toolbar (manual)**. Select code in the editor and click **IntraPilot** in the selection toolbar. Enter your instructions and submit when ready. This uses the approved model selected for **Inline Edit**.
 
 To use automatic suggestions, choose **Standalone line comments (automatic)** under **Chat and Editor → Code Completion → Inline help trigger**. In the connection's **Code Completions** tab, configure the approved endpoint and `model` request field, and enable code completions. For a Chat Completions endpoint, select **Chat-based FIM**. Save the connection, then select the model under **Models → Autocomplete**.
+
+## Reading internal links
+
+Enable Read for the integration in Connections. Paste a supported HTTPS link into Agent and send your question. IntraPilot reads the resource and supplies the result to the selected approved model before it responds. For a long URL, paste the link by itself and type your question separately in the same message. Chat still lets you preview the content before attaching it.
+
+Agent recognizes Confluence page links, Bitbucket and GitHub Enterprise pull requests, and GitLab merge requests within configured scopes. Submit up to eight distinct links per message. Links in a retrieved page are not followed automatically. To read another page, send its link in your own message.
+
+## Reviewing a Bitbucket pull request
+
+1. In a trusted project, enable **Bitbucket**, **Read** and **Diff** in **Connections > Internal Integrations**. Comment permission is optional. Use an approved internal model in Agent Build.
+2. Open **Settings > Tools > IntraPilot > PR Reviewer**. Choose a depth, response language, severity levels and comment templates. Keep the mandatory template fields. Custom mode requires review criteria.
+3. To include local guidance, enter a project-relative folder such as `docs/knowledge`. In its `INDEX.md`, link relevant pages using Markdown, for example `[Controller conventions](web/controller.md)`. The reviewer uses a bounded index excerpt and up to three matching pages. Only authorized local files qualify. No directory is built in.
+4. In an idle Agent Build tab, type `/review-pr` followed by an approved Bitbucket PR URL. Optionally add one approved Confluence page URL after it. The reviewer does not follow links in retrieved content. Only the supplied URLs and reviewer context are used. Attachments and previous chat messages are not included.
+5. Inspect the highlighted added or removed lines, the local coverage report and the proposed comments. Edit drafts or deselect individual comments. Check the final summary separately. Each post requires its own confirmation and a fresh PR check. Inline comments go first and the summary goes last. No branch checkout, code edit, merge, approval or change request is made. "Changes requested" is advisory text.
+6. Run `/re-review` with the same PR URL after a push. Include the optional specification URL again if needed. Review prior findings, possible fixes with evidence and unverified items. Missing findings are not automatically counted as fixed. Both commands use a prior local baseline when available. The reviewer suppresses previously submitted findings it recognizes and the same summary revision. It does not read other reviewers' threads. Check Bitbucket manually after uncertain delivery.
+
+Quick reviews use the PR data without local files. Standard adds changed source excerpts and optional related files. Deep and Custom can also use the IntelliJ Java reference index. Use the PR source commit in a single matching local Git checkout. Unavailable, modified or excluded files can reduce coverage. A separate, tool-free model pass can check proposed findings. Both passes use the selected Agent model. The plugin accepts at most 256 KiB per integration response, reviews up to 16 text sections and marks unsupported or skipped sections. A review is not a guarantee of correctness.
+
+Regular reviews keep a local, non-roaming baseline of up to 80 issues per PR, including titles, relative paths, line numbers, revision and submission fingerprints. Temporary Agent reviews are preview-only and do not save a baseline. Review settings are local to the IDE and project. No project files are created.
+
+## Opening a pull or merge request
+
+In Connections > Internal Integrations, enable the relevant code host. Each checked review action requires confirmation every time. Uncheck creation or commenting to block it. An existing managed policy must explicitly permit each action. The token must have the required server permissions.
+
+Use Agent in Build mode. Try "Open a pull request from feature/search to develop with a summary of the changes" or "Comment on PR 17 asking for a test for empty input." Review the server, repository, branches or request number, and the exact text before clicking Accept. Reject cancels the request. Branches must already exist on that server. Local edits and unpushed commits are not included. If the result is uncertain, check the repository before trying again.
 
 ## Model requests and file edits
 
@@ -158,36 +194,3 @@ approve tools.
    directory only when the destination is unused. Resolve name collisions and
    relative paths manually. The old skills directory is no longer scanned.
    No automatic file move, deletion or project trust change is required.
-
-## Optional internal context
-
-Open **Settings > Tools > IntraPilot > Connections > Internal Integrations**. Enable Bitbucket Data Center or Confluence Data Center, enter the HTTPS server base URL including its context path, and enter your HTTP access token or personal access token. Select the required read, search or diff permissions and click **Apply**. **Test Connection** is optional. The Bitbucket test checks server availability. Use **Preview** to check access to the resource.
-
-Leave the repository or space key blank to use the resources available to your token, subject to any installed policy. To limit access, enter a repository in PROJECT/repository format or a space key. In Chat or Agent, open **Internal Context** to preview a PR link or Confluence page. A numeric PR ID requires a repository. Use a matching Git remote or enable repository search and select the repository. Review the result before attaching it to your draft.
-
-## Reading internal links
-
-Enable Read for the integration in Connections. Paste a supported HTTPS link into Agent and send your question. IntraPilot reads the resource and supplies the result to the selected approved model before it responds. For a long URL, paste the link by itself and type your question separately in the same message. Chat still lets you preview the content before attaching it.
-
-Agent recognizes Confluence page links, Bitbucket and GitHub Enterprise pull requests, and GitLab merge requests within configured scopes. Submit up to eight distinct links per message. Links in a retrieved page are not followed automatically. To read another page, send its link in your own message.
-
-## Reviewing a Bitbucket pull request
-
-1. In a trusted project, enable **Bitbucket**, **Read** and **Diff** in **Connections > Internal Integrations**. Comment permission is optional. Use an approved internal model in Agent Build.
-2. Open **Settings > Tools > IntraPilot > PR Reviewer**. Choose a depth, response language, severity levels and comment templates. Keep the mandatory template fields. Custom mode requires review criteria.
-3. To include local guidance, enter a project-relative folder such as `docs/knowledge`. In its `INDEX.md`, link relevant pages using Markdown, for example `[Controller conventions](web/controller.md)`. The reviewer uses a bounded index excerpt and up to three matching pages. Only authorized local files qualify. No directory is built in.
-4. In an idle Agent Build tab, type `/review-pr` followed by an approved Bitbucket PR URL. Optionally add one approved Confluence page URL after it. The reviewer does not follow links in retrieved content. Only the supplied URLs and reviewer context are used. Attachments and previous chat messages are not included.
-5. Inspect the highlighted added or removed lines, the local coverage report and the proposed comments. Edit drafts or deselect individual comments. Check the final summary separately. Each post requires its own confirmation and a fresh PR check. Inline comments go first and the summary goes last. No branch checkout, code edit, merge, approval or change request is made. "Changes requested" is advisory text.
-6. Run `/re-review` with the same PR URL after a push. Include the optional specification URL again if needed. Review prior findings, possible fixes with evidence and unverified items. Missing findings are not automatically counted as fixed. Both commands use a prior local baseline when available. The reviewer suppresses previously submitted findings it recognizes and the same summary revision. It does not read other reviewers' threads. Check Bitbucket manually after uncertain delivery.
-
-Quick reviews use the PR data without local files. Standard adds changed source excerpts and optional related files. Deep and Custom can also use the IntelliJ Java reference index. Use the PR source commit in a single matching local Git checkout. Unavailable, modified or excluded files can reduce coverage. A separate, tool-free model pass can check proposed findings. Both passes use the selected Agent model. The plugin accepts at most 256 KiB per integration response, reviews up to 16 text sections and marks unsupported or skipped sections. A review is not a guarantee of correctness.
-
-Regular reviews keep a local, non-roaming baseline of up to 80 issues per PR, including titles, relative paths, line numbers, revision and submission fingerprints. Temporary Agent reviews are preview-only and do not save a baseline. Review settings are local to the IDE and project. No project files are created.
-
-## Opening a pull or merge request
-
-In Connections > Internal Integrations, enable the relevant code host. Each checked review action requires confirmation every time. Uncheck creation or commenting to block it. An existing managed policy must explicitly permit each action. The token must have the required server permissions.
-
-Use Agent in Build mode. Try "Open a pull request from feature/search to develop with a summary of the changes" or "Comment on PR 17 asking for a test for empty input." Review the server, repository, branches or request number, and the exact text before clicking Accept. Reject cancels the request. Branches must already exist on that server. Local edits and unpushed commits are not included. If the result is uncertain, check the repository before trying again.
-
-For managed code hosts the optional field `"reviewActions": ["CREATE", "COMMENT"]` belongs in the individual entry in `approved-integrations.json`. Omit either action to deny it. Omit the field to keep the entry read-only. Confluence remains read-only.

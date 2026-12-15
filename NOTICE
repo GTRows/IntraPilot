@@ -126,3 +126,6 @@ Users can choose automatic suggestions while typing standalone line comments.
 
 AI method name suggestions require user opt-in and read code only from an
 eligible file in the current project.
+
+IntraPilot 0.1.20 adds native usage charts, hourly token counts and aggregate
+tool activity from main agent and subagent completion events.

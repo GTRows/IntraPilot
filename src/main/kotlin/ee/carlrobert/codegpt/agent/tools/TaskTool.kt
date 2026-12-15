@@ -14,6 +14,7 @@ import ai.koog.prompt.executor.clients.LLMClientException
 import ai.koog.serialization.JSONSerializer
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
+import ee.carlrobert.codegpt.settings.usage.UsageHistory
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import com.intellij.openapi.project.Project
@@ -576,6 +577,7 @@ private class SubagentToolCallBridge(
         val tool = toolRegistry?.getToolOrNull(ctx.toolName) ?: return
         val childId = pendingChildIds.remove(callId)
         val toolResult = ctx.toolResult ?: return
+        UsageHistory.getInstance()?.recordTool(ctx.toolName, child = true)
         val decodedResult = runCatching {
             tool.decodeResult(toolResult, koogJsonSerializer)
         }.getOrElse { toolResult }

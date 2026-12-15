@@ -22,6 +22,7 @@ import ai.koog.prompt.message.RequestMetaInfo
 import ai.koog.prompt.tokenizer.Tokenizer
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.settings.usage.UsageHistory
 import ee.carlrobert.codegpt.EncodingManager
 import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
@@ -248,6 +249,7 @@ object ProxyAIAgent {
                         return@onToolCallCompleted
                     }
 
+                    UsageHistory.getInstance()?.recordTool(ctx.toolName, child = false)
                     val uiId = when {
                         ctx.toolCallId != null -> toolCallToUiId[ctx.toolCallId] ?: ctx.toolCallId
                         anonymousToolIds.isNotEmpty() -> anonymousToolIds.removeFirst()

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-15
+
+### Changed
+
+- Open Settings > Tools > IntraPilot > Usage to see tokens by hour, weekday or calendar day. The annual heatmap is still available.
+- Show totals above the bars and group usage by feature, model or input and output. Check model response trends and sort the model table.
+- Filter tool activity by main agent or subagents. Collection settings let you hide optional charts and the model table.
+- Hourly data and tool counts start with this update. Older daily totals stay intact. The dashboard distinguishes server counts from local estimates and respects the existing recording preference.
+
 ## [0.1.19] - 2026-12-15
 
 ### Changed

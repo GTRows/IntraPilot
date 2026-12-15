@@ -11,6 +11,7 @@ import ee.carlrobert.codegpt.settings.service.FeatureType
 import org.jetbrains.annotations.PropertyKey
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.temporal.TemporalAdjusters
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -20,20 +21,42 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     private val changes = CopyOnWriteArrayList<() -> Unit>()
     private val days = sortedMapOf<Long, UsageDay>()
     private val dimensions = linkedMapOf<UsageDimensions, UsageDay>()
+    private val hours = linkedMapOf<UsageDimensions, UsageDay>()
+    private val tools = linkedMapOf<ToolBucket, Long>()
+    private var display = UsageDisplay()
     private var tracking = true
     private var streamUsage = true
 
     @Synchronized
-    override fun getState() = UsageHistoryState(
-        tracking, streamUsage, days.values.map { it.copy() }.toMutableList(),
-        dimensions.map { (key, usage) -> UsageDimensionDay(key.model, key.feature, usage.copy()) }.toMutableList(),
-        preferencesSaved = true
+    override fun getState() = snapshot(Long.MIN_VALUE..Long.MAX_VALUE, includeHours = true)
+
+    @Synchronized
+    internal fun snapshot(range: LongRange, includeHours: Boolean) = UsageHistoryState(
+        tracking, streamUsage, days.values.filter { it.day in range }.map { it.copy() }.toMutableList(),
+        dimensions.filterKeys { it.day in range }.map { (key, usage) -> UsageDimensionDay(key.model, key.feature, usage.copy()) }.toMutableList(),
+        preferencesSaved = true,
+        hours = if (includeHours) hours.filterKeys { it.day in range }.map { (key, usage) ->
+            UsageDimensionDay(key.model, key.feature, usage.copy(), key.hour)
+        }.toMutableList() else mutableListOf(),
+        tools = tools.filterKeys { it.day in range }.map { (key, count) ->
+            UsageToolHour(key.day, key.hour, key.category, key.child, count)
+        }.toMutableList(),
+        display = display.copy()
     )
 
     @Synchronized
     override fun loadState(state: UsageHistoryState) {
         tracking = state.tracking
         streamUsage = state.streamUsage
+        display = state.display.copy()
+        hours.clear()
+        state.hours.filter { it.hour in 0..23 }.forEach {
+            hours[UsageDimensions(it.usage.day, it.model, it.feature, it.hour)] = it.usage.copy()
+        }
+        tools.clear()
+        state.tools.filter { it.hour in 0..23 && it.count > 0 }.forEach {
+            tools[ToolBucket(it.day, it.hour, category(it.category), it.child)] = it.count
+        }
         days.clear()
         state.days.forEach { days[it.day] = it.copy() }
         dimensions.clear()
@@ -51,6 +74,28 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     @Synchronized
     internal fun preferences() = UsagePreferences(tracking, streamUsage)
 
+    @Synchronized
+    internal fun viewOptions() = display.copy()
+
+    @Synchronized
+    internal fun setViewOptions(options: UsageDisplay) {
+        display = options.copy()
+    }
+
+    private fun category(tool: String) = when (tool) {
+        "Read", "IntelliJSearch", "Edit", "Write", "Task", "Diagnostics", "TodoWrite" -> tool
+        else -> ""
+    }
+
+    internal fun recordTool(tool: String, child: Boolean, time: LocalDateTime = LocalDateTime.now()) {
+        synchronized(this) {
+            if (!tracking || tool == "__exit__") return
+            val key = ToolBucket(time.toLocalDate().toEpochDay(), time.hour, category(tool), child)
+            tools[key] = (tools[key] ?: 0L) + 1
+        }
+        changes.forEach { it() }
+    }
+
     internal fun onResponse(listener: () -> Unit): () -> Unit {
         changes.add(listener)
         return { changes.remove(listener) }
@@ -58,7 +103,7 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
 
     internal fun record(
         date: LocalDate, input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null,
-        cached: Int? = null, reasoning: Int? = null, estimate: (() -> Long)? = null
+        cached: Int? = null, reasoning: Int? = null, hour: Int = LocalDateTime.now().hour, estimate: (() -> Long)? = null
     ) {
         if (!preferences().tracking) return
         val measured = UsageDay(day = date.toEpochDay(), responses = 1)
@@ -84,6 +129,9 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
         synchronized(this) {
             if (!tracking) return
             val day = measured.day
+            require(hour in 0..23)
+            val hourly = UsageDimensions(day, model.orEmpty(), feature?.name.orEmpty(), hour)
+            hours.getOrPut(hourly) { UsageDay(day = day) }.add(measured)
             days.getOrPut(day) { UsageDay(day = day) }.add(measured)
             if (!model.isNullOrBlank() || feature != null) {
                 val key = UsageDimensions(day, model.orEmpty(), feature?.name.orEmpty())
@@ -107,7 +155,8 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
         }
     }
 
-    private data class UsageDimensions(val day: Long, val model: String, val feature: String)
+    private data class UsageDimensions(val day: Long, val model: String, val feature: String, val hour: Int = -1)
+    private data class ToolBucket(val day: Long, val hour: Int, val category: String, val child: Boolean)
 
     companion object {
         internal fun getInstance(): UsageHistory? =
@@ -117,7 +166,8 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
             input: Int?, output: Int?, total: Int?, model: String? = null, feature: FeatureType? = null,
             cached: Int? = null, reasoning: Int? = null, estimate: (() -> Long)? = null
         ) {
-            getInstance()?.record(LocalDate.now(), input, output, total, model, feature, cached, reasoning, estimate)
+            val time = LocalDateTime.now()
+            getInstance()?.record(time.toLocalDate(), input, output, total, model, feature, cached, reasoning, time.hour, estimate)
         }
     }
 }
@@ -128,13 +178,32 @@ data class UsageHistoryState(
     var streamUsage: Boolean = false,
     var days: MutableList<UsageDay> = mutableListOf(),
     var dimensions: MutableList<UsageDimensionDay> = mutableListOf(),
-    var preferencesSaved: Boolean = false
+    var preferencesSaved: Boolean = false,
+    var hours: MutableList<UsageDimensionDay> = mutableListOf(),
+    var tools: MutableList<UsageToolHour> = mutableListOf(),
+    var display: UsageDisplay = UsageDisplay()
+)
+
+data class UsageDisplay(
+    var values: Boolean = true,
+    var toolActivity: Boolean = true,
+    var responses: Boolean = true,
+    var modelTable: Boolean = true
+)
+
+data class UsageToolHour(
+    var day: Long = 0,
+    var hour: Int = 0,
+    var category: String = "",
+    var child: Boolean = false,
+    var count: Long = 0
 )
 
 data class UsageDimensionDay(
     var model: String = "",
     var feature: String = "",
     var usage: UsageDay = UsageDay(),
+    var hour: Int = -1,
 )
 
 data class UsageDay(
@@ -225,5 +294,57 @@ internal enum class UsagePeriod(@PropertyKey(resourceBundle = "messages.codegpt"
             }
             bucket
         }
+    }
+}
+
+internal data class UsageSlot(
+    val date: LocalDate, val hour: Int?, val total: UsageDay,
+    val parts: List<UsageDimensionDay>, val tools: List<UsageToolHour>
+) {
+    fun breakdown(byModel: Boolean): Map<String, UsageDay> {
+        val grouped = linkedMapOf<String, UsageDay>()
+        val classified = UsageDay()
+        for (part in parts) {
+            val key = if (byModel) part.model else part.feature
+            grouped.getOrPut(key) { UsageDay() }.add(part.usage)
+            classified.add(part.usage)
+        }
+        val unknown = total.subtract(classified)
+        if (unknown.responses > 0) grouped.getOrPut("") { UsageDay() }.add(unknown)
+        return grouped
+    }
+
+    fun toolCounts(child: Boolean?) = tools.filter { child == null || it.child == child }
+        .groupBy { it.category }.mapValues { (_, items) -> items.sumOf { it.count } }
+
+    fun tokenSplit(): Map<String, Long> {
+        val split = total.inputTokens + total.outputTokens
+        val valid = split <= total.totalTokens
+        return linkedMapOf(
+            "input" to if (valid) total.inputTokens else 0L,
+            "output" to if (valid) total.outputTokens else 0L,
+            "unclassified" to if (valid) total.totalTokens - split else total.totalTokens,
+            "estimate" to total.estimatedTokens
+        )
+    }
+}
+
+internal fun UsageHistoryState.slots(period: UsagePeriod, date: LocalDate): List<UsageSlot> {
+    if (period == UsagePeriod.DAY) {
+        val day = date.toEpochDay()
+        val entries = hours.filter { it.usage.day == day }.groupBy { it.hour }
+        val activity = tools.filter { it.day == day }.groupBy { it.hour }
+        return List(24) { hour ->
+            val parts = entries[hour].orEmpty()
+            val total = UsageDay(day = day).apply { parts.forEach { add(it.usage) } }
+            UsageSlot(date, hour, total, parts, activity[hour].orEmpty())
+        }
+    }
+    val entries = dimensions.groupBy { it.usage.day }
+    val activity = tools.groupBy { it.day }
+    return period.bins(date, days).map { total ->
+        val start = LocalDate.ofEpochDay(total.day)
+        val range = total.day until total.day + if (period == UsagePeriod.YEAR) start.lengthOfMonth() else 1
+        UsageSlot(start, null, total, range.flatMap { entries[it].orEmpty() }, range.flatMap { activity[it].orEmpty() })
     }
 }

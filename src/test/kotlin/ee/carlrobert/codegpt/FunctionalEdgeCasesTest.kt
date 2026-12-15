@@ -138,6 +138,7 @@ import ee.carlrobert.codegpt.settings.usage.UsageConfigurable
 import ee.carlrobert.codegpt.settings.usage.UsageHistory
 import ee.carlrobert.codegpt.settings.usage.UsageHistoryState
 import ee.carlrobert.codegpt.settings.usage.UsagePeriod
+import ee.carlrobert.codegpt.settings.usage.UsagePlot
 import ee.carlrobert.codegpt.toolwindow.agent.AgentEventHandler
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
@@ -1702,6 +1703,79 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(UsagePeriod.YEAR.bins(leapDay, days).map { it.totalTokens }.take(3)).containsExactly(0, 40, 30)
     }
 
+    fun testUsageHourlyDashboardFiltersAndPersistence() {
+        val history = checkNotNull(UsageHistory.getInstance())
+        val original = history.getState()
+        val settings = UsageConfigurable()
+        try {
+            history.loadState(UsageHistory().getState())
+            val day = LocalDate.of(2024, 2, 29)
+            history.record(day, 2000, 15, null, "fixture", FeatureType.AGENT, hour = 9)
+            history.record(day, null, null, null, "second", FeatureType.CHAT, hour = 9) { 30 }
+            history.recordTool("Read", true, day.atTime(9, 40))
+            history.recordTool("PRIVATE_UNKNOWN_TOOL", false, day.atTime(9, 55))
+            val pane = settings.createComponent()
+            fun components() = settingsComponents(pane)
+            components().filterIsInstance<JSpinner>().single().value =
+                Date.from(day.atStartOfDay(ZoneId.systemDefault()).toInstant())
+            fun plots() = components().filterIsInstance<UsagePlot>().toList()
+            fun tip(index: Int) = (plots()[index].getComponent(9) as JButton).toolTipText
+            assertEquals(3, plots().size)
+            assertTrue(plots().all { it.componentCount == 24 })
+            assertThat(tip(0)).contains("09:00", "Agent", "Chat")
+            assertThat(tip(1)).contains("Read", "Other")
+            assertThat(tip(2)).contains("fixture", "second")
+            val filters = components().filterIsInstance<JComboBox<*>>().toList()
+            filters.single { it.selectedItem == "All agents" }.selectedIndex = 2
+            assertThat(tip(1)).contains("Read").doesNotContain("Other")
+            filters.single { it.selectedItem == "By Feature" }.selectedIndex = 2
+            assertThat(tip(0)).contains("Input", "Output", "Estimated tokens")
+            val table = components().filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Model usage" }
+            assertEquals(2, table.rowCount)
+            assertEquals(2015L, table.getValueAt(0, 5))
+            assertEquals(30L, table.getValueAt(1, 5))
+            for (width in listOf(420, 920)) for (plot in plots()) {
+                plot.setSize(width, 220)
+                plot.doLayout()
+                val image = java.awt.image.BufferedImage(width, 220, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                val graphics = image.createGraphics()
+                try {
+                    for (dark in listOf(false, true)) {
+                        plot.background = if (dark) java.awt.Color.DARK_GRAY else java.awt.Color.WHITE
+                        plot.foreground = if (dark) java.awt.Color.WHITE else java.awt.Color.BLACK
+                        plot.paint(graphics)
+                    }
+                } finally {
+                    graphics.dispose()
+                }
+                assertTrue((0 until width).any { x -> (0 until 220).any { y -> image.getRGB(x, y) != 0 } })
+            }
+            components().filterIsInstance<javax.swing.JCheckBox>().single { it.text == "Show values" }.doClick(0)
+            components().filterIsInstance<javax.swing.JCheckBox>().single { it.text == "Tool activity" }.doClick(0)
+            assertEquals(2, plots().size)
+            assertTrue(settings.isModified())
+            settings.apply()
+            assertFalse(settings.isModified())
+            val xml = XmlSerializer.serialize(history.getState())
+            assertThat(com.intellij.openapi.util.JDOMUtil.writeElement(xml)).doesNotContain("PRIVATE_UNKNOWN_TOOL")
+            val restored = XmlSerializer.deserialize(xml, UsageHistoryState::class.java)
+            assertEquals(history.getState().hours, restored.hours)
+            assertEquals(history.getState().tools, restored.tools)
+            assertFalse(restored.display.values)
+            assertFalse(restored.display.toolActivity)
+            components().filterIsInstance<JToggleButton>().single { it.text == "Analytics" }.doClick(0)
+            val data = components().filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Usage data" }
+            assertEquals(25, data.rowCount)
+            assertEquals("23:00", data.getValueAt(1, 0))
+            assertEquals("09:00", data.getValueAt(15, 0))
+            assertEquals(data.getValueAt(0, 1), data.getValueAt(15, 1))
+            assertEquals("1 / 2", data.getValueAt(15, 4))
+        } finally {
+            settings.disposeUIResources()
+            history.loadState(original)
+        }
+    }
+
     fun testUsageSettingsRenderTheFourCalendarRanges() {
         checkOpenUsagePanelReceivesCompletedResponses()
         val settings = UsageConfigurable()
@@ -1711,11 +1785,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 yield(component)
                 if (component is Container) component.components.forEach { yieldAll(all(it)) }
             }
-            val range = all(pane).filterIsInstance<JComboBox<*>>().single()
+            val ranges = all(pane).filterIsInstance<JToggleButton>().filter { it.name?.startsWith("usage.") == true }.toList()
+            fun range(period: UsagePeriod) = ranges.single { it.name == "usage." + period.name }
             val overview = all(pane).filterIsInstance<JToggleButton>().singleOrNull { it.text == "Overview" }
             assertThat(overview).describedAs("Usage opens on the Overview dashboard").isNotNull()
             assertThat(checkNotNull(overview).isSelected).isTrue()
-            assertThat(range.selectedItem).isEqualTo(UsagePeriod.MONTH)
+            assertTrue(range(UsagePeriod.DAY).isSelected)
             val analytics = all(pane).filterIsInstance<JToggleButton>().single { it.text == "Analytics" }
             analytics.doClick()
             all(pane).filterIsInstance<JToggleButton>().single { it.text == "Table" }.doClick()
@@ -1725,35 +1800,36 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
             date.value = Date.from(today.atStartOfDay(zone).toInstant())
-            assertThat(range.itemCount).isEqualTo(4)
+            assertThat(ranges.size).isEqualTo(4)
             assertThat(chart.columnCount).isEqualTo(10)
             assertEquals("IntraPilot estimate", chart.getColumnName(5))
             assertEquals("Difference", chart.getColumnName(6))
             assertEquals("Cached input", chart.getColumnName(7))
             assertEquals("Reasoning output", chart.getColumnName(8))
-            range.selectedItem = UsagePeriod.DAY
-            assertThat(chart.rowCount).isEqualTo(1)
+            range(UsagePeriod.DAY).doClick(0)
+            assertThat(chart.rowCount).isBetween(2, 25)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
-            range.selectedItem = UsagePeriod.WEEK
+            assertThat(chart.getValueAt(chart.rowCount - 1, 0)).isEqualTo("00:00")
+            range(UsagePeriod.WEEK).doClick(0)
             assertThat(chart.rowCount).isEqualTo(today.dayOfWeek.value)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
-            range.selectedItem = UsagePeriod.MONTH
+            range(UsagePeriod.MONTH).doClick(0)
             assertThat(chart.rowCount).isEqualTo(today.dayOfMonth)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(today.toString())
-            range.selectedItem = UsagePeriod.YEAR
+            range(UsagePeriod.YEAR).doClick(0)
             assertThat(chart.rowCount).isEqualTo(today.monthValue)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(today.month.getDisplayName(TextStyle.FULL, Locale.getDefault()))
 
             val previousMonth = today.minusMonths(1)
             date.value = Date.from(previousMonth.atStartOfDay(zone).toInstant())
-            range.selectedItem = UsagePeriod.MONTH
+            range(UsagePeriod.MONTH).doClick(0)
             val previousMonthLength = previousMonth.lengthOfMonth()
             assertThat(chart.rowCount).isEqualTo(previousMonthLength)
             assertThat(chart.getValueAt(0, 0)).isEqualTo(previousMonth.withDayOfMonth(previousMonthLength).toString())
             assertThat(chart.getValueAt(1, 0)).isEqualTo(previousMonth.withDayOfMonth(previousMonthLength - 1).toString())
             overview.doClick()
-            assertThat(range.selectedItem).isEqualTo(UsagePeriod.MONTH)
-            val days = all(pane).filterIsInstance<JButton>()
+            assertTrue(range(UsagePeriod.MONTH).isSelected)
+            val days = all(all(pane).filterIsInstance<UsagePlot>().first()).filterIsInstance<JButton>()
                 .mapNotNull { it.accessibleContext.accessibleName?.substringBefore(" · ") }
                 .filter { it.startsWith(previousMonth.toString().take(7)) }
                 .toList()
@@ -1784,7 +1860,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertTrue(settings.isModified())
             settings.apply()
             components.filterIsInstance<JToggleButton>().single { it.text == "Analytics" }.doClick(0)
-            components.filterIsInstance<JComboBox<*>>().single().selectedItem = UsagePeriod.DAY
+            components.filterIsInstance<JToggleButton>().single { it.name == "usage.DAY" }.doClick(0)
             val chart = components.filterIsInstance<JTable>().single { it.accessibleContext.accessibleName == "Usage data" }
             fun receive(feature: FeatureType, total: Int?) {
                 PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
@@ -1834,7 +1910,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }
             val date = all(pane).filterIsInstance<JSpinner>().single()
             date.value = Date.from(leapDay.atStartOfDay(ZoneId.systemDefault()).toInstant())
-            all(pane).filterIsInstance<JComboBox<*>>().single().selectedItem = UsagePeriod.YEAR
+            all(pane).filterIsInstance<JToggleButton>().single { it.name == "usage.YEAR" }.doClick(0)
             val grid = all(pane).filterIsInstance<JTable>()
                 .single { it.accessibleContext.accessibleName == "Annual activity" }
             assertThat(grid.rowCount).isEqualTo(7)
