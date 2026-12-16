@@ -32,6 +32,8 @@ public class GeneralSettingsComponent {
       new JComboBox<>(GeneralSettingsState.ResponseLanguage.values());
   private final ActionLink modelServer;
   private final JPanel panel;
+  private final JComboBox<String> soundProfile = new JComboBox<>(
+      new String[]{"Herdr", CodeGPTBundle.get("settings.sound.classic")});
   private final JBCheckBox desktopAlerts = new JBCheckBox(CodeGPTBundle.get("settings.sound.desktop"));
   private final EnumMap<PromptSound, JBCheckBox> sounds = new EnumMap<>(PromptSound.class);
 
@@ -54,6 +56,7 @@ public class GeneralSettingsComponent {
     addPage(form, "settings.navigation.usage", "settings.home.usageHelp", UsageConfigurable.class);
     addPage(form, "settings.advancedSettings.displayName", "settings.home.advancedHelp", AdvancedSettingsConfigurable.class);
 
+    soundProfile.setSelectedIndex(settings.getState().isClassicSounds() ? 1 : 0);
     desktopAlerts.setSelected(settings.getState().isDesktopAlerts());
     var soundPanel = new JPanel(new GridLayout(0, 2, 8, 2));
     for (var sound : PromptSound.values()) {
@@ -68,13 +71,15 @@ public class GeneralSettingsComponent {
       var play = new JButton(AllIcons.Actions.Execute);
       play.setToolTipText(CodeGPTBundle.get("settings.sound.preview", label));
       play.getAccessibleContext().setAccessibleName(play.getToolTipText());
-      play.addActionListener(event -> sound.preview());
+      play.addActionListener(event -> sound.preview(soundProfile.getSelectedIndex() == 1));
       var row = new JPanel(new java.awt.BorderLayout());
       row.add(box, java.awt.BorderLayout.CENTER);
       row.add(play, java.awt.BorderLayout.LINE_END);
       soundPanel.add(row);
     }
-    form.addVerticalGap(8).addComponent(section("settings.sound.title")).addComponent(soundPanel).addComponent(desktopAlerts);
+    form.addVerticalGap(8).addComponent(section("settings.sound.title"))
+        .addLabeledComponent(CodeGPTBundle.get("settings.sound.profile"), soundProfile)
+        .addComponent(soundPanel).addComponent(desktopAlerts);
     panel = form.addVerticalGap(8)
         .addComponent(section("settings.home.personalization"))
         .addLabeledComponent(CodeGPTBundle.get("settingsConfigurable.displayName.label"), displayNameField)
@@ -95,15 +100,19 @@ public class GeneralSettingsComponent {
   }
 
   boolean soundsModified(GeneralSettingsState state) {
-    return desktopAlerts.isSelected() != state.isDesktopAlerts() || sounds.entrySet().stream().anyMatch(entry -> entry.getValue().isSelected() != entry.getKey().enabled(state));
+    return (soundProfile.getSelectedIndex() == 1) != state.isClassicSounds()
+        || desktopAlerts.isSelected() != state.isDesktopAlerts()
+        || sounds.entrySet().stream().anyMatch(entry -> entry.getValue().isSelected() != entry.getKey().enabled(state));
   }
 
   void resetSounds(GeneralSettingsState state) {
+    soundProfile.setSelectedIndex(state.isClassicSounds() ? 1 : 0);
     desktopAlerts.setSelected(state.isDesktopAlerts());
     sounds.forEach((sound, box) -> box.setSelected(sound.enabled(state)));
   }
 
   void applySounds(GeneralSettingsState state) {
+    state.setClassicSounds(soundProfile.getSelectedIndex() == 1);
     state.setDesktopAlerts(desktopAlerts.isSelected());
     state.setCompletionSound(sounds.get(PromptSound.COMPLETE).isSelected());
     state.setQuestionSound(sounds.get(PromptSound.QUESTION).isSelected());

@@ -18,6 +18,15 @@ public class GeneralSettingsState {
   private ResponseLanguage responseLanguage = ResponseLanguage.ENGLISH;
 
   private boolean desktopAlerts;
+  private boolean classicSounds;
+
+  public boolean isClassicSounds() {
+    return classicSounds;
+  }
+
+  public void setClassicSounds(boolean classicSounds) {
+    this.classicSounds = classicSounds;
+  }
 
   public boolean isDesktopAlerts() {
     return desktopAlerts;

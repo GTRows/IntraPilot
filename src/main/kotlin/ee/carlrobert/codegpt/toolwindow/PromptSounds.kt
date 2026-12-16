@@ -10,13 +10,32 @@ import javax.sound.sampled.AudioSystem
 import kotlin.math.PI
 import kotlin.math.sin
 
+internal class PromptAudio(val bytes: ByteArray, val format: AudioFormat)
+
+private enum class HerdrCue(val file: String, val sampleRate: Float, val size: Int) {
+    DONE("done", 48000f, 207360),
+    REQUEST("request", 44100f, 258048);
+
+    val playing = AtomicBoolean()
+    val audio: PromptAudio? by lazy {
+        val bytes = HerdrCue::class.java.getResourceAsStream("/sounds/herdr/$file.pcm")
+            ?.use { it.readNBytes(size + 1) } ?: return@lazy null
+        if (bytes.size != size) return@lazy null
+        PromptAudio(bytes, AudioFormat(sampleRate, 16, 2, true, false))
+    }
+}
+
 enum class PromptSound(private vararg val notes: Int) {
     COMPLETE(523, 784),
     QUESTION(659, 0, 880, 988),
     APPROVAL(587, 587),
     FAILURE(440, 330);
 
-    private val playing = AtomicBoolean()
+    private val classicPlaying = AtomicBoolean()
+    private val cue get() = if (this == COMPLETE) HerdrCue.DONE else HerdrCue.REQUEST
+    private val classicAudio by lazy { PromptAudio(classicSamples(), AudioFormat(16000f, 16, 1, true, false)) }
+
+    internal fun audio(classic: Boolean): PromptAudio? = if (classic) classicAudio else cue.audio
 
     fun enabled(state: GeneralSettingsState): Boolean = when (this) {
         COMPLETE -> state.isCompletionSound
@@ -40,21 +59,26 @@ enum class PromptSound(private vararg val notes: Int) {
                 com.intellij.ui.SystemNotifications.getInstance().notify("IntraPilot", "IntraPilot", title)
             }
         }
-        if (enabled(settings)) preview()
+        if (enabled(settings)) preview(settings.isClassicSounds)
     }
 
-    fun preview() {
-        if (ApplicationManager.getApplication().isHeadlessEnvironment || !playing.compareAndSet(false, true)) return
+    fun preview(classic: Boolean) {
+        val app = ApplicationManager.getApplication()
+        val playing = if (classic) classicPlaying else cue.playing
+        if (app.isDisposed || app.isHeadlessEnvironment || !playing.compareAndSet(false, true)) return
         AppExecutorUtil.getAppExecutorService().execute {
             try {
-                val bytes = samples()
-                val format = AudioFormat(16000f, 16, 1, true, false)
+                val sound = audio(classic) ?: return@execute
+                val bytes = sound.bytes
+                val format = sound.format
                 AudioSystem.getSourceDataLine(format).use { line ->
                     line.open(format)
                     line.start()
                     line.write(bytes, 0, bytes.size)
                     line.drain()
                 }
+            } catch (_: java.io.IOException) {
+                // The packaged cue could not be read.
             } catch (_: javax.sound.sampled.LineUnavailableException) {
                 // A missing output device must not interrupt a conversation.
             } catch (_: IllegalArgumentException) {
@@ -67,7 +91,7 @@ enum class PromptSound(private vararg val notes: Int) {
         }
     }
 
-    internal fun samples(): ByteArray {
+    private fun classicSamples(): ByteArray {
         val frames = 1600
         val data = ByteArray(notes.size * frames * 2)
         notes.forEachIndexed { index, hz ->
