@@ -39,6 +39,7 @@ import ee.carlrobert.codegpt.psistructure.PsiStructureProvider;
 import ee.carlrobert.codegpt.psistructure.models.ClassStructure;
 import ee.carlrobert.codegpt.settings.service.FeatureType;
 import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState;
+import ee.carlrobert.codegpt.toolwindow.PromptSound;
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction;
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository;
 import ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureState;
@@ -625,7 +626,7 @@ public class ChatToolWindowTabPanel implements Disposable {
             try {
               super.handleCompleted(fullMessage, callParameters);
             } finally {
-              finishProgress(requestId);
+              finishProgress(requestId, PromptSound.COMPLETE);
             }
           }
 
@@ -634,7 +635,7 @@ public class ChatToolWindowTabPanel implements Disposable {
             try {
               super.handleError(error, ex);
             } finally {
-              finishProgress(requestId);
+              finishProgress(requestId, PromptSound.FAILURE);
             }
           }
 
@@ -768,11 +769,12 @@ public class ChatToolWindowTabPanel implements Disposable {
     rootPanel.repaint();
   }
 
-  private void finishProgress(long requestId) {
+  private void finishProgress(long requestId, PromptSound sound) {
     ApplicationManager.getApplication().invokeLater(() -> {
       if (loadingRequestId == requestId) {
         loadingRequestId++;
         hideInputLoading();
+        if (!project.isDisposed()) sound.notifyUser();
       }
     });
   }

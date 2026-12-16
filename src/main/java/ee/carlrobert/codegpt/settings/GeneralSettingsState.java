@@ -17,6 +17,46 @@ public class GeneralSettingsState {
   private int chatFontSizeOffset;
   private ResponseLanguage responseLanguage = ResponseLanguage.ENGLISH;
 
+  private boolean completionSound = true;
+
+  public boolean isCompletionSound() {
+    return completionSound;
+  }
+
+  public void setCompletionSound(boolean enabled) {
+    completionSound = enabled;
+  }
+
+  private boolean questionSound = true;
+
+  public boolean isQuestionSound() {
+    return questionSound;
+  }
+
+  public void setQuestionSound(boolean enabled) {
+    questionSound = enabled;
+  }
+
+  private boolean approvalSound = true;
+
+  public boolean isApprovalSound() {
+    return approvalSound;
+  }
+
+  public void setApprovalSound(boolean enabled) {
+    approvalSound = enabled;
+  }
+
+  private boolean failureSound = true;
+
+  public boolean isFailureSound() {
+    return failureSound;
+  }
+
+  public void setFailureSound(boolean enabled) {
+    failureSound = enabled;
+  }
+
   public enum ResponseLanguage {
     ENGLISH("ui.settings.english", "Reply in English"),
     TURKISH("ui.settings.turkish", "Reply in Turkish"),

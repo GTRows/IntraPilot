@@ -15,6 +15,10 @@ import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -37,30 +41,38 @@ class AgentCheckpointHistoryService(private val project: Project) {
     private val pinnedRoot = root.resolve("pinned")
     private val archivedRoot = root.resolve("archived")
     private val childToolsRoot = root.resolve("child-tools")
+    private data class FileStamp(val name: String, val size: Long, val modified: java.nio.file.attribute.FileTime)
+    private data class CachedSummary(val files: Set<FileStamp>, val summary: AgentHistoryThreadSummary)
+    private val summaries = ConcurrentHashMap<String, CachedSummary>()
+    private val listLock = Mutex()
     private val deleting = ConcurrentHashMap.newKeySet<String>()
     internal val checkpointStorage = JVMFilePersistenceStorageProvider(root)
 
-    suspend fun listThreads(limit: Int? = null, archived: Boolean = false): List<AgentHistoryThreadSummary> =
+    suspend fun listThreads(
+        limit: Int? = null,
+        archived: Boolean = false,
+        onFirstRows: ((List<AgentHistoryThreadSummary>) -> Unit)? = null
+    ): List<AgentHistoryThreadSummary> =
         withContext(Dispatchers.IO) {
-            val summaries = loadThreadSummaries(archived)
+            val summaries = loadThreadSummaries(archived, onFirstRows)
 
             return@withContext if (limit == null) summaries else summaries.take(limit)
         }
 
-    suspend fun listThreadsPage(
+    internal fun page(
+        summaries: List<AgentHistoryThreadSummary>,
         query: String,
         offset: Int,
         limit: Int,
-    ): AgentHistoryPage = withContext(Dispatchers.IO) {
+    ): AgentHistoryPage {
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
-        val summaries = loadThreadSummaries()
         val filtered = filterSummaries(summaries, query)
         if (safeOffset >= filtered.size) {
-            return@withContext AgentHistoryPage(emptyList(), false, filtered.size)
+            return AgentHistoryPage(emptyList(), false, filtered.size)
         }
         val endIndex = (safeOffset + safeLimit).coerceAtMost(filtered.size)
-        AgentHistoryPage(
+        return AgentHistoryPage(
             items = filtered.subList(safeOffset, endIndex),
             hasMore = endIndex < filtered.size,
             total = filtered.size
@@ -245,6 +257,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
             setMarker(archivedRoot, agentId, false)
             setMarker(pinnedRoot, agentId, false)
         } finally {
+            summaries.remove(agentId)
             deleting.remove(agentId)
         }
     }
@@ -323,31 +336,67 @@ class AgentCheckpointHistoryService(private val project: Project) {
         })
     }
 
-    private suspend fun loadThreadSummaries(archived: Boolean = false): List<AgentHistoryThreadSummary> {
-        if (!Files.exists(checkpointsRoot)) {
-            return emptyList()
+    private fun stamps(directory: Path): Set<FileStamp> = Files.newDirectoryStream(directory).use { files ->
+        files.mapTo(mutableSetOf()) { file ->
+            val attrs = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            require(attrs.isRegularFile && !attrs.isSymbolicLink)
+            FileStamp(file.fileName.toString(), attrs.size(), attrs.lastModifiedTime())
         }
+    }
 
-        val agentIds = withContext(Dispatchers.IO) {
-            Files.list(checkpointsRoot)
-        }.use { stream ->
-            stream
-                .filter { Files.isDirectory(it, NOFOLLOW_LINKS) }
+    private suspend fun loadThreadSummaries(
+        archived: Boolean,
+        onFirstRows: ((List<AgentHistoryThreadSummary>) -> Unit)?
+    ): List<AgentHistoryThreadSummary> = listLock.withLock {
+        if (!Files.isDirectory(checkpointsRoot, NOFOLLOW_LINKS)) {
+            summaries.clear()
+            return@withLock emptyList()
+        }
+        val agentIds = Files.list(checkpointsRoot).use { stream ->
+            stream.filter { Files.isDirectory(it, NOFOLLOW_LINKS) }
                 .map { it.fileName.toString() }
                 .filter { !it.startsWith(AgentSession.TEMPORARY_AGENT_PREFIX) }
                 .toList()
         }
-
-        return agentIds.mapNotNull { agentId ->
+        summaries.keys.retainAll(agentIds.toSet())
+        val order = compareByDescending<AgentHistoryThreadSummary> { it.pinned }.thenByDescending { it.latestCreatedAt }
+        val early = mutableListOf<AgentHistoryThreadSummary>()
+        val orderedIds = if (onFirstRows != null && agentIds.size > 5) {
+            agentIds.map { id ->
+                id to runCatching { Files.getLastModifiedTime(checkpointsRoot.resolve(id), NOFOLLOW_LINKS).toMillis() }
+                    .getOrDefault(0L)
+            }.sortedByDescending { it.second }.map { it.first }
+        } else agentIds
+        orderedIds.mapNotNull { agentId ->
+            currentCoroutineContext().ensureActive()
             try {
-                if (marked(archivedRoot, agentId) == archived) buildSummary(agentId) else null
+                if (isDeleting(agentId) || marked(archivedRoot, agentId) != archived) return@mapNotNull null
+                val directory = checkedThreadPath(checkpointsRoot, agentId)
+                val files = stamps(directory)
+                val cached = summaries[agentId]
+                val item = if (cached != null && cached.files == files) {
+                    cached.summary
+                } else {
+                    val fresh = buildSummary(agentId) ?: return@mapNotNull null
+                    if (!isDeleting(agentId) && files == stamps(directory)) {
+                        summaries[agentId] = CachedSummary(files, fresh)
+                    }
+                    fresh
+                }
+                if (isDeleting(agentId)) return@mapNotNull null
+                val row = item.copy(pinned = marked(pinnedRoot, agentId))
+                if (onFirstRows != null && early.size < 5 && agentIds.size > 5) {
+                    early.add(row)
+                    if (early.size == 5) onFirstRows(early.sortedWith(order))
+                }
+                row
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (throwable: Throwable) {
-                logger.warn("Failed to load checkpoints for agentId=$agentId", throwable)
+            } catch (throwable: Exception) {
+                logger.warn("Unable to load a history summary: ${throwable.javaClass.simpleName}")
                 null
             }
-        }.sortedWith(compareByDescending<AgentHistoryThreadSummary> { it.pinned }.thenByDescending { it.latestCreatedAt })
+        }.sortedWith(order)
     }
 
     private fun filterSummaries(

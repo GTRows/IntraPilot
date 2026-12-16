@@ -286,7 +286,7 @@ class ChatHistoryItemPanel(
         val lastMessage = conversation.messages.lastOrNull() ?: return ""
         val text = lastMessage.response?.trim() ?: lastMessage.prompt?.trim() ?: ""
 
-        val cleanedText = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+        val cleanedText = text.take(PREVIEW_MAX_LENGTH * 4).replace("\n", " ").replace(Regex("\\s+"), " ").trim()
 
         return if (cleanedText.length > PREVIEW_MAX_LENGTH) {
             cleanedText.substring(0, PREVIEW_MAX_LENGTH - 3) + "..."

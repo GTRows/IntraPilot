@@ -118,6 +118,12 @@ import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.settings.agents.ResolvedSubagentRuntime
 import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
 import ee.carlrobert.codegpt.settings.GeneralSettingsConfigurable
+import ee.carlrobert.codegpt.toolwindow.PromptSound
+import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
+import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
+import ee.carlrobert.codegpt.toolwindow.agent.history.AgentHistoryListPanel
+import ee.carlrobert.codegpt.toolwindow.history.ChatHistoryListPanel
+import ee.carlrobert.codegpt.toolwindow.history.ChatHistoryItemPanel
 import ee.carlrobert.codegpt.settings.agents.AgentConfigurable
 import ee.carlrobert.codegpt.settings.configuration.ChatCompletionConfigurationForm
 import ee.carlrobert.codegpt.settings.configuration.ConfigurationConfigurable
@@ -1178,6 +1184,121 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(context.map { it.text }).contains("String", "String.valueOf(42)")
     }
 
+    fun testChatHistoryLazilyBuildsAndRemovesOnlyOneRow() {
+        val list = ChatHistoryListPanel()
+        val rows = List(500) { Conversation().apply { title = "History $it" } }
+        list.setConversations(rows)
+        fun cards() = settingsComponents(list).filterIsInstance<ChatHistoryItemPanel>().toList()
+        val initial = cards()
+        assertEquals(20, initial.size)
+        list.setSelectedConversation(rows[2])
+        list.removeConversation(rows[2].id)
+        val remaining = cards()
+        assertEquals(20, remaining.size)
+        assertSame(initial[0], remaining[0])
+        assertSame(initial[3], remaining[2])
+        assertFalse(remaining.contains(initial[2]))
+        list.setConversations(listOf(rows.last()))
+        list.removeConversation(rows.last().id)
+        assertTrue(cards().isEmpty())
+    }
+
+    fun testAgentHistoryKeepsRowsDuringReloadAndIgnoresStalePage() {
+        val rows = List(12) { index ->
+            val id = "thread-$index"
+            AgentHistoryThreadSummary(id, ee.carlrobert.codegpt.agent.history.CheckpointRef(id, "one"),
+                kotlin.time.Instant.fromEpochMilliseconds(index.toLong()),
+                ee.carlrobert.codegpt.agent.history.ThreadStatus.COMPLETED, 1, id, "")
+        }
+        val panel = AgentHistoryListPanel()
+        var result: ((List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit)? = null
+        panel.onLoadPage = { _, _, _, callback -> result = callback }
+        panel.reload()
+        panel.showInitialRows(rows.take(5))
+        val list = settingsComponents(panel).filterIsInstance<javax.swing.JList<*>>().single()
+        assertEquals(5, list.model.size)
+        requireNotNull(result)(rows, false, rows.size)
+        list.selectedIndex = 4
+        panel.reload()
+        assertEquals(12, list.model.size)
+        val stale = requireNotNull(result)
+        panel.removeThread(rows[4].agentId)
+        stale(rows, false, rows.size)
+        assertEquals(11, list.model.size)
+        assertSame(rows[5], list.selectedValue)
+        requireNotNull(result)(rows - rows[4], false, 11)
+        panel.reload()
+        requireNotNull(result)(emptyList(), false, -1)
+        assertEquals(11, list.model.size)
+        assertSame(rows[5], list.model.getElementAt(4))
+    }
+
+    fun testCheckpointSummaryRefreshAndArchive() {
+        val service = project.service<AgentCheckpointHistoryService>()
+        val prefix = "fixture-" + java.util.UUID.randomUUID()
+        val ids = List(7) { "$prefix-$it" }
+        runBlocking {
+            suspend fun save(id: String, index: Long) {
+                service.checkpointStorage.saveCheckpoint(id, ai.koog.agents.snapshot.feature.AgentCheckpointData(
+                    checkpointId = "checkpoint-$index", createdAt = kotlin.time.Instant.fromEpochMilliseconds(index),
+                    nodePath = "$id/single_run/__finish__", lastOutput = ai.koog.serialization.JSONObject(emptyMap()),
+                    messageHistory = listOf(PromptMessage.User(id, RequestMetaInfo.Empty),
+                        PromptMessage.Assistant("Summary $index", ResponseMetaInfo.Empty)), version = 0
+                ))
+            }
+            try {
+                ids.forEachIndexed { index, id -> save(id, index.toLong()) }
+                var early = 0
+                val all = service.listThreads(onFirstRows = { early = it.size })
+                assertEquals(5, early)
+                assertEquals(7, service.page(all, prefix, 0, 3).total)
+                assertEquals(3, service.page(all, prefix, 3, 3).items.size)
+                val first = ids.first()
+                service.setPinned(first, true)
+                assertTrue(service.listThreads().single { it.agentId == first }.pinned)
+                save(first, 42)
+                assertEquals("Summary 42", service.listThreads().single { it.agentId == first }.preview)
+                service.setArchived(first, true)
+                assertFalse(service.listThreads().any { it.agentId == first })
+                assertTrue(service.listThreads(archived = true).any { it.agentId == first })
+                service.permanentlyDelete(first)
+                assertFalse(service.listThreads(archived = true).any { it.agentId == first })
+                assertEquals(6, service.page(service.listThreads(), prefix, 0, 50).total)
+            } finally {
+                ids.forEach { service.permanentlyDelete(it) }
+            }
+        }
+    }
+
+    fun testLocalPromptSoundChoicesAndDistinctTones() {
+        val state = ee.carlrobert.codegpt.settings.GeneralSettings.getCurrentState()
+        val original = PromptSound.entries.map { it.enabled(state) }
+        val settings = GeneralSettingsConfigurable()
+        val boxes = settingsComponents(requireNotNull(settings.createComponent()))
+            .filterIsInstance<com.intellij.ui.components.JBCheckBox>().toList()
+        assertEquals(4, boxes.size)
+        settings.reset()
+        try {
+            assertEquals(4, PromptSound.entries.map { it.samples().contentHashCode() }.distinct().size)
+            assertTrue(PromptSound.entries.all { sound ->
+                val samples = sound.samples()
+                samples.size <= 12800 && samples.any { it != 0.toByte() } && samples.first() == 0.toByte()
+            })
+            assertNull(PromptSound.forAgentResult("done", queued = true))
+            assertEquals(PromptSound.COMPLETE, PromptSound.forAgentResult("done", queued = false))
+            assertEquals(PromptSound.FAILURE, PromptSound.forAgentResult("Incomplete: test", queued = false))
+            boxes[1].isSelected = !original[1]
+            assertTrue(settings.isModified)
+            settings.apply()
+            assertEquals(original.mapIndexed { i, v -> if (i == 1) !v else v }, PromptSound.entries.map { it.enabled(state) })
+            settings.reset()
+            assertFalse(settings.isModified)
+        } finally {
+            boxes.forEachIndexed { index, box -> box.isSelected = original[index] }
+            settings.apply()
+        }
+    }
+
     fun testConversationNavigationWithDistinctTimestamps() {
         withConversations { service, state ->
             val older = service.startConversation(project)
@@ -1361,15 +1482,19 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             action.templatePresentation.clone(), "NAVIGATION_BAR_TOOLBAR", ActionUiKind.TOOLBAR, null)
         val app = ApplicationManager.getApplication()
         event.updateSession = object : UpdateSession {
+            private val snapshots = mutableMapOf<String, Any?>()
+
+            @Suppress("UNCHECKED_CAST")
             override fun <T> compute(
                 key: Any, operationName: String, thread: ActionUpdateThread, supplier: java.util.function.Supplier<out T>
             ): T {
                 assertEquals(ActionUpdateThread.EDT, thread)
-                val task = java.util.concurrent.FutureTask<T> { supplier.get() }
-                app.invokeLater(task)
-                return task.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (app.isDispatchThread) snapshots[operationName] = supplier.get()
+                return snapshots.getValue(operationName) as T
             }
         }
+        // Snapshot UI-only data before the background read lock, as the platform update session does.
+        action.update(event)
         val job = app.executeOnPooledThread(Runnable {
             assertFalse(app.isDispatchThread)
             app.runReadAction(Runnable { action.update(event) })

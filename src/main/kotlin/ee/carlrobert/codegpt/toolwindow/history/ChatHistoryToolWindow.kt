@@ -28,7 +28,7 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.event.DocumentEvent
-import kotlin.concurrent.thread
+import com.intellij.util.concurrency.AppExecutorUtil
 
 class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() {
 
@@ -41,7 +41,8 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     private val conversationService = ConversationService.getInstance()
     private val chatHistoryListPanel = ChatHistoryListPanel()
     private val searchField = SearchTextField()
-    private var allConversations = mutableListOf<Conversation>()
+    private var allConversations = listOf<Conversation>()
+    private var displayed = listOf<Conversation>()
     private var sortOption = SortOption.UPDATED_DATE_DESC
     private var projectFilter: ProjectFilterState = ProjectFilterState.AllProjects
     private val statusLabel = JBLabel().apply {
@@ -49,9 +50,10 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         foreground = UIUtil.getContextHelpForeground()
         border = JBUI.Borders.empty(2, 8)
     }
-    private var lastSearchText = ""
-    private var lastFilteredConversations: List<Conversation>? = null
-    private var isDataLoaded = false
+    @Volatile
+    private var revision = 0L
+    private var needsLoad = true
+    private var filtering = false
     private var projectInfoCache: Map<String, ProjectInfo> = emptyMap()
 
     data class ProjectInfo(
@@ -100,7 +102,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
     init {
         setupUI()
-        loadConversationsAsync()
         setupListeners()
     }
 
@@ -120,12 +121,12 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             }
             setOnConversationPinned { conversation ->
                 conversationService.setPinned(conversation, !conversation.isPinned)
-                refresh()
+                sortAndFilterConversations()
             }
             setOnConversationArchived { conversation ->
                 conversationService.setArchived(conversation, true)
                 ChatToolWindowContentManager.closeConversationInOpenProjects(conversation.id)
-                refresh()
+                removeConversation(conversation)
             }
         }
 
@@ -169,71 +170,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             border = JBUI.Borders.empty(4, 8, 4, 8)
             background = UIUtil.getPanelBackground()
         }
-    }
-
-    private fun updateSearchFieldState() {
-        SwingUtilities.invokeLater {
-            val hasText = searchField.text.isNotBlank()
-            if (hasText && allConversations.isNotEmpty()) {
-                val matchCount = countMatchingConversations(searchField.text)
-                searchField.textEditor.emptyText.text = formatSearchResultMessage(matchCount)
-            } else {
-                searchField.textEditor.emptyText.text =
-                    CodeGPTBundle.get("conversation.searchField.placeholder")
-            }
-        }
-    }
-
-    private fun countMatchingConversations(searchText: String): Int {
-        return allConversations.count { conversation ->
-            matchesSearchText(conversation, searchText)
-        }
-    }
-
-    private fun formatSearchResultMessage(count: Int): String {
-        return if (count == 1) {
-            CodeGPTBundle.get("conversation.searchResult.singular", count)
-        } else {
-            CodeGPTBundle.get("conversation.searchResult.plural", count)
-        }
-    }
-
-    private fun filterConversations(searchText: String): List<Conversation> {
-        val projectFiltered = allConversations.filter { conversation ->
-            projectFilter.matches(conversation.projectPath, project.basePath)
-        }
-
-        return if (searchText.isBlank()) {
-            lastSearchText = ""
-            lastFilteredConversations = null
-            projectFiltered
-        } else if (searchText == lastSearchText && lastFilteredConversations != null) {
-            lastFilteredConversations?.filter { conversation ->
-                projectFiltered.contains(conversation)
-            }.orEmpty()
-        } else {
-            val startList = getOptimizedSearchStartList(searchText).filter { conversation ->
-                projectFiltered.contains(conversation)
-            }
-            val filtered = startList.filter { conversation ->
-                matchesSearchText(conversation, searchText)
-            }
-            cacheFilterResults(searchText, filtered)
-            filtered
-        }
-    }
-
-    private fun getOptimizedSearchStartList(searchText: String): List<Conversation> {
-        return if (lastSearchText.isNotEmpty() && searchText.startsWith(lastSearchText) && lastFilteredConversations != null) {
-            lastFilteredConversations.orEmpty()
-        } else {
-            allConversations
-        }
-    }
-
-    private fun cacheFilterResults(searchText: String, filtered: List<Conversation>) {
-        lastSearchText = searchText
-        lastFilteredConversations = filtered
     }
 
     private fun getSortIcon(sortOption: SortOption) = when (sortOption) {
@@ -403,7 +339,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         var searchTimer: Timer? = null
         searchField.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(e: DocumentEvent) {
-                updateSearchFieldState()
+                revision++
                 searchTimer?.stop()
                 searchTimer = Timer(SEARCH_DEBOUNCE_MS) {
                     SwingUtilities.invokeLater {
@@ -447,34 +383,45 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     fun refresh() {
-        loadConversationsAsync()
+        needsLoad = true
+        sortAndFilterConversations()
     }
 
-    private fun loadConversationsAsync() {
-        thread {
-            val conversations = conversationService.sortedConversations
-                .filter { it.messages.isNotEmpty() }
-                .filter { !(it.messages.size == 1 && it.messages[0].response.isNullOrBlank()) }
-                .toMutableList()
+    private fun sortAndFilterConversations() {
+        filtering = true
+        val request = ++revision
+        val search = searchField.text.trim()
+        val filter = projectFilter
+        val order = sortOption
+        val path = project.basePath
+        val load = needsLoad
+        val snapshot = allConversations
+        AppExecutorUtil.getAppExecutorService().execute {
+            if (project.isDisposed || request != revision) return@execute
+            val rows = if (load) conversationService.sortedConversations.filter {
+                it.messages.isNotEmpty() && !(it.messages.size == 1 && it.messages[0].response.isNullOrBlank())
+            } else snapshot
+            val projects = if (load) discoverProjects(rows) else null
+            val matching = rows.filter {
+                if (project.isDisposed || request != revision) return@execute
+                filter.matches(it.projectPath, path) && (search.isEmpty() || matchesSearchText(it, search))
+            }
+            val result = applySorting(matching, order).sortedByDescending { it.isPinned }
             SwingUtilities.invokeLater {
-                allConversations = conversations
-                projectInfoCache = discoverProjects(conversations)
-                lastSearchText = ""
-                lastFilteredConversations = null
-                isDataLoaded = true
-                sortAndFilterConversations()
+                if (project.isDisposed || request != revision) return@invokeLater
+                if (projects != null) projectInfoCache = projects
+                allConversations = rows
+                needsLoad = false
+                filtering = false
+                displayed = result
+                chatHistoryListPanel.setConversations(result)
+                statusLabel.text = createStatusMessage(result)
+                updateSelectedConversation(result)
             }
         }
     }
 
-    private fun sortAndFilterConversations() {
-        val searchText = searchField.text
-        val filteredConversations = filterConversations(searchText)
-        val sortedConversations = applySorting(filteredConversations).sortedByDescending { it.isPinned }
-        updateList(sortedConversations)
-    }
-
-    private fun applySorting(conversations: List<Conversation>): List<Conversation> {
+    private fun applySorting(conversations: List<Conversation>, sortOption: SortOption): List<Conversation> {
         return when (sortOption) {
             SortOption.UPDATED_DATE_DESC -> conversations.sortedByDescending { it.updatedOn }
             SortOption.UPDATED_DATE_ASC -> conversations.sortedBy { it.updatedOn }
@@ -497,53 +444,37 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     private fun matchesSearchText(conversation: Conversation, searchText: String): Boolean {
-        val searchLower = searchText.lowercase()
-
-        if (conversation.title?.lowercase()?.contains(searchLower) == true) {
-            return true
-        }
-
-        conversation.projectPath?.let { path ->
-            val projectName = ProjectPathUtils.extractProjectName(path)?.lowercase()
-            if (projectName?.contains(searchLower) == true) {
-                return true
-            }
-        }
-
+        if (conversation.title?.contains(searchText, ignoreCase = true) == true) return true
+        val name = conversation.projectPath?.let { ProjectPathUtils.extractProjectName(it) }
+        if (name?.contains(searchText, ignoreCase = true) == true) return true
         return conversation.messages.take(MAX_MESSAGES_TO_SEARCH).any { message ->
-            message.prompt?.lowercase()?.contains(searchLower) == true ||
-                    message.response?.lowercase()?.contains(searchLower) == true
+            message.prompt?.contains(searchText, ignoreCase = true) == true ||
+                message.response?.contains(searchText, ignoreCase = true) == true
         }
     }
 
-
-    private fun discoverProjects(conversations: List<Conversation>): Map<String, ProjectInfo> {
-        return conversations
-            .mapNotNull { conversation ->
-                conversation.projectPath?.let { path ->
-                    path to (ProjectPathUtils.extractProjectName(path) ?: path)
-                }
-            }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { (path, names) ->
-                ProjectInfo(
-                    path = path,
-                    name = names.firstOrNull() ?: path,
-                    conversationCount = conversations.count { it.projectPath == path }
-                )
-            }
-    }
+    private fun discoverProjects(conversations: List<Conversation>): Map<String, ProjectInfo> =
+        conversations.mapNotNull { it.projectPath }.groupingBy { it }.eachCount().mapValues { (path, count) ->
+            ProjectInfo(path, ProjectPathUtils.extractProjectName(path) ?: path, count)
+        }
 
     private fun getProjectsWithConversations(): List<ProjectInfo> {
         return projectInfoCache.values.sortedByDescending { it.conversationCount }
     }
 
-    private fun updateList(conversations: List<Conversation>) {
-        SwingUtilities.invokeLater {
-            chatHistoryListPanel.setConversations(conversations)
-            statusLabel.text = createStatusMessage(conversations)
-            updateSelectedConversation(conversations)
+    private fun removeConversation(conversation: Conversation) {
+        revision++
+        allConversations = allConversations.filterNot { it.id == conversation.id }
+        displayed = displayed.filterNot { it.id == conversation.id }
+        conversation.projectPath?.let { path ->
+            projectInfoCache[path]?.let { info ->
+                projectInfoCache = if (info.conversationCount <= 1) projectInfoCache - path
+                else projectInfoCache + (path to info.copy(conversationCount = info.conversationCount - 1))
+            }
         }
+        chatHistoryListPanel.removeConversation(conversation.id)
+        statusLabel.text = createStatusMessage(displayed)
+        if (filtering) sortAndFilterConversations()
     }
 
     private fun createStatusMessage(conversations: List<Conversation>): String {
@@ -608,7 +539,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         if (result == JOptionPane.YES_OPTION) {
             conversationService.deleteConversation(conversation)
             ChatToolWindowContentManager.closeConversationInOpenProjects(conversation.id)
-            refresh()
+            removeConversation(conversation)
         }
     }
 }

@@ -86,6 +86,45 @@ class AgentHistoryListPanel(
         updateStatus()
     }
 
+    internal fun showInitialRows(rows: List<AgentHistoryThreadSummary>) {
+        if (isLoading && currentQuery.isEmpty() && listModel.isEmpty) {
+            listModel.addAll(rows)
+            updateCenterView(false)
+            updateListViewportSize(rows.size)
+        }
+    }
+
+    private fun loadFailed() {
+        isLoading = false
+        if (resetRequested) {
+            resetRequested = false
+            reload()
+        } else {
+            statusLabel.text = CodeGPTBundle.get("ui.agent.theConversationHistoryCouldNotBeUpdated")
+        }
+    }
+
+    internal fun removeThread(agentId: String) {
+        val refresh = isLoading || resetRequested
+        requestId++
+        resetRequested = false
+        isLoading = true
+        val index = (0 until listModel.size()).firstOrNull { listModel[it].agentId == agentId }
+        if (index != null) {
+            val selected = historyList.selectedIndex == index
+            listModel.remove(index)
+            if (selected && !listModel.isEmpty) historyList.selectedIndex = minOf(index, listModel.size() - 1)
+            currentTotal = (currentTotal - 1).coerceAtLeast(listModel.size())
+            hasMore = listModel.size() < currentTotal
+        }
+        updateListViewportSize(listModel.size())
+        updateCenterView(listModel.isEmpty && !hasMore)
+        isLoading = false
+        updateStatus()
+        if (refresh || index == null) reload()
+        else if (shouldLoadNextPage()) requestPage(reset = false)
+    }
+
     fun reload() {
         requestPage(reset = true)
     }
@@ -204,14 +243,6 @@ class AgentHistoryListPanel(
         val offset = if (reset) 0 else listModel.size
         val requestSnapshot = ++requestId
 
-        if (reset) {
-            listModel.clear()
-            hasMore = false
-            currentTotal = 0
-            updateListViewportSize(0)
-            updateCenterView(isEmpty = false)
-        }
-
         isLoading = true
         updateStatus()
 
@@ -220,6 +251,10 @@ class AgentHistoryListPanel(
                 return@loader
             }
 
+            if (pageTotal < 0) {
+                loadFailed()
+                return@loader
+            }
             if (querySnapshot != currentQuery) {
                 isLoading = false
                 if (resetRequested) {
@@ -229,16 +264,22 @@ class AgentHistoryListPanel(
                 return@loader
             }
 
+            val activeSelection = historyList.selectedValue?.latest ?: previousSelection
             if (reset) {
-                listModel.clear()
+                val common = minOf(pageItems.size, listModel.size())
+                for (index in 0 until common) {
+                    if (listModel[index] != pageItems[index]) listModel.set(index, pageItems[index])
+                }
+                if (listModel.size() > common) listModel.removeRange(common, listModel.size() - 1)
+                if (pageItems.size > common) listModel.addAll(pageItems.drop(common))
+            } else {
+                listModel.addAll(pageItems)
             }
-
-            pageItems.forEach(listModel::addElement)
             hasMore = pageHasMore
             currentTotal = pageTotal
             isLoading = false
 
-            restoreSelection(previousSelection)
+            if (reset) restoreSelection(activeSelection)
             updateListViewportSize(listModel.size)
             updateCenterView(isEmpty = listModel.isEmpty)
             updateStatus()
@@ -267,7 +308,6 @@ class AgentHistoryListPanel(
             }
             if (idx != null) {
                 historyList.selectedIndex = idx
-                historyList.ensureIndexIsVisible(idx)
                 return
             }
         }

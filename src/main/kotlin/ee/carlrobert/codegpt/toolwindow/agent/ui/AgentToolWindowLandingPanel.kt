@@ -62,7 +62,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     private val historyService = project.service<AgentCheckpointHistoryService>()
     private val historyListPanel = AgentHistoryListPanel(defaultLimit = 5)
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
-    private var refreshHistory = true
+    private var historySnapshot: List<AgentHistoryThreadSummary>? = null
     private val pendingHistoryUpdates = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var historyRevision = 0L
     @Volatile
@@ -84,14 +84,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
             updateHistory(thread.agentId) { historyService.setPinned(thread.agentId, !thread.pinned) }
         }
         historyListPanel.onArchive = { thread ->
-            if (closeIdleThread(thread)) updateHistory(thread.agentId) { historyService.setArchived(thread.agentId, true) }
+            if (closeIdleThread(thread)) updateHistory(thread.agentId, remove = true) { historyService.setArchived(thread.agentId, true) }
         }
         historyListPanel.onDelete = { thread ->
             if (Messages.showYesNoDialog(
                     project, CodeGPTBundle.get("ui.agent.permanentlyDeleteThisAgentConversation"), CodeGPTBundle.get("dialog.deleteConversation.title"), Messages.getWarningIcon()
                 ) == Messages.YES && closeIdleThread(thread)
             ) {
-                updateHistory(thread.agentId) { historyService.permanentlyDelete(thread.agentId) }
+                updateHistory(thread.agentId, remove = true) { historyService.permanentlyDelete(thread.agentId) }
             }
         }
         historyListPanel.onLoadPage = { query, offset, limit, onResult ->
@@ -293,7 +293,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     }
 
     private fun loadHistory() {
-        refreshHistory = true
+        historySnapshot = null
         historyListPanel.reload()
     }
 
@@ -304,27 +304,32 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         onResult: (List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit
     ) {
         if (disposed || project.isDisposed) return
+        val snapshot = historySnapshot
+        val revision = historyRevision
         backgroundScope.launch {
-            val page = try {
-                historyService.listThreadsPage(
-                    query = query,
-                    offset = offset,
-                    limit = limit,
-                )
+            val rows = try {
+                snapshot ?: historyService.listThreads(onFirstRows = if (query.isEmpty() && offset == 0) { initial ->
+                    runInEdt {
+                        if (!disposed && !project.isDisposed && revision == historyRevision) {
+                            historyListPanel.showInitialRows(initial)
+                        }
+                    }
+                } else null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (throwable: Throwable) {
-                logger.warn("Failed to load checkpoint history", throwable)
+            } catch (failure: Exception) {
+                logger.warn("Could not list history: ${failure.javaClass.simpleName}")
                 null
             }
-
-            if (disposed || project.isDisposed) return@launch
+            val page = rows?.let { historyService.page(it, query, offset, limit) }
             runInEdt {
                 if (disposed || project.isDisposed) return@runInEdt
-                if (page != null) {
-                    refreshHistory = false
+                if (revision != historyRevision || page == null) {
+                    onResult(emptyList(), false, -1)
+                    return@runInEdt
                 }
-                onResult(page?.items.orEmpty(), page?.hasMore == true, page?.total ?: 0)
+                historySnapshot = rows
+                onResult(page.items, page.hasMore, page.total)
             }
         }
     }
@@ -341,12 +346,22 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         return true
     }
 
-    private fun updateHistory(agentId: String, operation: suspend () -> Unit) {
+    private fun updateHistory(agentId: String, remove: Boolean = false, operation: suspend () -> Unit) {
         if (!pendingHistoryUpdates.add(agentId)) return
         historyRevision++
         backgroundScope.launch {
             try {
                 operation()
+                runInEdt {
+                    if (disposed || project.isDisposed) return@runInEdt
+                    historyRevision++
+                    if (remove) {
+                        historySnapshot = historySnapshot?.filterNot { it.agentId == agentId }
+                        historyListPanel.removeThread(agentId)
+                    } else {
+                        loadHistory()
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -358,9 +373,6 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 }
             } finally {
                 pendingHistoryUpdates.remove(agentId)
-            }
-            runInEdt {
-                if (!disposed && !project.isDisposed) historyListPanel.reload()
             }
         }
     }

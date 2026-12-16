@@ -2,6 +2,7 @@
 
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import ee.carlrobert.codegpt.toolwindow.PromptSound
 import ai.koog.agents.core.agent.exception.AIAgentStuckInTheNodeException
 import ai.koog.http.client.KoogHttpClientException
 import com.intellij.openapi.Disposable
@@ -269,6 +270,7 @@ class AgentEventHandler(
             if (currentResponseBody !== body || project.isDisposed) return@runInEdt
             flushResponse()
             showAgentException(provider, throwable)
+            PromptSound.FAILURE.notifyUser()
         }
     }
 
@@ -778,6 +780,7 @@ class AgentEventHandler(
         approvalContainer.isVisible = true
         approvalContainer.revalidate()
         approvalContainer.repaint()
+        PromptSound.APPROVAL.notifyUser()
 
         if (toolApprovalMode == ToolApprovalMode.REQUIRE_APPROVAL &&
             !ApplicationManager.getApplication().isHeadlessEnvironment) {
@@ -875,6 +878,7 @@ class AgentEventHandler(
         approvalContainer.isVisible = true
         approvalContainer.revalidate()
         approvalContainer.repaint()
+        PromptSound.QUESTION.notifyUser()
     }
 
     private fun ensureSubagentRunView(): RunViewHolder {

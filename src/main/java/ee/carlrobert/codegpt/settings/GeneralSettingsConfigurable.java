@@ -32,18 +32,20 @@ public class GeneralSettingsConfigurable implements Configurable {
   @Override
   public boolean isModified() {
     var settings = GeneralSettings.getCurrentState();
-    return !component.getDisplayName().equals(settings.getDisplayName())
+    return component.soundsModified(settings) || !component.getDisplayName().equals(settings.getDisplayName())
         || component.getResponseLanguage() != settings.getResponseLanguage();
   }
 
   @Override
   public void apply() {
+    component.applySounds(GeneralSettings.getCurrentState());
     GeneralSettings.getCurrentState().setDisplayName(component.getDisplayName());
     GeneralSettings.getCurrentState().setResponseLanguage(component.getResponseLanguage());
   }
 
   @Override
   public void reset() {
+    component.resetSounds(GeneralSettings.getCurrentState());
     component.setDisplayName(GeneralSettings.getCurrentState().getDisplayName());
     component.setResponseLanguage(GeneralSettings.getCurrentState().getResponseLanguage());
   }

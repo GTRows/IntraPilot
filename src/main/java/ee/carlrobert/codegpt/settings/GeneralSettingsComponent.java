@@ -6,6 +6,12 @@ import com.intellij.openapi.options.Configurable;
 import com.intellij.ui.TitledSeparator;
 import com.intellij.ui.components.ActionLink;
 import com.intellij.ui.components.JBTextField;
+import com.intellij.ui.components.JBCheckBox;
+import com.intellij.icons.AllIcons;
+import ee.carlrobert.codegpt.toolwindow.PromptSound;
+import java.util.EnumMap;
+import java.awt.GridLayout;
+import javax.swing.JButton;
 import com.intellij.util.ui.FormBuilder;
 import ee.carlrobert.codegpt.CodeGPTBundle;
 import ee.carlrobert.codegpt.settings.advanced.AdvancedSettingsConfigurable;
@@ -26,6 +32,7 @@ public class GeneralSettingsComponent {
       new JComboBox<>(GeneralSettingsState.ResponseLanguage.values());
   private final ActionLink modelServer;
   private final JPanel panel;
+  private final EnumMap<PromptSound, JBCheckBox> sounds = new EnumMap<>(PromptSound.class);
 
   public GeneralSettingsComponent(GeneralSettings settings) {
     displayNameField = new JBTextField(settings.getState().getDisplayName(), 20);
@@ -46,6 +53,26 @@ public class GeneralSettingsComponent {
     addPage(form, "settings.navigation.usage", "settings.home.usageHelp", UsageConfigurable.class);
     addPage(form, "settings.advancedSettings.displayName", "settings.home.advancedHelp", AdvancedSettingsConfigurable.class);
 
+    var soundPanel = new JPanel(new GridLayout(0, 2, 8, 2));
+    for (var sound : PromptSound.values()) {
+      String label = switch (sound) {
+        case COMPLETE -> CodeGPTBundle.get("settings.sound.complete");
+        case QUESTION -> CodeGPTBundle.get("settings.sound.question");
+        case APPROVAL -> CodeGPTBundle.get("settings.sound.approval");
+        case FAILURE -> CodeGPTBundle.get("settings.sound.failure");
+      };
+      var box = new JBCheckBox(label, sound.enabled(settings.getState()));
+      sounds.put(sound, box);
+      var play = new JButton(AllIcons.Actions.Execute);
+      play.setToolTipText(CodeGPTBundle.get("settings.sound.preview", label));
+      play.getAccessibleContext().setAccessibleName(play.getToolTipText());
+      play.addActionListener(event -> sound.preview());
+      var row = new JPanel(new java.awt.BorderLayout());
+      row.add(box, java.awt.BorderLayout.CENTER);
+      row.add(play, java.awt.BorderLayout.LINE_END);
+      soundPanel.add(row);
+    }
+    form.addVerticalGap(8).addComponent(section("settings.sound.title")).addComponent(soundPanel);
     panel = form.addVerticalGap(8)
         .addComponent(section("settings.home.personalization"))
         .addLabeledComponent(CodeGPTBundle.get("settingsConfigurable.displayName.label"), displayNameField)
@@ -63,6 +90,21 @@ public class GeneralSettingsComponent {
       FormBuilder form, String titleKey, String descriptionKey,
       Class<? extends Configurable> page) {
     SettingsNavigation.addPage(form, CodeGPTBundle.get(titleKey), CodeGPTBundle.get(descriptionKey), page);
+  }
+
+  boolean soundsModified(GeneralSettingsState state) {
+    return sounds.entrySet().stream().anyMatch(entry -> entry.getValue().isSelected() != entry.getKey().enabled(state));
+  }
+
+  void resetSounds(GeneralSettingsState state) {
+    sounds.forEach((sound, box) -> box.setSelected(sound.enabled(state)));
+  }
+
+  void applySounds(GeneralSettingsState state) {
+    state.setCompletionSound(sounds.get(PromptSound.COMPLETE).isSelected());
+    state.setQuestionSound(sounds.get(PromptSound.QUESTION).isSelected());
+    state.setApprovalSound(sounds.get(PromptSound.APPROVAL).isSelected());
+    state.setFailureSound(sounds.get(PromptSound.FAILURE).isSelected());
   }
 
   public JPanel getPanel() {

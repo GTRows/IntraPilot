@@ -2,6 +2,7 @@
 
 package ee.carlrobert.codegpt.agent
 
+import ee.carlrobert.codegpt.toolwindow.PromptSound
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.snapshot.feature.AgentCheckpointData
@@ -248,6 +249,9 @@ class AgentService(private val project: Project) {
                     ensureActive()
                     if (session.mode == AgentRunMode.PLAN) events.onPlanReady(message.id, answer)
                     completed = true
+                    if (!project.isDisposed) {
+                        PromptSound.forAgentResult(answer, getPendingMessages(sessionId).isNotEmpty())?.notifyUser()
+                    }
                 } finally {
                     withContext(NonCancellable) {
                         try {

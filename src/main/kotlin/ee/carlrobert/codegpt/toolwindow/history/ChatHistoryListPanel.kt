@@ -21,6 +21,7 @@ import javax.swing.ScrollPaneConstants
 
 class ChatHistoryListPanel : BorderLayoutPanel() {
 
+    private val pageSize = 20
     private val itemsPanel = JPanel()
     private var scrollPane = JBScrollPane(itemsPanel)
     private var conversations = listOf<Conversation>()
@@ -36,6 +37,15 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
         setupItemsPanel()
         setupScrollPane()
         setupKeyboardSupport()
+        scrollPane.verticalScrollBar.addAdjustmentListener {
+            val bar = scrollPane.verticalScrollBar
+            if (bar.visibleAmount > 0 && bar.value + bar.visibleAmount >= bar.maximum - 100 &&
+                conversationPanels.size < conversations.size) {
+                addConversationItems()
+                itemsPanel.revalidate()
+                itemsPanel.repaint()
+            }
+        }
     }
 
     fun setConversations(newConversations: List<Conversation>) {
@@ -50,6 +60,19 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
             } else {
                 setSelectedConversation(retained)
             }
+        }
+    }
+
+    internal fun removeConversation(id: UUID) {
+        val oldSize = conversationPanels.size
+        conversations = conversations.filterNot { it.id == id }
+        if (selectedConversation?.id == id) selectedConversation = null
+        conversationPanels.remove(id)?.let(itemsPanel::remove)
+        if (conversations.isEmpty()) rebuildItems()
+        else {
+            if (conversationPanels.size < oldSize) addConversationItems(oldSize)
+            itemsPanel.revalidate()
+            itemsPanel.repaint()
         }
     }
 
@@ -145,6 +168,7 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
     private fun scrollToSelected() {
         selectedConversation?.let { selected ->
             val index = conversations.indexOf(selected)
+            if (index >= conversationPanels.size) addConversationItems(index + 1)
             if (index >= 0 && index < itemsPanel.componentCount) {
                 val component = itemsPanel.getComponent(index)
                 scrollPane.viewport.scrollRectToVisible(
@@ -156,6 +180,7 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
 
     private fun rebuildItems() {
         itemsPanel.removeAll()
+        conversationPanels.clear()
 
         if (conversations.isEmpty()) {
             addEmptyState()
@@ -185,12 +210,10 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
         itemsPanel.add(emptyPanel, BorderLayout.CENTER)
     }
 
-    private fun addConversationItems() {
-        itemsPanel.layout = BoxLayout(itemsPanel, BoxLayout.Y_AXIS)
-
-        conversationPanels.clear()
-
-        conversations.forEach { conversation ->
+    private fun addConversationItems(limit: Int = conversationPanels.size + pageSize) {
+        if (conversationPanels.isEmpty()) itemsPanel.layout = BoxLayout(itemsPanel, BoxLayout.Y_AXIS)
+        for (index in conversationPanels.size until minOf(conversations.size, limit)) {
+            val conversation = conversations[index]
             val isCurrentlySelected = selectedConversation?.id == conversation.id
             val itemPanel = ChatHistoryItemPanel(
                 conversation = conversation,
