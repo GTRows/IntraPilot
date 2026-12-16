@@ -482,15 +482,66 @@ class CustomOpenAILLMClient private constructor(
     }
 }
 
+internal enum class RequestRejection(val hint: String) {
+    CONTEXT("The request exceeds the context limit. Compact the conversation or reduce attachments."),
+    TOOLS("The server rejected the tool configuration. Check tool support for the selected model."),
+    MODEL("The server rejected the model selection. Check the model ID in Connections."),
+    HISTORY("The server rejected the message history. Retry from an earlier turn or start a new conversation."),
+    STREAM("The server rejected streaming options. Check streaming token counts in Usage settings."),
+    OUTPUT("The server rejected the output token limit. Check the model's output settings."),
+    UNKNOWN("Check the model, context limit and tool support.");
+
+    companion object {
+        fun fromBody(body: String?): RequestRejection {
+            if (body.isNullOrBlank() || body.length > 8192) return UNKNOWN
+            val root = try {
+                JsonMapper.mapper.readTree(body) ?: return UNKNOWN
+            } catch (_: com.fasterxml.jackson.core.JsonProcessingException) {
+                return UNKNOWN
+            }
+            val error = root.get("error") ?: root
+            val code = error.path("code").asText().lowercase()
+            val type = error.path("type").asText().lowercase()
+            val param = error.path("param").asText().substringBefore('[').substringBefore('.')
+            val message = error.path("message").asText().trimStart().lowercase()
+            return when {
+                code == "context_length_exceeded" || type == "context_length_exceeded" ||
+                    message.startsWith("this model's maximum context length") ||
+                    message.startsWith("maximum context length exceeded") -> CONTEXT
+                code == "model_not_found" || param == "model" -> MODEL
+                param in setOf("tools", "tool_choice", "parallel_tool_calls", "functions") ||
+                    code == "unsupported_tools" || message.startsWith("tool choice is not supported") -> TOOLS
+                param == "stream_options" -> STREAM
+                param in setOf("max_tokens", "max_completion_tokens") -> OUTPUT
+                param == "messages" || code == "invalid_messages" -> HISTORY
+                else -> UNKNOWN
+            }
+        }
+
+        fun fromFailure(failure: Throwable): RequestRejection {
+            val http = generateSequence(failure) { it.cause }.take(10)
+                .filterIsInstance<KoogHttpClientException>().firstOrNull { it.statusCode == 400 }
+                ?: return UNKNOWN
+            return entries.firstOrNull { http.message?.contains(it.hint) == true } ?: UNKNOWN
+        }
+    }
+}
+
 internal fun safeModelFailure(failure: Throwable): Throwable {
     if (failure is CancellationException) return failure
     val causes = generateSequence(failure) { it.cause }.take(10).toList()
-    val status = causes.filterIsInstance<KoogHttpClientException>().firstNotNullOfOrNull { it.statusCode }
+    val http = causes.filterIsInstance<KoogHttpClientException>().firstOrNull { it.statusCode != null }
+    val status = http?.statusCode
     if (status == null && RetryingPromptExecutor.isRetryableFailure(failure)) {
         return java.net.SocketTimeoutException("Internal model request timed out")
     }
+    val safeMessage = if (status == 400) {
+        val reason = if (http.errorBody == null) RequestRejection.fromFailure(http)
+            else RequestRejection.fromBody(http.errorBody)
+        "Internal model request failed. " + reason.hint
+    } else "Internal model request failed"
     return KoogHttpClientException(clientName = "InternalAI", statusCode = status,
-        errorBody = null, message = "Internal model request failed", cause = null)
+        errorBody = null, message = safeMessage, cause = null)
 }
 
 internal class AgentToolSchemaGenerator : OpenAICompatibleToolDescriptorSchemaGenerator() {

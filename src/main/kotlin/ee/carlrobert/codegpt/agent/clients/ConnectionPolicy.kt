@@ -104,6 +104,25 @@ internal object ConnectionPolicy {
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     private const val POLICY_FILE = "approved-connections.json"
 
+    internal fun diagnosis(serviceId: String?): String {
+        if (serviceId == null) return "No Agent model selected."
+        val settings = service<CustomServicesSettings>().state.services.singleOrNull { it.id == serviceId }
+            ?.chatCompletionSettings ?: return "Model configuration unavailable."
+        val url = settings.url ?: return "Missing model URL."
+        return try {
+            val managed = managedPolicy()
+            val source = if (managed == null) "Saved connection" else "Managed policy"
+            val bytes = managed ?: service<LocalModelConnections>().get(serviceId)
+                ?: return "No saved approval. Test the configured connection."
+            val approved = parse(bytes, serviceId, url)
+            val model = settings.body["model"] as? String
+            if (model == null || model !in approved.models) "$source: model ID is not allowed."
+            else "$source: route and model match. Network and credentials have not been tested."
+        } catch (_: Exception) {
+            "Connection blocked. Check the active policy, saved address and model binding."
+        }
+    }
+
     fun approve(serviceId: String, url: String): ApprovedConnection {
         managedPolicy()?.let { return parse(it, serviceId, url) }
         val local = service<LocalModelConnections>().get(serviceId) ?: throw MissingConnectionApprovalFile()

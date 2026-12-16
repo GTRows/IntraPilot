@@ -102,6 +102,31 @@ class ConnectionPolicyTest {
         }
     }
 
+    @Test fun rejectedRequestsExposeOnlyFixedGuidance() {
+        val cases = mapOf(
+            """{"error":{"code":"context_length_exceeded","param":"messages"}}""" to RequestRejection.CONTEXT,
+            """{"message":"This model's maximum context length is 1234: private-value"}""" to RequestRejection.CONTEXT,
+            """{"error":{"param":"tools[0].function","message":"private-value"}}""" to RequestRejection.TOOLS,
+            """{"error":{"param":"stream_options.include_usage"}}""" to RequestRejection.STREAM,
+            """{"error":{"param":"messages[1].content"}}""" to RequestRejection.HISTORY,
+            """{"error":{"param":"max_tokens"}}""" to RequestRejection.OUTPUT,
+            """{"error":{"code":"model_not_found"}}""" to RequestRejection.MODEL,
+            """{"error":{"message":"private-value mentions tools"}}""" to RequestRejection.UNKNOWN,
+            "private-value" to RequestRejection.UNKNOWN,
+            """{"param":"model"}""" + " ".repeat(8192) to RequestRejection.UNKNOWN
+        )
+        for ((body, expected) in cases) {
+            val original = KoogHttpClientException("private-value", 400, body, "private-value", null)
+            val safe = safeModelFailure(IllegalStateException("private-value", original)) as KoogHttpClientException
+            assertEquals(expected, RequestRejection.fromFailure(safe))
+            assertEquals(expected, RequestRejection.fromFailure(safeModelFailure(safe)))
+            assertFalse(safe.toString().contains("private-value"))
+            assertNull(safe.cause)
+            assertNull(safe.errorBody)
+            assertEquals(400, safe.statusCode)
+        }
+    }
+
     @Test fun modelFailuresKeepStatusWithoutSourceBearingMessagesOrCauses() {
         val original = KoogHttpClientException(clientName = "synthetic-client", statusCode = 500,
             errorBody = "synthetic-private-response", message = "synthetic-private-prompt",
