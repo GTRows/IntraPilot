@@ -230,64 +230,66 @@ class AgentService(private val project: Project) {
             events.onAgentException(provider, ex)
         }.getOrNull() ?: return
 
-        val agent = runCatching {
-            runBlocking {
-                runtime.service.createAgent(id = agentId)
+        launchSessionRun(sessionId, events) {
+            try {
+                val agent = runtime.service.createAgent(id = agentId)
+                var completed = false
+                val compactedContext = compactedContexts[sessionId]
+                var priorCheckpoint = session.resumeCheckpointRef
+                try {
+                    ensureActive()
+                    if (project.isDisposed || contentManager.getSession(sessionId) !== session) return@launchSessionRun
+                    contentManager.setAgentId(sessionId, agent.id)
+                    sessionAgents[sessionId] = agent
+                    prepareContinuationForRun(sessionId, agent.id, message)
+                    ensureActive()
+                    priorCheckpoint = session.resumeCheckpointRef
+                    val answer = agent.run(message, stableKoogRunId(session, agent))
+                    ensureActive()
+                    if (session.mode == AgentRunMode.PLAN) events.onPlanReady(message.id, answer)
+                    completed = true
+                } finally {
+                    withContext(NonCancellable) {
+                        try {
+                            clearPendingRunContinuation(sessionId)
+                            if (!project.isDisposed && contentManager.getSession(sessionId) === session) {
+                                val ref = refreshSessionResumeCheckpoint(sessionId, agent.id)
+                                if (completed && compactedContext != null && ref != null && ref != priorCheckpoint) {
+                                    compactedContexts.remove(sessionId, compactedContext)
+                                }
+                                events.onRunCheckpointUpdated(message.id, ref)
+                            }
+                        } finally {
+                            sessionAgents.remove(sessionId, agent)
+                            runCatching { runtime.service.removeAgentWithId(agent.id) }
+                                .onFailure { logger.warn("Failed removing managed agent type=${it.javaClass.simpleName}") }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (ex: Throwable) {
+                ensureActive()
+                logger.warn("Agent run failed type=${ex.javaClass.simpleName}")
+                events.onAgentException(provider, ex)
             }
-        }.onFailure { ex ->
-            logger.warn("Failed to create managed agent for session=$sessionId type=${ex.javaClass.simpleName}")
-            events.onAgentException(provider, ex)
-        }.getOrNull() ?: return
-
-        contentManager.setAgentId(sessionId, agent.id)
-        sessionAgents[sessionId] = agent
-        runBlocking {
-            prepareContinuationForRun(sessionId, agent.id, message)
         }
-        val koogRunId = stableKoogRunId(session, agent)
-        val priorCheckpoint = session.resumeCheckpointRef
-        val compactedContext = compactedContexts[sessionId]
+    }
+
+    internal fun launchSessionRun(sessionId: String, events: AgentEvents, run: suspend CoroutineScope.() -> Unit) {
         val registered = CompletableDeferred<Unit>()
         val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             val completedJob = coroutineContext.job
-            var completed = false
             try {
+                // Yield until Stop and the queue can see this job, before any startup work.
                 registered.await()
-                val answer = agent.run(message, koogRunId)
-                if (session.mode == AgentRunMode.PLAN) {
-                    coroutineContext.ensureActive()
-                    events.onPlanReady(message.id, answer)
-                }
-                completed = true
-            } catch (_: CancellationException) {
-                return@launch
-            } catch (ex: Throwable) {
-                logger.warn("Agent run failed type=${ex.javaClass.simpleName}")
-                events.onAgentException(provider, ex)
+                ensureActive()
+                run()
             } finally {
-                try {
-                    withContext(NonCancellable) {
-                        clearPendingRunContinuation(sessionId)
-                        val ref = refreshSessionResumeCheckpoint(sessionId, agent.id)
-                        if (completed && compactedContext != null && ref != null && ref != priorCheckpoint) {
-                            compactedContexts.remove(sessionId, compactedContext)
-                        }
-                        events.onRunCheckpointUpdated(message.id, ref)
-                        sessionAgents.remove(sessionId, agent)
-                        runCatching { runtime.service.removeAgentWithId(agent.id) }
-                            .onFailure { ex ->
-                                logger.warn(
-                                    "Failed removing managed agent for session=$sessionId type=${ex.javaClass.simpleName}"
-                                )
-                            }
-                    }
-                } finally {
-                    ApplicationManager.getApplication().invokeLater {
-                        // Queue handoff and the Agent panel's Stop action share the UI thread.
-                        val next = finishAndTakeNext(sessionId, completedJob) ?: return@invokeLater
-                        events.onQueuedMessagesResolved(next)
-                        submitMessage(next, events, sessionId)
-                    }
+                ApplicationManager.getApplication().invokeLater {
+                    val next = finishAndTakeNext(sessionId, completedJob) ?: return@invokeLater
+                    events.onQueuedMessagesResolved(next)
+                    submitMessage(next, events, sessionId)
                 }
             }
         }

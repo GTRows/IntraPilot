@@ -80,6 +80,7 @@ class AgentEventHandler(
 
     @Volatile
     private var lastReportedPromptTokens: Long = 0
+    @Volatile
     private var currentLoadingText: String = CodeGPTBundle.get("toolwindow.agent.waitingForModel")
     private var loadingTextBeforeRetry: String? = null
 
@@ -87,7 +88,13 @@ class AgentEventHandler(
 
     @Volatile
     private var currentResponseBody: ChatMessageResponseBody? = null
+    @Volatile
     private var acceptsLiveThinking = false
+    private val responseLock = Any()
+    private class ResponseBatch(val thinking: Boolean, val text: StringBuilder) {
+        val label = CodeGPTBundle.get(if (thinking) "thoughtProcess.thinking" else "requestProgress.generating")
+    }
+    private var pendingText: ResponseBatch? = null
 
     @Volatile
     private var lastWriteArgs: WriteTool.Args? = null
@@ -133,6 +140,7 @@ class AgentEventHandler(
     )
 
     fun resetForNewSubmission() {
+        finishThinking()
         mainToolCards.clear()
         pendingToolOutput.clear()
         scheduledToolOutputFlushes.clear()
@@ -229,6 +237,7 @@ class AgentEventHandler(
 
     fun finishThinking() {
         acceptsLiveThinking = false
+        flushResponse()
         currentResponseBody?.finishThinking()
     }
 
@@ -237,6 +246,14 @@ class AgentEventHandler(
     }
 
     override fun onAgentCompleted(agentId: String) {
+        val body = currentResponseBody
+        runInEdt {
+            if (currentResponseBody !== body || project.isDisposed) return@runInEdt
+            completeRun()
+        }
+    }
+
+    private fun completeRun() {
         runCatching {
             project.service<AgentToolWindowContentManager>().getTabbedPane()
                 .onAgentCompleted(sessionId)
@@ -247,6 +264,15 @@ class AgentEventHandler(
     override fun onPlanReady(messageId: UUID, answer: String) = onPlanReadyCallback(messageId, answer)
 
     override fun onAgentException(provider: ServiceType, throwable: Throwable) {
+        val body = currentResponseBody
+        runInEdt {
+            if (currentResponseBody !== body || project.isDisposed) return@runInEdt
+            flushResponse()
+            showAgentException(provider, throwable)
+        }
+    }
+
+    private fun showAgentException(provider: ServiceType, throwable: Throwable) {
         val statusCode = extractStatusCode(throwable)
         if (statusCode != null) {
             handleHttpException(provider, statusCode, throwable)
@@ -377,23 +403,56 @@ class AgentEventHandler(
         return deferred.await()
     }
 
-    override fun onTextReceived(text: String) {
-        runInEdt {
-            val body = currentResponseBody ?: return@runInEdt
-            if (text.isNotEmpty() && acceptsLiveThinking) {
-                val generating = CodeGPTBundle.get("requestProgress.generating")
-                if (currentLoadingText != generating) showLoading(generating)
+    override fun onTextReceived(text: String) = bufferResponse(text, thinking = false)
+
+    override fun onThinkingDelta(text: String) = bufferResponse(text, thinking = true)
+
+    private fun bufferResponse(text: String, thinking: Boolean) {
+        if (text.isEmpty()) return
+        val batch = synchronized(responseLock) {
+            if (!acceptsLiveThinking || currentResponseBody == null) return
+            pendingText?.let {
+                if (it.thinking == thinking) {
+                    it.text.append(text)
+                    return
+                }
+                flushResponse(it)
             }
-            body.updateMessage(text)
+            ResponseBatch(thinking, StringBuilder(text)).also { pendingText = it }
+        }
+        // Open a new stage on the next UI turn. Throttle only its subsequent fragments.
+        if (currentLoadingText != batch.label) {
+            ApplicationManager.getApplication().invokeLater { flushResponse(batch) }
+        } else {
+            serviceScope.launch {
+                delay(32)
+                runInEdt { flushResponse(batch) }
+            }
+        }
+    }
+
+    // Seal the current batch before a tool or thinking event changes the visual section.
+    private fun flushResponse(expected: ResponseBatch? = null) {
+        val body = currentResponseBody ?: return
+        val batch = synchronized(responseLock) {
+            val current = pendingText ?: return
+            if (expected != null && current !== expected) return
+            pendingText = null
+            current
+        }
+        runInEdt {
+            if (currentResponseBody !== body || project.isDisposed) return@runInEdt
+            if (currentLoadingText != batch.label) showLoading(batch.label)
+            val text = batch.text.toString()
+            if (batch.thinking) body.appendThinkingDelta(text) else body.updateMessage(text)
             requestUiRefresh()
         }
     }
 
     override fun onThinkingReceived(text: String) = showThinking { it.appendThinking(text) }
 
-    override fun onThinkingDelta(text: String) = showThinking { it.appendThinkingDelta(text) }
-
     private fun showThinking(update: (ChatMessageResponseBody) -> Unit) {
+        flushResponse()
         val body = currentResponseBody ?: return
         runInEdt {
             if (acceptsLiveThinking && currentResponseBody === body) {
@@ -407,6 +466,7 @@ class AgentEventHandler(
 
 
     override fun onToolStarting(id: String, toolName: String, args: Any?) {
+        flushResponse()
         val uiArgs = ToolSpecs.coerceArgsForUi(toolName, args)
         if (toolName == "Tool" && uiArgs == null) {
             logger.debug("Deferring placeholder tool card session=$sessionId toolId=$id toolName=$toolName")
@@ -614,6 +674,7 @@ class AgentEventHandler(
 
 
     override fun onRetry(attempt: Int, maxAttempts: Int) {
+        flushResponse()
         val body = currentResponseBody ?: return
         runInEdt {
             if (acceptsLiveThinking && currentResponseBody === body) {
@@ -893,6 +954,11 @@ class AgentEventHandler(
     }
 
     override fun dispose() {
+        synchronized(responseLock) {
+            acceptsLiveThinking = false
+            currentResponseBody = null
+            pendingText = null
+        }
         clearApprovalContainer()
         clearSessionGrants()
         currentApproval?.deferred?.cancel()

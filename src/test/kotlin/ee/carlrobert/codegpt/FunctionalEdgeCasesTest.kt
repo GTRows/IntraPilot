@@ -31,7 +31,13 @@ import com.intellij.openapi.editor.EditorKind
 import com.intellij.ide.DataManager
 import com.intellij.ide.impl.HeadlessDataManager
 import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.UpdateSession
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.ex.EditorEx
+import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.AutoApplyAction
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.options.Configurable
@@ -1336,6 +1342,237 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertNull(field.lookup)
         } finally {
             if (!Disposer.isDisposed(field)) Disposer.dispose(field)
+        }
+    }
+
+    private fun awaitUiUpdate(condition: () -> Boolean) {
+        val end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < end) {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            if (condition()) return
+            Thread.sleep(10)
+        }
+        error("Timed out waiting for the UI update")
+    }
+
+    private fun updateApply(action: AutoApplyAction): AnActionEvent {
+        assertEquals(ActionUpdateThread.BGT, action.actionUpdateThread)
+        val event = AnActionEvent.createEvent(action, DataContext.EMPTY_CONTEXT,
+            action.templatePresentation.clone(), "NAVIGATION_BAR_TOOLBAR", ActionUiKind.TOOLBAR, null)
+        val app = ApplicationManager.getApplication()
+        event.updateSession = object : UpdateSession {
+            override fun <T> compute(
+                key: Any, operationName: String, thread: ActionUpdateThread, supplier: java.util.function.Supplier<out T>
+            ): T {
+                assertEquals(ActionUpdateThread.EDT, thread)
+                val task = java.util.concurrent.FutureTask<T> { supplier.get() }
+                app.invokeLater(task)
+                return task.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val job = app.executeOnPooledThread(Runnable {
+            assertFalse(app.isDispatchThread)
+            app.runReadAction(Runnable { action.update(event) })
+        })
+        awaitUiUpdate { job.isDone }
+        job.get()
+        return event
+    }
+
+    fun testApplyToolbarUpdatesOnBackgroundAndTracksUnsavedChanges() {
+        val file = addSearchFile(useSearchContentRoot(), "apply/Target.txt", "before")
+        val source = requireNotNull(FileDocumentManager.getInstance().getDocument(file))
+        val factory = EditorFactory.getInstance()
+        val snippet = factory.createDocument(" before ")
+        val editor = factory.createEditor(snippet, project) as EditorEx
+        try {
+            var clicks = 0
+            val action = AutoApplyAction(project, editor, file.path, file) { clicks++ }
+            val initial = updateApply(action)
+            val link = action.createCustomComponent(initial.presentation, initial.place)
+            assertTrue(link.isVisible)
+            assertFalse(link.isEnabled)
+            action.actionPerformed(initial)
+            assertEquals(0, clicks)
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { source.setText("after") }
+            action.update(initial)
+            assertFalse(initial.presentation.isEnabled)
+            val changed = updateApply(action)
+            assertTrue(changed.presentation.isEnabled)
+            assertFalse(link.isEnabled)
+            action.updateCustomComponent(link, changed.presentation)
+            assertTrue(link.isEnabled)
+            repeat(100) { action.update(changed) }
+            assertTrue(changed.presentation.isEnabled)
+            action.actionPerformed(changed)
+            assertEquals(1, clicks)
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { snippet.setText("after") }
+            assertFalse(updateApply(action).presentation.isEnabled)
+        } finally {
+            factory.releaseEditor(editor)
+        }
+    }
+
+    fun testApplyToolbarUsesSelectedFileAndRejectsStaleAndProtectedTargets() {
+        val root = useSearchContentRoot()
+        val first = addSearchFile(root, "first/Sample.txt", "first")
+        val second = addSearchFile(root, "second/Sample.txt", "second")
+        val blocked = addSearchFile(root, ".intrapilot/Hidden.txt", "protected")
+        myFixture.openFileInEditor(first)
+        val factory = EditorFactory.getInstance()
+        val editor = factory.createEditor(factory.createDocument("replacement"), project) as EditorEx
+        try {
+            var clicks = 0
+            val action = AutoApplyAction(project, editor, null, null) { clicks++ }
+            val event = updateApply(action)
+            val link = action.createCustomComponent(event.presentation, event.place)
+            assertTrue(link.isEnabled)
+            assertTrue(event.presentation.text.contains(first.name))
+            myFixture.openFileInEditor(second)
+            action.actionPerformed(event)
+            assertEquals(0, clicks)
+            val next = updateApply(action)
+            action.updateCustomComponent(link, next.presentation)
+            action.actionPerformed(next)
+            assertEquals(1, clicks)
+            myFixture.openFileInEditor(blocked)
+            assertFalse(updateApply(action).presentation.isVisible)
+            val missing = AutoApplyAction(project, editor, "missing.txt", null) { error("Unexpected Apply") }
+            myFixture.openFileInEditor(first)
+            assertFalse(updateApply(missing).presentation.isVisible)
+        } finally {
+            factory.releaseEditor(editor)
+        }
+    }
+
+    fun testAgentStartIsAsynchronousAndStopCancelsPreparation() {
+        val service = project.service<AgentService>()
+        val id = "startup-fixture"
+        val started = CompletableDeferred<Boolean>()
+        val gate = CompletableDeferred<Unit>()
+        val ran = CompletableDeferred<Unit>()
+        val events = object : AgentEvents {
+            override fun onQueuedMessagesResolved(message: MessageWithContext?) = error("Unexpected handoff")
+        }
+        service.launchSessionRun(id, events) {
+            started.complete(javax.swing.SwingUtilities.isEventDispatchThread())
+            gate.await()
+            ran.complete(Unit)
+        }
+        try {
+            assertTrue(service.isSessionRunning(id))
+            awaitUiUpdate { started.isCompleted }
+            assertFalse(runBlocking { started.await() })
+            service.addToQueue(MessageWithContext("discard"), id)
+            service.cancelCurrentRun(id)
+            gate.complete(Unit)
+            awaitUiUpdate { !service.isSessionRunning(id) }
+            assertFalse(ran.isCompleted)
+            assertTrue(service.getPendingMessages(id).isEmpty())
+            service.launchSessionRun(id, events) { ran.complete(Unit) }
+            awaitUiUpdate { ran.isCompleted && !service.isSessionRunning(id) }
+        } finally {
+            service.removeSession(id)
+        }
+    }
+
+    fun testAgentResponseChunksPreserveBoundariesAndLastText() {
+        val panel = AgentToolWindowTabPanel(project, AgentSession("stream-fixture", Conversation()))
+        try {
+            val events = panel.javaClass.getDeclaredField("eventHandler").apply { isAccessible = true }
+                .get(panel) as AgentEventHandler
+            val parts = mutableListOf<String>()
+            val thinking = mutableListOf<String>()
+            val body = object : ChatMessageResponseBody(project, false, testRootDisposable) {
+                override fun appendThinkingDelta(text: String) {
+                    thinking.add(text)
+                }
+
+                override fun updateMessage(partialMessage: String) {
+                    assertTrue(javax.swing.SwingUtilities.isEventDispatchThread())
+                    parts.add(partialMessage)
+                }
+            }
+            events.setCurrentResponseBody(body)
+            val chunks = List(500) { "line-$it\n" }
+            chunks.forEach(events::onTextReceived)
+            events.onToolStarting("read", ReadTool.NAME, ReadTool.Args("fixture.txt"))
+            assertEquals(listOf(chunks.joinToString("")), parts)
+            events.onTextReceived("after")
+            repeat(50) { events.onThinkingDelta("checking") }
+            assertEquals("after", parts.last())
+            events.onTextReceived("visible")
+            assertEquals(listOf("checking".repeat(50)), thinking)
+            awaitUiUpdate { parts.last() == "visible" }
+            events.onTextReceived("last")
+            events.finishThinking()
+            events.onTextReceived("late")
+            events.resetForNewSubmission()
+            events.setCurrentResponseBody(body)
+            events.onTextReceived("next")
+            awaitUiUpdate { parts.last() == "next" }
+            assertEquals(listOf("after", "visible", "last", "next"), parts.drop(1))
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testPromptAndSelectionCountsCoalesceAndDispose() {
+        val file = myFixture.configureByText("Perf.txt", "a".repeat(50) + "+=".repeat(25)).virtualFile
+        val factory = EditorFactory.getInstance()
+        val editor = factory.createEditor(myFixture.editor.document, project, file, false, EditorKind.MAIN_EDITOR)
+        val panels = List(2) { AgentToolWindowTabPanel(project, AgentSession("counts-$it", Conversation())) }
+        try {
+            val counters = panels.map { panel ->
+                val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+                input.javaClass.getDeclaredField("totalTokensPanel").apply { isAccessible = true }
+                    .get(input) as ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel
+            }
+            val service = ee.carlrobert.codegpt.tokens.TokenComputationService.getInstance()
+            var snapshots = 0
+            repeat(100) { index ->
+                counters.first().schedulePromptCount { snapshots++; "final-$index" }
+                editor.selectionModel.setSelection(0, index + 1)
+            }
+            editor.selectionModel.setSelection(0, 50)
+            val first = service.countTextTokens("a".repeat(50))
+            val second = service.countTextTokens("+=".repeat(25))
+            assertTrue(first != second)
+            awaitUiUpdate {
+                counters.all { it.getTokenDetails().highlightedTokens == first } &&
+                    counters.first().getTokenDetails().userPromptTokens == service.countTextTokens("final-99")
+            }
+            assertEquals(1, snapshots)
+            counters.first().schedulePromptCount { snapshots++; "discard" }
+            Disposer.dispose(panels.first())
+            editor.selectionModel.setSelection(50, 100)
+            awaitUiUpdate { counters.last().getTokenDetails().highlightedTokens == second }
+            assertEquals(first, counters.first().getTokenDetails().highlightedTokens)
+            assertEquals(1, snapshots)
+            editor.selectionModel.removeSelection()
+            awaitUiUpdate { counters.last().getTokenDetails().highlightedTokens == 0 }
+        } finally {
+            panels.filterNot { Disposer.isDisposed(it) }.forEach { Disposer.dispose(it) }
+            factory.releaseEditor(editor)
+        }
+    }
+
+    fun testPromptHeightCoalescesOrdinaryEdits() {
+        val field = PromptTextField(project, TagManager(), {}, {}, {}, onSubmit = {})
+        field.setDisposedWith(field)
+        try {
+            val document = requireNotNull(field.getEditor(true)).document
+            val initial = field.preferredSize.height
+            var changes = 0
+            field.addPropertyChangeListener("preferredSize") { changes++ }
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                repeat(20) { document.insertString(document.textLength, "sample\n") }
+                assertEquals(0, changes)
+            }
+            awaitUiUpdate { field.preferredSize.height > initial }
+            assertEquals(1, changes)
+        } finally {
+            Disposer.dispose(field)
         }
     }
 

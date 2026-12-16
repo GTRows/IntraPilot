@@ -685,9 +685,8 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     private fun updateUserTokens(text: String) {
-        val expanded = promptTextField.getExpandedText()
-        totalTokensPanel.updateUserPromptTokens(expanded)
-        updatePromptEnhancerState(expanded)
+        updatePromptEnhancerState(text)
+        totalTokensPanel.schedulePromptCount { promptTextField.getExpandedText() }
     }
 
     private fun handleBackSpace() {

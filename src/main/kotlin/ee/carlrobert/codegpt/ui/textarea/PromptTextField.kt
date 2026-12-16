@@ -103,6 +103,7 @@ class PromptTextField(
     private var mouseMotionListener: MouseMotionAdapter? = null
 
     private var bulkRefreshJob: Job? = null
+    private var heightJob: Job? = null
     private var showSuggestionsJob: Job? = null
     private var searchState = SearchState()
     private var activeLookupGroup: LookupGroupItem? = null
@@ -660,6 +661,7 @@ class PromptTextField(
                 override fun bulkUpdateStarting(document: Document) {
                     if (isFieldDisposed || editor.isDisposed) return
                     bulkRefreshJob?.cancel()
+                    heightJob?.cancel()
                     showSuggestionsJob?.cancel()
                     stopLookupSearchLoading()
                 }
@@ -689,7 +691,11 @@ class PromptTextField(
                         return
                     }
                     bulkRefreshJob?.cancel()
-                    adjustHeight(editor)
+                    if (heightJob?.isActive != true) {
+                        heightJob = coroutineScope.launch {
+                            if (this@PromptTextField.editor === editor) adjustHeight(editor)
+                        }
+                    }
                     onTextChanged(event.document.text)
                     handleDocumentChange(event)
                 }
@@ -1432,9 +1438,12 @@ class PromptTextField(
 
         runInEdt {
             if (isFieldDisposed || project.isDisposed || editor.isDisposed || editor.document.isInBulkUpdate) return@runInEdt
-            preferredSize = Dimension(width, newHeight)
+            val next = Dimension(width, newHeight)
+            if (!isPreferredSizeSet || preferredSize != next) {
+                preferredSize = next
+                parent?.revalidate()
+            }
             editor.setVerticalScrollbarVisible(contentHeight > maxHeight)
-            parent?.revalidate()
         }
     }
 

@@ -35,7 +35,7 @@ import kotlinx.coroutines.sync.withLock
 
 class PsiStructureRepository(
     parentDisposable: Disposable,
-    private val project: Project,
+    internal val project: Project,
     private val tagManager: TagManager,
     private val psiStructureProvider: PsiStructureProvider,
     private val dispatchers: CoroutineDispatchers,

@@ -97,21 +97,18 @@ class DefaultHeaderPanel(config: HeaderConfig) : HeaderPanel(config) {
                 ?: throw IllegalStateException("Could not find editor panel")
 
             val directApplyThreshold = 0.85
-            val coefficient =
-                StringUtil.getDiceCoefficient(editor.document.text, EditorUtil.getFileContent(file))
+            val original = EditorUtil.getFileContent(file)
+            val proposed = editor.document.text
+            val coefficient = StringUtil.getDiceCoefficient(proposed, original)
             if (coefficient > directApplyThreshold) {
-                responseEditorPanel.createDiffEditorForDirectApply(
-                    EditorUtil.getFileContent(file),
-                    editor.document.text,
-                    file
-                )
+                responseEditorPanel.createDiffEditorForDirectApply(original, proposed, file)
                 return
             }
 
             val modelSelection = service<ModelSettings>()
                 .getModelSelection(FeatureType.AUTO_APPLY)
             if (modelSelection == null) return
-            responseEditorPanel.applyCodeAsync(editor.document.text,file,editor,this)
+            responseEditorPanel.applyCodeAsync(proposed, file, editor, this)
         } catch (e: Exception) {
             logger.error(e.message, e)
         }

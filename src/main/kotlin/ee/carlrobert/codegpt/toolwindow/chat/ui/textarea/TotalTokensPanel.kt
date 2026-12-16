@@ -5,13 +5,13 @@ package ee.carlrobert.codegpt.toolwindow.chat.ui.textarea
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.editor.EditorFactory
-import com.intellij.openapi.editor.event.EditorFactoryEvent
-import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
-import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.project.Project
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.EncodingManager
@@ -27,6 +27,10 @@ import ee.carlrobert.codegpt.tokens.TokenComputationService
 import ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import ee.carlrobert.codegpt.util.coroutines.withEdt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.awt.FlowLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -36,6 +40,56 @@ import javax.swing.Box
 import javax.swing.JPanel
 
 private const val LARGE_SELECTION_THRESHOLD_CHARS = 32_768
+
+private const val COUNT_DELAY_MS = 120L
+
+@Service(Service.Level.PROJECT)
+internal class SelectionTokenTracker(private val project: Project) : Disposable, SelectionListener {
+    private val panels = mutableSetOf<TotalTokensPanel>()
+    private val scope = DisposableCoroutineScope(CoroutineDispatchers().edtDefault())
+    private var pending: Job? = null
+
+    init {
+        EditorFactory.getInstance().eventMulticaster.addSelectionListener(this, this)
+    }
+
+    fun subscribe(panel: TotalTokensPanel, parent: Disposable) {
+        panels.add(panel)
+        Disposer.register(parent) {
+            panels.remove(panel)
+            if (panels.isEmpty()) pending?.cancel()
+        }
+    }
+
+    override fun selectionChanged(e: SelectionEvent) {
+        val editor = e.editor
+        if (panels.isEmpty() || editor.editorKind != EditorKind.MAIN_EDITOR || editor.project !== project) return
+        pending?.cancel()
+        val range = e.newRange
+        val stamp = editor.document.modificationStamp
+        pending = scope.launch {
+            if (!range.isEmpty) delay(COUNT_DELAY_MS)
+            if (project.isDisposed || editor.isDisposed || editor.document.modificationStamp != stamp) return@launch
+            val tokens = TokenComputationService.getInstance()
+            val count = when {
+                range.isEmpty -> 0
+                range.length > LARGE_SELECTION_THRESHOLD_CHARS -> tokens.estimateTokensByLength(range.length)
+                else -> {
+                    val text = editor.document.getText(range)
+                    withContext(Dispatchers.Default) { tokens.countTextTokens(text) }
+                }
+            }
+            if (!editor.isDisposed && editor.document.modificationStamp == stamp) {
+                panels.forEach { it.updateHighlightedTokens(count) }
+            }
+        }
+    }
+
+    override fun dispose() {
+        scope.dispose()
+        panels.clear()
+    }
+}
 
 class TotalTokensPanel(
     conversation: Conversation,
@@ -78,41 +132,11 @@ class TotalTokensPanel(
         })
         add(Box.createHorizontalStrut(4))
         add(label)
-        addSelectionListeners(parentDisposable)
+        psiStructureRepository.project.service<SelectionTokenTracker>().subscribe(this, parentDisposable)
         Disposer.register(parentDisposable, scope)
     }
 
-    private fun addSelectionListeners(parentDisposable: Disposable) {
-        val editorFactory = EditorFactory.getInstance()
-        editorFactory.allEditors.forEach { addEditorSelectionListener(it) }
-        editorFactory.addEditorFactoryListener(object : EditorFactoryListener {
-            override fun editorCreated(event: EditorFactoryEvent) {
-                addEditorSelectionListener(event.editor)
-            }
-        }, parentDisposable)
-    }
-
-    private fun addEditorSelectionListener(editor: Editor) {
-        if (editor.editorKind == com.intellij.openapi.editor.EditorKind.MAIN_EDITOR) {
-            editor.selectionModel.addSelectionListener(getSelectionListener())
-        }
-    }
-
-    private var lastSelectionLength: Int = -1
-    private fun getSelectionListener(): SelectionListener = object : SelectionListener {
-        override fun selectionChanged(e: SelectionEvent) {
-            val range: TextRange = e.newRange
-            val length = range.length
-            if (length == lastSelectionLength) return
-            lastSelectionLength = length
-            if (length > LARGE_SELECTION_THRESHOLD_CHARS) {
-                updateHighlightedTokens(tokenService.estimateTokensByLength(length))
-            } else {
-                val text = e.editor.document.getText(range)
-                updateHighlightedTokens(text)
-            }
-        }
-    }
+    private var promptCountJob: Job? = null
 
     fun getTokenDetails(): TotalTokensDetails = totalTokensDetails
 
@@ -147,21 +171,26 @@ class TotalTokensPanel(
     }
 
     fun updateUserPromptTokens(userPrompt: String) {
-        scope.launch {
-            totalTokensDetails.userPromptTokens = tokenService.countTextTokens(userPrompt)
-            update()
+        schedulePromptCount { userPrompt }
+    }
+
+    internal fun schedulePromptCount(snapshot: () -> String) {
+        promptCountJob?.cancel()
+        promptCountJob = scope.launch {
+            delay(COUNT_DELAY_MS)
+            val prompt = withEdt { snapshot() }
+            val count = tokenService.countTextTokens(prompt)
+            withEdt {
+                if (totalTokensDetails.userPromptTokens != count) {
+                    totalTokensDetails.userPromptTokens = count
+                    update()
+                }
+            }
         }
     }
 
-    fun updateHighlightedTokens(highlightedText: String) {
-        scope.launch {
-            totalTokensDetails.highlightedTokens = tokenService.countTextTokens(highlightedText)
-            update()
-        }
-    }
-
-    fun updateHighlightedTokens(tokenCount: Int) {
-        scope.launch {
+    internal fun updateHighlightedTokens(tokenCount: Int) {
+        if (totalTokensDetails.highlightedTokens != tokenCount) {
             totalTokensDetails.highlightedTokens = tokenCount
             update()
         }
