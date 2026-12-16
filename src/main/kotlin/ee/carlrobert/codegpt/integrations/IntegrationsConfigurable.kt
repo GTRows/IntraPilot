@@ -199,7 +199,7 @@ class IntegrationsConfigurable : Configurable {
             readResource.isEnabled = enabled.isSelected
             searchSpace.isEnabled = enabled.isSelected
             readDiff.isEnabled = enabled.isSelected
-            searchRepositories.isEnabled = enabled.isSelected && scope.text.isBlank()
+            searchRepositories.isEnabled = enabled.isSelected
             askCreate.isEnabled = enabled.isSelected
             askComment.isEnabled = enabled.isSelected
             testButton.isEnabled = enabled.isSelected

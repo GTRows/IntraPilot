@@ -46,6 +46,12 @@ internal data class IntegrationConnection(
             ReviewAction.COMMENT -> askComment
         }
 
+    fun allowsAgentSearch(provider: IntegrationProvider) = enabled && when (provider) {
+        IntegrationProvider.CONFLUENCE -> searchSpace
+        IntegrationProvider.BITBUCKET -> searchRepositories && (scope.isEmpty() || readResource)
+        else -> false
+    }
+
     fun canBrowse(provider: IntegrationProvider) =
         enabled && provider == IntegrationProvider.BITBUCKET && scope.isEmpty() && searchRepositories
 }

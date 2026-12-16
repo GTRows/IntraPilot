@@ -385,6 +385,53 @@ class IntegrationReaderTest {
         return output
     }
 
+    @Test
+    fun agentSearchRespectsSpacePageAndReadPermissions() = runBlocking {
+        val approval = approve(CONFLUENCE, "TEAM", "/wiki", pageIds = ""","pageIds":["42"]""")
+        val connection = IntegrationConnection(true, scope = "TEAM")
+        val calls = mutableListOf<String>()
+        suspend fun fetch(get: IntegrationGet): ByteArray {
+            calls.add(get.uri.path)
+            return when (get.uri.path) {
+                "/wiki/rest/api/content/search" -> """{"results":[{"type":"page","id":"42","space":{"key":"TEAM"},"title":"Guide"},{"type":"page","id":"44","space":{"key":"TEAM"},"title":"Other"},{"type":"page","id":"54","space":{"key":"OTHER"},"title":"Excluded"}]}"""
+                "/wiki/rest/api/content/42" -> """{"type":"page","id":"42","space":{"key":"TEAM"},"title":"Guide","body":{"storage":{"value":"<p>Reference content</p>"}}}"""
+                else -> error("Unexpected route")
+            }.toByteArray()
+        }
+        val result = IntegrationReader.searchResults(approval, connection, "guide", "", ::fetch)
+        assertTrue(result.contains("Reference content") && !result.contains("Excluded"))
+        assertEquals(2, calls.size)
+        val limited = IntegrationReader.searchResults(approval, connection.copy(readResource = false), "guide", "", ::fetch)
+        assertFalse(limited.contains("Reference content"))
+        assertEquals(3, calls.size)
+        assertFalse(connection.copy(searchSpace = false).allowsAgentSearch(CONFLUENCE))
+        assertFalse(connection.copy(enabled = false).allowsAgentSearch(CONFLUENCE))
+        assertFalse(IntegrationReader.validTerms("x OR \"y\""))
+    }
+
+    @Test
+    fun agentBitbucketSearchStaysWithinRepositoryAndNeverRequestsDiff() = runBlocking {
+        val approval = approve(BITBUCKET, "TEAM/repo")
+        val connection = IntegrationConnection(true, scope = approval.scope, searchRepositories = true)
+        val result = IntegrationReader.searchResults(approval, connection, "guide", "") { request ->
+            assertEquals("/rest/api/1.0/projects/TEAM/repos/repo/pull-requests", request.uri.path)
+            """{"values":[{"id":8,"title":"Guide update","toRef":{"repository":{"slug":"repo","project":{"key":"TEAM"}}}},{"id":9,"title":"guide leaked","toRef":{"repository":{"slug":"other","project":{"key":"TEAM"}}}}]}""".toByteArray()
+        }
+        assertTrue(result.contains("PR 8") && !result.contains("leaked"))
+        assertFalse(connection.copy(searchRepositories = false).allowsAgentSearch(BITBUCKET))
+        assertFalse(connection.copy(readResource = false).allowsAgentSearch(BITBUCKET))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { IntegrationReader.searchResults(approval, connection, "guide", "OTHER/repo") { error("unexpected call") } }
+        }
+        val repos = IntegrationReader.searchResults(approval.copy(scope = "", local = true),
+            connection.copy(scope = "", readResource = false), "repo", "") { request ->
+            assertEquals("/rest/api/1.0/repos", request.uri.path)
+            assertEquals("limit=25&name=repo", request.uri.query)
+            """{"values":[{"slug":"repo","project":{"key":"TEAM"}}]}""".toByteArray()
+        }
+        assertTrue(repos.contains("TEAM/repo"))
+    }
+
     private fun approve(
         provider: IntegrationProvider, scope: String, context: String = "", pageIds: String = "",
         address: String = "10.20.30.40", configured: IntegrationConnection? = null

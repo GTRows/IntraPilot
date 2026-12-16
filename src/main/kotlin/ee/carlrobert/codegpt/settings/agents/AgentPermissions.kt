@@ -16,6 +16,7 @@ enum class AgentOperation(val tool: String, val label: String, val default: Agen
     READ("Read", "Read project files"),
     SEARCH("IntelliJSearch", "Search project code"),
     DIAGNOSTICS("Diagnostics", "Inspect diagnostics"),
+    INTERNAL_SEARCH("SearchInternal", "Search internal documentation and repositories", AgentChoice.ASK),
     LINKS("ReadInternalLinks", "Read submitted internal links"),
     TASK("Task", "Start subagents"),
     SKILL("LoadSkill", "Load skills", AgentChoice.ASK),

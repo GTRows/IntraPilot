@@ -323,6 +323,8 @@ object ProxyAIAgent {
         val genericApproval = genericApprovalHandler(events)
         return ToolRegistry {
             if (linkReader != null) tool(linkReader)
+            val sources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
+            if (sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources))
             tool(ReadTool(project, sessionId, hookManager))
             if (mode == AgentRunMode.BUILD) {
                 tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
