@@ -58,7 +58,7 @@ class AskUserQuestionTool(
         @property:LLMDescription("The available choices for this question. Must have 2-4 options. Each option should be a distinct, mutually exclusive choice (unless multiSelect is enabled). There should be no 'Other' option, that will be provided automatically.")
         val options: List<Option>,
         @property:LLMDescription("Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.")
-        val multiSelect: Boolean
+        val multiSelect: Boolean = false
     )
 
     @Serializable
