@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-16
+
+### Added
+
+- Preview or mute separate local sounds for completed prompts, questions, approval requests and failures in Tools > IntraPilot.
+
+### Improved
+
+- Show initial Agent history rows early, reuse unchanged summaries and keep adjacent Chat and Agent rows visible when deleting or archiving.
+
+- Keep Chat Apply toolbar path checks and code comparisons off the UI thread and reuse unchanged results.
+- Prepare Agent follow-ups without blocking the IDE on startup and checkpoint reads.
+- Share selection counts across tabs, coalesce prompt measurements and token counts, and group streaming updates while preserving tool boundaries.
+
 ## [0.1.24] - 2026-12-16
 
 ### Fixed
