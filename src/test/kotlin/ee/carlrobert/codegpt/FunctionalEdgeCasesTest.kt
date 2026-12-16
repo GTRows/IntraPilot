@@ -1377,30 +1377,60 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testLocalPromptSoundChoicesAndDistinctTones() {
         val state = ee.carlrobert.codegpt.settings.GeneralSettings.getCurrentState()
         val original = PromptSound.entries.map { it.enabled(state) }
+        val originalClassic = state.isClassicSounds
+        assertFalse(ee.carlrobert.codegpt.settings.GeneralSettingsState().isClassicSounds)
         val settings = GeneralSettingsConfigurable()
-        val boxes = settingsComponents(requireNotNull(settings.createComponent()))
+        val view = requireNotNull(settings.createComponent())
+        val profile = settingsComponents(view).filterIsInstance<JComboBox<*>>()
+            .single { it.itemCount == 2 && it.getItemAt(0) == "Herdr" }
+        val boxes = settingsComponents(view)
             .filterIsInstance<com.intellij.ui.components.JBCheckBox>().toList()
         assertEquals(5, boxes.size)
         val desktop = state.isDesktopAlerts
         settings.reset()
         try {
-            assertEquals(4, PromptSound.entries.map { it.samples().contentHashCode() }.distinct().size)
+            val done = requireNotNull(PromptSound.COMPLETE.audio(false))
+            val request = requireNotNull(PromptSound.QUESTION.audio(false))
+            assertSame(request, PromptSound.APPROVAL.audio(false))
+            assertSame(request, PromptSound.FAILURE.audio(false))
+            assertSame(done, PromptSound.COMPLETE.audio(false))
+            assertEquals(48000, done.format.sampleRate.toInt())
+            assertEquals(44100, request.format.sampleRate.toInt())
+            for (clip in listOf(done, request)) {
+                assertEquals(2, clip.format.channels)
+                assertEquals(16, clip.format.sampleSizeInBits)
+                assertFalse(clip.format.isBigEndian)
+                assertEquals(0, clip.bytes.size % clip.format.frameSize)
+            }
+            fun digest(data: ByteArray) = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(data))
+            assertEquals("da8b961983a150a4c4a017edc8de647b181d315f721a7db335dbd65f34d82076", digest(done.bytes))
+            assertEquals("10777d2214cf0156e9a6a538ab1d17c1b706d8d93165d01a57f115b2ed946cbb", digest(request.bytes))
+            assertEquals(4, PromptSound.entries.map { requireNotNull(it.audio(true)).bytes.contentHashCode() }.distinct().size)
             assertTrue(PromptSound.entries.all { sound ->
-                val samples = sound.samples()
+                val samples = requireNotNull(sound.audio(true)).bytes
                 samples.size <= 12800 && samples.any { it != 0.toByte() } && samples.first() == 0.toByte()
             })
             assertNull(PromptSound.forAgentResult("done", queued = true))
             assertEquals(PromptSound.COMPLETE, PromptSound.forAgentResult("done", queued = false))
             assertEquals(PromptSound.FAILURE, PromptSound.forAgentResult("Incomplete: test", queued = false))
+            profile.selectedIndex = if (originalClassic) 0 else 1
+            assertTrue(settings.isModified)
+            assertEquals(originalClassic, state.isClassicSounds)
+            settings.reset()
+            assertEquals(originalClassic, profile.selectedIndex == 1)
+            profile.selectedIndex = if (originalClassic) 0 else 1
             boxes[1].isSelected = !original[1]
             boxes.last().isSelected = !desktop
             assertTrue(settings.isModified)
             settings.apply()
+            assertEquals(!originalClassic, state.isClassicSounds)
             assertEquals(!desktop, state.isDesktopAlerts)
             assertEquals(original.mapIndexed { i, v -> if (i == 1) !v else v }, PromptSound.entries.map { it.enabled(state) })
             settings.reset()
             assertFalse(settings.isModified)
         } finally {
+            profile.selectedIndex = if (originalClassic) 1 else 0
             boxes.take(4).forEachIndexed { index, box -> box.isSelected = original[index] }
             boxes.last().isSelected = desktop
             settings.apply()
@@ -2865,6 +2895,123 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally {
             if (saved != null) models.state.modelSelections[FeatureType.AGENT.name] = saved
         }
+    }
+
+    private fun runEditFixture(args: EditTool.Args, approve: (ToolApprovalRequest) -> Boolean): EditTool.Result {
+        val edit = ee.carlrobert.codegpt.agent.tools.ConfirmingEditTool(
+            EditTool(project, "edit-fixture", HookManager(project))
+        ) { name, details -> approve(ToolApprovalRequest.fromDetails(ToolApprovalType.EDIT, name, details)) }
+        return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { edit.execute(args) } })
+    }
+
+    fun testEditWhitespacePreviewAndFreshApproval() {
+        val root = useSearchContentRoot()
+        val original = "function demo() {\r\n\tif (ready) {\r\n\t\trun();\r\n\t}\r\n}\r\n"
+        val path = root.resolve("demo.js")
+        addSearchFile(root, "demo.js", original)
+        val old = "    if (ready) {\n        run();\n    }"
+        val args = EditTool.Args("demo.js", old, old.replace("run();", "start();"), "Update callback")
+        val expected = original.replace("run();", "start();")
+        val preferences = ee.carlrobert.codegpt.settings.agents.AgentPreferences(project)
+        val op = ee.carlrobert.codegpt.settings.agents.AgentOperation.EDIT
+        val previous = preferences.choice(op)
+        val choice = ee.carlrobert.codegpt.settings.agents.AgentChoice.ALLOW
+        fun setChoice(value: ee.carlrobert.codegpt.settings.agents.AgentChoice) =
+            preferences.save(ee.carlrobert.codegpt.settings.agents.AgentOperation.entries.associateWith {
+                if (it == op) value else preferences.choice(it)
+            })
+        try {
+            setChoice(choice)
+            fun verify(request: ToolApprovalRequest) {
+                val preview = request.payload as EditPayload
+                assertTrue(preview.adjusted)
+                assertEquals(original.replace("\r\n", "\n"), preview.beforeContent)
+                assertEquals(expected.replace("\r\n", "\n"), preview.proposedContent)
+                assertEquals("\tif (ready) {\n\t\trun();\n\t}", preview.oldString)
+                assertEquals(preview.oldString.replace("run();", "start();"), preview.newString)
+                assertEquals(ee.carlrobert.codegpt.settings.agents.AgentChoice.ASK,
+                    ee.carlrobert.codegpt.settings.agents.ChatPermissions(project).decide(request))
+                assertNull(request.sessionLabel)
+                assertEquals(original, Files.readString(path))
+            }
+            val rejected = runEditFixture(args) { verify(it); false } as EditTool.Result.Error
+            assertThat(rejected.error).contains("rejected")
+            assertEquals(original, Files.readString(path))
+            val applied = runEditFixture(args) { verify(it); true } as EditTool.Result.Success
+            assertEquals(2, applied.editLocations.single().line)
+            assertThat(applied.adjustedNew).contains("\t\tstart();")
+            assertEquals(expected, Files.readString(path))
+        } finally {
+            setChoice(previous)
+        }
+    }
+
+    fun testEditReadPrefixesAndAmbiguousBlocks() {
+        val root = useSearchContentRoot()
+        val path = root.resolve("sample.js")
+        val original = "const a = 1;\n\tcall();\n\tfinish();\n\tcall();\n"
+        val file = addSearchFile(root, "sample.js", original)
+        fun checkFailure(old: String, badge: String, all: Boolean = false) {
+            val args = EditTool.Args("sample.js", old, "replace();", "Update", all)
+            val failed = runEditFixture(args) { error("Unexpected approval") } as EditTool.Result.Error
+            val card = ToolCallDescriptorFactory.create(project, EditTool.NAME, args, failed)
+            assertEquals(badge, card.secondaryBadges.single().text)
+            assertEquals(card.tooltip, card.secondaryBadges.single().tooltip)
+            assertThat(card.tooltip).doesNotContain("PRIVATE", "replace();", root.toString())
+            assertEquals(original, Files.readString(path))
+        }
+        checkFailure("    call();", "Multiple matches")
+        checkFailure("    finish();", "Text not found", true)
+        checkFailure("    PRIVATE();", "Text not found")
+        checkFailure("    call( );", "Text not found")
+        checkFailure("3\t\tcall();", "Check line numbers")
+        val args = EditTool.Args(file.path, "2\t\tcall();\n3\t\tfinish();", "\tstart();\n\tfinish();", "Update")
+        val tool = EditTool(project, "edit-stale", HookManager(project))
+        val plan = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { tool.prepareApproval(args) } })
+        assertEquals(original.replaceFirst("call();", "start();"), plan.mutation.after)
+        val doc = requireNotNull(plan.mutation.document)
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { doc.setText(original + "other();") }
+        val result = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { tool.executeApproved(args, plan) }
+        }) as EditTool.Result.Error
+        assertThat(result.error).contains("File changed")
+        assertEquals(original + "other();", doc.text)
+        assertEquals(original, Files.readString(path))
+    }
+
+    fun testFailedEditLoopAndCorrectedRetry() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "loop.js", "first();\nsecond();\n")
+        fun edit(turn: Int, old: String = "PRIVATE") = PromptMessage.Tool.Call("edit-$turn", "Edit",
+            """{"file_path":"loop.js","old_string":"$old","new_string":"updated","short_description":"Update $turn"}""",
+            ResponseMetaInfo.Empty)
+        val stopped = runParentFixture { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1, 3, 5 -> listOf(edit(turn))
+                2, 4 -> {
+                    assertThat(results.last().content).contains("No exact match")
+                    if (turn == 4) assertThat(results.last().content).contains("Skipped unchanged failed Edit")
+                    listOf(PromptMessage.Tool.Call("read-$turn", "Read",
+                        """{"file_path":"loop.js","offset":1,"limit":$turn}""", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        assertThat(stopped).contains("Incomplete", "No exact match").doesNotContain("PRIVATE", "loop.js", "first();")
+        var approvals = 0
+        val result = runParentFixture(approve = { approvals++; true }) { turn, _ ->
+            when (turn) {
+                1 -> listOf(edit(turn))
+                2 -> listOf(edit(turn, "second"))
+                3 -> listOf(PromptMessage.Assistant("Verified", ResponseMetaInfo.Empty))
+                else -> error("Unexpected retry")
+            }
+        }
+        assertEquals("Verified", result)
+        assertEquals(1, approvals)
+        assertEquals("first();\nupdated();\n", Files.readString(root.resolve("loop.js")))
     }
 
     fun testApprovedEditCardNavigatesToFirstChangedLineAndColumn() {
