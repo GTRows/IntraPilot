@@ -26,13 +26,18 @@ fun buildHistoryTooBigPredicate(maxPromptTokens: Long): (Prompt, PromptTokenizer
         estimatedFromReported >= maxPromptTokens || tokenizer.tokenCountFor(prompt).toLong() >= maxPromptTokens
     }
 
-internal fun codeAgentCompression(executor: PromptExecutor): HistoryCompressionStrategy =
+internal fun codeAgentCompression(
+    executor: PromptExecutor,
+    keepRecent: () -> Int = { 1 },
+    onCompacted: () -> Unit = {}
+): HistoryCompressionStrategy =
     object : HistoryCompressionStrategy() {
         override suspend fun compress(llmSession: AIAgentLLMWriteSession, memoryMessages: List<Message>) {
             val model = llmSession.model
             val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
             val inputChars = (available - 512L).coerceIn(0L, 24_000L).toInt()
-            val plan = AgentContextCompaction.plan(llmSession.prompt.messages, inputChars, forContinuation = true)
+            val history = llmSession.prompt.messages
+            val plan = AgentContextCompaction.plan(history, inputChars, forContinuation = true, keepRecent = keepRecent())
                 ?: return
             val summary = withTimeoutOrNull(45_000) {
                 executor.execute(plan.createSummaryPrompt(), model, emptyList())
@@ -44,5 +49,6 @@ internal fun codeAgentCompression(executor: PromptExecutor): HistoryCompressionS
             llmSession.rewritePrompt {
                 it.copy(messages = instructions + missingMemory + compacted.drop(instructions.size))
             }
+            onCompacted()
         }
     }

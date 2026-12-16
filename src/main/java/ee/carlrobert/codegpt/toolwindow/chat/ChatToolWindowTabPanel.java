@@ -552,11 +552,24 @@ public class ChatToolWindowTabPanel implements Disposable {
   }
 
   private void addPromptActions(UserMessagePanel panel, Message message, int submittedAfter) {
-    panel.addEditPromptAction(() -> branchFromMessage(message, submittedAfter, true));
-    panel.addBranchAction(() -> branchFromMessage(message, submittedAfter, false), () -> true);
+    panel.addEditPromptAction(() -> {
+      if (userInputPanel.hasDraftOrRun()) {
+        OverlayUtil.showNotification("Finish the current request or save your draft before editing.",
+            com.intellij.notification.NotificationType.WARNING);
+        return;
+      }
+      panel.editHere(message.getPrompt(), text -> branchFromMessage(message, submittedAfter, text));
+    });
+    panel.addBranchAction(() -> branchFromMessage(message, submittedAfter, null), () -> true);
   }
 
-  private void branchFromMessage(Message message, int submittedAfter, boolean edit) {
+  private void branchFromMessage(Message message, int submittedAfter, @Nullable String revised) {
+    boolean edit = revised != null;
+    if (edit && userInputPanel.hasDraftOrRun()) {
+      OverlayUtil.showNotification("Finish the current request or save your draft before editing.",
+          com.intellij.notification.NotificationType.WARNING);
+      return;
+    }
     var manager = project.getService(ChatToolWindowContentManager.class);
     manager.displayChatTab();
     var host = manager.tryFindChatToolWindowPanel();
@@ -577,6 +590,14 @@ public class ChatToolWindowTabPanel implements Disposable {
     }
     var initial = new ToolWindowInitialState(branch.get(), List.of(), userInputPanel.getChatMode(),
         captureModelSelectionId());
+    if (edit) {
+      var replacement = new ChatToolWindowTabPanel(project, initial);
+      if (host.get().getChatTabbedPane().replaceEditedTab(this, replacement)) {
+        replacement.restoreDraftState(initial);
+        replacement.userInputPanel.submitEditedPrompt(revised);
+      }
+      return;
+    }
     var next = host.get().createAndSelectConversationTab(initial);
     next.restoreDraftState(initial);
     if (draft) {

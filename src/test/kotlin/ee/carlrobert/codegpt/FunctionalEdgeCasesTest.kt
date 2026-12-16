@@ -61,6 +61,8 @@ import com.intellij.psi.JavaTokenType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
 import ee.carlrobert.codegpt.toolwindow.agent.ui.ApprovalLinks
 import ee.carlrobert.codegpt.toolwindow.agent.ui.RollbackPanel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerpt
+import ee.carlrobert.codegpt.agent.rollback.RollbackDiffData
 import ee.carlrobert.codegpt.toolwindow.agent.ui.SimpleAgentApprovalPanel
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
@@ -972,7 +974,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertEquals("Fixture pin", branched.getAgentSession().pinnedContext)
             val branchedId = branched.getSessionId()
 
+            input.clearText()
             buttons("EDIT_PROMPT").last().click()
+            val inline = settingsComponents(panel).filterIsInstance<javax.swing.JTextArea>()
+                .single { it.isEditable && it.text == "Fix rejected prompt" }
+            assertSame(branched, manager.getActiveTabPanel())
+            inline.text = "Edit not submitted"
+            settingsComponents(panel).filterIsInstance<JButton>().single { it.text == "Cancel" }.doClick(0)
+            buttons("BRANCH_PROMPT").last().click()
             val edited = awaitPromptBranch(manager, branchedId)
             val editInput = settingsComponents(edited).filterIsInstance<UserInputPanel>().single()
             assertThat(editInput.currentPromptText()).isEqualTo("Fix rejected prompt")
@@ -1120,11 +1129,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             stale.doClick(0)
             assertFalse(running.isCancelled)
             input.setTextAndFocus("unsent")
-            links("Edit")[0].doClick(0)
+            links("Take back")[0].doClick(0)
             assertEquals("unsent", input.currentPromptText())
             assertEquals(3, pending().size)
             input.clearText()
-            links("Edit")[0].doClick(0)
+            links("Take back")[0].doClick(0)
             assertEquals("same", input.currentPromptText())
             assertTrue(input.getSelectedTags().filterIsInstance<ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails>()
                 .any { it.virtualFile == file })
@@ -3529,6 +3538,396 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertFalse(result.truncated)
         val bad = runBlocking { tool.execute(ReadTool.Args(file.name, 3504, 1)) } as ReadTool.Result.Error
         assertThat(bad.error).contains("UTF-8")
+    }
+
+    fun testQueueOrderAndPauseAreSessionLocal() {
+        val agent = project.service<AgentService>()
+        val session = "pause-fixture"
+        val first = MessageWithContext("one")
+        val second = MessageWithContext("two", pinnedContext = "keep")
+        val internal = MessageWithContext("internal", uiVisible = false)
+        @Suppress("UNCHECKED_CAST")
+        val jobs = agent.javaClass.getDeclaredField("sessionJobs").apply { isAccessible = true }
+            .get(agent) as MutableMap<String, kotlinx.coroutines.Job>
+        val job = kotlinx.coroutines.Job()
+        jobs[session] = job
+        try {
+            listOf(first, internal, second).forEach { agent.addToQueue(it, session) }
+            assertFalse(agent.moveQueuedTurn("other", second.id, -1))
+            assertTrue(agent.moveQueuedTurn(session, second.id, -1))
+            assertEquals(listOf(second, internal, first), agent.getPendingMessages(session))
+            assertFalse(agent.moveQueuedTurn(session, second.id, -1))
+            assertSame(second, agent.withdrawQueuedTurn(session, second.id))
+            repeat(2) { agent.restoreTurn(session, second, 0) }
+            agent.pauseQueueAndStop(session)
+            assertTrue(job.isCancelled)
+            assertNull(agent.finishAndTakeNext(session, job))
+            assertEquals(listOf(second, first), agent.getPendingMessages(session))
+            assertEquals("keep", second.pinnedContext)
+        } finally { agent.removeSession(session) }
+    }
+
+    fun testEditReplacesAgentTabAtSameIndex() {
+        val manager = project.service<AgentToolWindowContentManager>()
+        val history = listOf(PromptMessage.User("first", RequestMetaInfo.Empty),
+            PromptMessage.Assistant("earlier answer", ResponseMetaInfo.Empty),
+            PromptMessage.User("later", RequestMetaInfo.Empty),
+            PromptMessage.Assistant("later answer", ResponseMetaInfo.Empty))
+        val before = AgentSession("edit-in-place-fixture",
+            AgentCheckpointConversationMapper.toConversation(history, null), seededMessageHistory = history)
+        val oldPanel = manager.createNewAgentTab(before)
+        val tabs = manager.getTabbedPane()
+        val count = tabs.tabCount
+        val index = tabs.selectedIndex
+        val model = service<ModelSettings>()
+        val previousSettings = ModelSettingsState().apply { copyFrom(model.state) }
+        val services = service<CustomServicesSettings>().state.services
+        val saved = services.toList()
+        try {
+            services.clear()
+            fun actions() = settingsComponents(oldPanel).filterIsInstance<IconActionButton>()
+                .filter { it.getClientProperty("actionCode") == "EDIT_PROMPT" }.toList()
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+            while (actions().size < 2 && System.nanoTime() < deadline) {
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                Thread.sleep(10)
+            }
+            actions().last().click()
+            val editor = settingsComponents(oldPanel).filterIsInstance<javax.swing.JTextArea>()
+                .single { it.isEditable && it.text == "later" }
+            editor.text = "new draft"
+            settingsComponents(oldPanel).filterIsInstance<JButton>().single { it.text == "Send edit" }.doClick(0)
+            val replacement = awaitPromptBranch(manager, before.sessionId)
+            assertEquals(count, tabs.tabCount)
+            assertEquals(index, tabs.selectedIndex)
+            assertNull(manager.getSession(before.sessionId))
+            assertEquals(history.take(2), replacement.getAgentSession().seededMessageHistory)
+            assertEquals("new draft", settingsComponents(replacement).filterIsInstance<UserInputPanel>().single().currentPromptText())
+            assertEquals(2, before.conversation.messages.size)
+        } finally {
+            services.clear()
+            services.addAll(saved)
+            model.loadState(previousSettings)
+            manager.getActiveTabPanel()?.let { tabs.closeSession(it.getSessionId()) }
+        }
+    }
+
+    fun testQueueAndPanelLifecycleLoad() {
+        val service = project.service<AgentService>()
+        val session = "perf-session"
+        val held = ArrayList<java.lang.ref.WeakReference<AgentToolWindowTabPanel>>()
+        val timings = LongArray(12000)
+        val heap = java.lang.management.ManagementFactory.getMemoryMXBean()
+        val start = heap.heapMemoryUsage.used
+        try {
+            val requests = List(120) { MessageWithContext("Synthetic request $it", pinnedContext = "test") }
+            requests.forEach { service.addToQueue(it, session) }
+            timings.indices.forEach { i ->
+                val before = System.nanoTime()
+                val position = i % 119
+                val item = service.getPendingMessages(session)[position]
+                assertTrue(service.moveQueuedTurn(session, item.id, 1))
+                assertSame(item, service.withdrawQueuedTurn(session, item.id))
+                service.restoreTurn(session, item, position)
+                timings[i] = System.nanoTime() - before
+            }
+            assertEquals(requests, service.getPendingMessages(session))
+        } finally { service.removeSession(session) }
+        assertTrue(service.getPendingMessages(session).isEmpty())
+        fun openAndDispose(id: String) {
+            val tab = AgentToolWindowTabPanel(project, AgentSession(id, Conversation()))
+            held.add(java.lang.ref.WeakReference(tab))
+            try {
+                val input = settingsComponents(tab).filterIsInstance<UserInputPanel>().single()
+                repeat(25) { input.setTextAndFocus("bounded draft $it") }
+                assertEquals("bounded draft 24", input.currentPromptText())
+            } finally {
+                Disposer.dispose(tab)
+                service.removeSession(id)
+            }
+        }
+        val samples = mutableListOf<Int>()
+        repeat(5) { round ->
+            repeat(80) {
+                openAndDispose("cycle-$round-$it")
+                if (it % 10 == 9) PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            }
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            System.gc()
+            samples.add(held.count { it.get() != null })
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        System.gc()
+        timings.sort()
+        val left = held.count { it.get() != null }
+        println("Synthetic queue cycles=12000 depth=120 p50-ns=" + timings[6000] + " p95-ns=" + timings[11400] +
+            " p99-ns=" + timings[11880] + " tabs=400 samples=" + samples + " retained-sample=" + left +
+            " heap-start=" + start + " heap-end=" + heap.heapMemoryUsage.used)
+    }
+
+    fun testBoundedPdfTextOnly() {
+        val root = useSearchContentRoot()
+        fun sample(text: String, filter: String = "") =
+            ("%PDF-1.4\n1 0 obj\n<< /Length " + text.length + " " + filter + " >>\nstream\n" + text +
+                "\nendstream\nendobj\n%%EOF").toByteArray(Charsets.ISO_8859_1)
+        val plain = "BT (local text) Tj [(left) 10 (right)] TJ ET"
+        val path = root.resolve("simple.pdf")
+        Files.write(path, sample(plain))
+        val reader = ee.carlrobert.codegpt.agent.tools.PdfExcerpt
+        assertEquals("local text\nleftright", reader.load(project, "simple.pdf"))
+        assertTrue(runCatching { reader.load(project, "../simple.pdf") }.isFailure)
+        assertTrue(runCatching { reader.extract(sample(plain, "/Encrypt")) }.isFailure)
+        assertTrue(runCatching { reader.extract(sample("(metadata) Tj")) }.isFailure)
+        assertTrue(runCatching { reader.extract(ByteArray(1048577)) }.isFailure)
+        val compressed = java.io.ByteArrayOutputStream()
+        java.util.zip.DeflaterOutputStream(compressed).use { it.write(plain.toByteArray()) }
+        assertEquals("local text\nleftright", reader.extract(sample(compressed.toString(Charsets.ISO_8859_1), "/Filter /FlateDecode")))
+    }
+
+    fun testPromptEditsStayInline() {
+        val parent = Disposer.newDisposable()
+        try {
+            val panel = ee.carlrobert.codegpt.toolwindow.ui.UserMessagePanel(project,
+                ee.carlrobert.codegpt.conversations.message.Message("before"), parent)
+            val saved = mutableListOf<String>()
+            fun open() = panel.editHere("before") { saved.add(it) }
+            fun button(label: String) = settingsComponents(panel).filterIsInstance<JButton>().single { it.text == label }
+            open()
+            button("Cancel").doClick(0)
+            assertTrue(saved.isEmpty())
+            open()
+            val editor = settingsComponents(panel).filterIsInstance<javax.swing.JTextArea>().single { it.text == "before" && it.isEditable }
+            editor.text = "updated\nrequest"
+            val send = button("Send edit")
+            repeat(2) { send.doClick(0) }
+            assertEquals(listOf("updated\nrequest"), saved)
+            assertEquals("before", panel.getTranscriptPrompt())
+        } finally { Disposer.dispose(parent) }
+    }
+
+    fun testGroupedWriteApprovalAndRace() {
+        val root = useSearchContentRoot()
+        val left = addSearchFile(root, "one/a.md", "first")
+        val right = addSearchFile(root, "two/a.md", "second")
+        val ledger = project.service<RollbackService>()
+        val session = "write-set"
+        val run = ledger.startSession(session)
+        var count = 0
+        val inputs = WriteTool.Args(left.path, "changed left",
+            listOf(WriteTool.Replacement(right.path, "changed right")))
+        fun runSet(args: WriteTool.Args, accept: () -> Boolean): WriteTool.Result {
+            val tool = WriteTool(project, session, HookManager(project), { files ->
+                count++
+                assertEquals(listOf("first", "second"), files.map { it.beforeText })
+                assertEquals(listOf("changed left", "changed right"), files.map { it.afterText })
+                accept()
+            })
+            val guarded = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(tool) { _, _ ->
+                error("No single file fallback")
+            }
+            return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { guarded.execute(args) }
+            })
+        }
+        val a = root.resolve("one/a.md")
+        val b = root.resolve("two/a.md")
+        try {
+            assertTrue(runSet(inputs.copy(additionalFiles = listOf(WriteTool.Replacement(left.path, "again")))) { true }
+                is WriteTool.Result.Error)
+            assertEquals(0, count)
+            assertTrue(runSet(inputs) { false } is WriteTool.Result.Error)
+            assertEquals(1, count)
+            assertEquals("first", Files.readString(a))
+            assertEquals("second", Files.readString(b))
+            val staleA = addSearchFile(root, "other/a.md", "first")
+            val staleB = addSearchFile(root, "other/b.md", "second")
+            val concurrent = WriteTool.Args(staleA.path, "changed left",
+                listOf(WriteTool.Replacement(staleB.path, "changed right")))
+            assertTrue(runSet(concurrent) {
+                Files.writeString(root.resolve("other/b.md"), "external")
+                true
+            } is WriteTool.Result.Error)
+            assertEquals("first", Files.readString(root.resolve("other/a.md")))
+            assertEquals("external", Files.readString(root.resolve("other/b.md")))
+            val response = runSet(inputs) { true }
+            assertTrue(response.toString(), response is WriteTool.Result.Success)
+            assertEquals("changed left", Files.readString(a))
+            assertEquals("changed right", Files.readString(b))
+            assertEquals(3, count)
+            ledger.finishRun(run)
+            assertEquals(2, ledger.getRunDiffs(run).size)
+        } finally { ledger.releaseSession(session) }
+    }
+
+    fun testChatTabReplacementLifecycle() {
+        val owner = Disposer.newDisposable()
+        try {
+            val tabs = ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabbedPane(owner)
+            fun makeTab() = ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabPanel(project,
+                ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState(Conversation()))
+            val first = makeTab()
+            val other = makeTab()
+            tabs.addNewTab(first)
+            tabs.addNewTab(other)
+            val replacement = makeTab()
+            val replace = tabs.javaClass.getDeclaredMethod("replaceEditedTab", first.javaClass, first.javaClass)
+            replace.isAccessible = true
+            assertEquals(true, replace.invoke(tabs, first, replacement))
+            assertEquals(2, tabs.tabCount)
+            assertEquals(0, tabs.selectedIndex)
+            assertTrue(tabs.activeTabMapping.containsValue(other))
+            assertTrue(tabs.activeTabMapping.containsValue(replacement))
+            assertFalse(tabs.activeTabMapping.containsValue(first))
+            assertEquals(false, replace.invoke(tabs, first, makeTab()))
+            assertEquals(2, tabs.tabCount)
+        } finally { Disposer.dispose(owner) }
+    }
+
+    fun testReviewedRedoRejectsStaleBatch() {
+        val root = useSearchContentRoot()
+        val rollback = RollbackService.getInstance(project)
+        val id = "nested-preview"
+        val runId = rollback.startSession(id)
+        try {
+            listOf("left.md", "right.md").forEach {
+                assertTrue(nestedWrite(it) { true } is WriteTool.Result.Success)
+            }
+        } finally { rollback.finishRun(runId) }
+        fun perform(block: suspend () -> RollbackResult) = PlatformTestUtil.waitForFuture(
+            CompletableFuture.supplyAsync { runBlocking { block() } })
+        val changes = rollback.getRunDiffs(runId)
+        assertTrue(perform { rollback.rollbackSelection(runId, changes) } is RollbackResult.Success)
+        assertEquals(changes, rollback.redoDiffs(id, runId))
+        Files.writeString(root.resolve("right.md"), "preserve")
+        assertTrue(perform { rollback.redoSelection(id, runId, changes) } is RollbackResult.Failure)
+        assertFalse(Files.exists(root.resolve("left.md")))
+        assertTrue(perform { rollback.redoSelection(id, runId, changes.take(1)) } is RollbackResult.Success)
+        assertEquals(changes.drop(1), rollback.redoDiffs(id, runId))
+        assertEquals("preserve", Files.readString(root.resolve("right.md")))
+        assertTrue(Files.readString(root.resolve("left.md")).contains("Demo"))
+        assertTrue(perform { rollback.redoSelection(id, runId, changes.take(1)) } is RollbackResult.Failure)
+        rollback.releaseSession(id)
+    }
+
+    fun testScopedPatternsAndDirectoryPaging() {
+        val root = useSearchContentRoot()
+        for (name in listOf("alpha", "beta", "gamma")) addSearchFile(root, "pages/$name.txt", "line 123\n")
+        val args = IntelliJSearchTool.Args("*.txt", mode = "glob", path = "pages", scope = "directory")
+        assertEquals(3, runSearch(args).totalMatches)
+        val page = args.copy(mode = "list", pattern = "*", limit = 2)
+        assertEquals(listOf("alpha.txt", "beta.txt"), runSearch(page).matches.map { it.text })
+        assertEquals(listOf("gamma.txt"), runSearch(page.copy(offset = 2)).matches.map { it.text })
+        assertEquals(3, runSearch(args.copy(mode = "regex", pattern = "line [0-9]+")).totalMatches)
+        assertNull(runSearch(args.copy(mode = "regex", pattern = "(a+)+")).totalMatches)
+        assertNull(runSearch(page.copy(path = "../")).totalMatches)
+    }
+
+    fun testExplicitRangesRejectStaleLines() {
+        val file = addSearchFile(useSearchContentRoot(), "sample.txt", "omit\nsecond\nthird\nomit\n")
+        fun choose(lines: IntRange) = ee.carlrobert.codegpt.ui.textarea.explicitLines(project, file, lines)
+        val tag = choose(2..3)
+        assertEquals("second\nthird", tag.selectedText)
+        val ambient = ee.carlrobert.codegpt.ui.textarea.header.tag.EditorTagDetails(file)
+        val mixed = listOf(ambient, tag)
+        val chat = ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport.buildMessage(project, "Explain", mixed)
+        assertThat(chat.prompt).contains("second").doesNotContain("omit")
+        assertTrue(chat.referencedFilePaths.isNullOrEmpty())
+        assertTrue(ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport.getReferencedFiles(project, mixed).isEmpty())
+        assertThat(ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, mixed)).doesNotContain("omit")
+        assertTrue(runCatching { choose(0..1) }.isFailure)
+        assertTrue(runCatching { choose(1..501) }.isFailure)
+        fun build() = ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, listOf(tag))
+        assertThat(build()).contains("Selected lines 2-3", "second").doesNotContain("omit")
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+            com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file)!!.setText("changed\nnew\nthird")
+        }
+        assertThat(build()).contains("Ask for a new selection").doesNotContain("second", "third", "new\nthird")
+    }
+
+    fun testSideContextAndAutomaticRetention() {
+        val side = ee.carlrobert.codegpt.agent.sidePrompt("question", "explicit")
+        assertEquals(2, side.messages.size)
+        assertThat(side.messages.last().content).contains("question", "explicit")
+        assertTrue(runCatching { ee.carlrobert.codegpt.agent.sidePrompt("x", "a".repeat(8001)) }.isFailure)
+        val messages = (1..5).flatMap { n ->
+            listOf(PromptMessage.User("turn-$n", RequestMetaInfo.Empty),
+                PromptMessage.Assistant("answer".repeat(120), ResponseMetaInfo.Empty))
+        }
+        val plan = ee.carlrobert.codegpt.agent.history.AgentContextCompaction.plan(messages, 4096, true, 2)
+        assertEquals(messages.subList(6, 9), plan!!.withSummary("Earlier work")!!.drop(1))
+    }
+
+    fun testSelectedChangeExcerptsStayLocalUntilSubmit() {
+        val diff = RollbackDiffData("src/Sample.txt",
+            "first\nbefore\nprivate-neighbor\nmore\nold\nlast\n",
+            "first\nafter\nprivate-neighbor\nmore\nnew\nlast\n")
+        val chunks = ChangeExcerpt.split(diff)
+        assertEquals(2, chunks.size)
+        val selected = requireNotNull(ChangeExcerpt.draft(diff.path, listOf(chunks.last()), "Check this"))
+        assertThat(selected).startsWith("Check this\n").contains("src/Sample.txt", "@@ -5,1 +5,1 @@", "-old\n+new\n")
+            .doesNotContain("private-neighbor", "before", "after")
+        assertThat(ChangeExcerpt.draft(diff.path, chunks, "")!!).contains("-before", "+after", "-old", "+new")
+        assertNull(ChangeExcerpt.draft(diff.path, emptyList(), ""))
+        assertNull(ChangeExcerpt.draft(diff.path, chunks, "x".repeat(2001)))
+        assertNull(ChangeExcerpt.draft(diff.path, listOf(ChangeExcerpt("", "z".repeat(24001))), ""))
+        assertTrue(ChangeExcerpt.split(diff.copy(afterText = diff.beforeText)).isEmpty())
+        assertTrue(ChangeExcerpt.split(diff.copy(afterText = "x".repeat(512001))).isEmpty())
+        assertThat(ChangeExcerpt.split(diff.copy(beforeText = "", afterText = "new")).single().patch)
+            .contains("@@ -0,0 +1,1 @@", "+new", "No newline")
+        assertThat(ChangeExcerpt.split(diff.copy(beforeText = "private\nline", afterText = "private\nline\n")).single().patch)
+            .contains("@@ -2,1 +2,1 @@", "-line\n\\ No newline at end of file\n+line\n")
+            .doesNotContain("private")
+        assertThat(ChangeExcerpt.split(diff.copy(beforeText = "private\n", afterText = "private\nlast\n")).single().patch)
+            .isEqualTo("@@ -1,0 +2,1 @@\n+last\n")
+        assertThat(ChangeExcerpt.split(diff.copy(beforeText = "old", afterText = "")).single().patch)
+            .contains("-old")
+        val session = AgentSession("excerpt-fixture", Conversation())
+        val panel = AgentToolWindowTabPanel(project, session)
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            input.setTextAndFocus("Existing draft")
+            input.appendDraftReference(selected)
+            assertEquals("Existing draft\n\n$selected\n", input.currentPromptText())
+            val other = requireNotNull(ChangeExcerpt.draft("other.txt", listOf(chunks.first()), ""))
+            input.appendDraftReference(other)
+            assertEquals("Existing draft\n\n$selected\n\n\n$other\n", input.currentPromptText())
+            assertTrue(session.conversation.messages.isEmpty())
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
+    fun testStaleChangeCannotReachDraft() {
+        val root = useSearchContentRoot()
+        val session = "nested-preview"
+        val rollback = RollbackService.getInstance(project)
+        val runId = rollback.startSession(session)
+        try {
+            assertThat(nestedWrite("notes.md") { true }).isInstanceOf(WriteTool.Result.Success::class.java)
+        } finally {
+            rollback.finishRun(runId)
+        }
+        val expected = rollback.getRunDiffs(runId).single()
+        fun snapshot(id: String = runId) = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { rollback.currentForPrompt(session, id, expected.path) }
+        })
+        val preferences = ee.carlrobert.codegpt.settings.agents.AgentPreferences(project)
+        val op = ee.carlrobert.codegpt.settings.agents.AgentOperation.READ
+        val previous = ee.carlrobert.codegpt.settings.agents.AgentOperation.entries.associateWith { preferences.choice(it) }
+        try {
+            assertEquals(expected, snapshot())
+            assertNull(snapshot("stale"))
+            preferences.save(previous + (op to ee.carlrobert.codegpt.settings.agents.AgentChoice.DENY))
+            assertNull(snapshot())
+            preferences.save(previous)
+            assertEquals(expected, snapshot())
+            Files.writeString(root.resolve("notes.md"), "changed outside")
+            assertNull(snapshot())
+            assertEquals("changed outside", Files.readString(root.resolve("notes.md")))
+        } finally {
+            preferences.save(previous)
+            rollback.releaseSession(session)
+        }
     }
 
     fun testSelectedUndoAndLocalHistoryLabels() {

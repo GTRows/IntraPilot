@@ -48,6 +48,15 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     internal fun getTemporaryStorage(agentId: String) =
         activeSessions[agentId.removePrefix(AgentSession.TEMPORARY_AGENT_PREFIX)]?.temporaryCheckpointStorage
 
+    internal fun replaceEditedTab(old: AgentToolWindowTabPanel, session: AgentSession): AgentToolWindowTabPanel? {
+        if (tabPanels[old.getSessionId()] !== old || tabbedPane.indexOfComponent(old) < 0) return null
+        val next = AgentToolWindowTabPanel(project, session)
+        activeSessions[session.sessionId] = session
+        tabPanels[session.sessionId] = next
+        tabbedPane.replaceEditedTab(old, next)
+        return next
+    }
+
     fun createNewAgentTab(session: AgentSession, select: Boolean = true): AgentToolWindowTabPanel {
         if (session.conversation.isTemporary && session.displayName.isBlank()) {
             session.displayName = CodeGPTBundle.get("ui.agent.temporaryAgent")
@@ -80,6 +89,12 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
             ruleSource = ruleSource
         )
         return createNewAgentTab(session, select = true)
+    }
+
+    internal fun isolatedSession() {
+        if (project.isDisposed || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) return
+        selectAgentTab()
+        createNewAgentTab()
     }
 
     private fun selectAgentTab() {

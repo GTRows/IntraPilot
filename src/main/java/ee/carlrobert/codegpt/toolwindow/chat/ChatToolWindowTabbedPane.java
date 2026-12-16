@@ -72,6 +72,20 @@ public class ChatToolWindowTabbedPane extends JBTabbedPane {
     this.onAllTabsClosed = onAllTabsClosed;
   }
 
+  boolean replaceEditedTab(ChatToolWindowTabPanel oldPanel, ChatToolWindowTabPanel next) {
+    int index = indexOfComponent(oldPanel.getContent());
+    if (index < 0 || activeTabMapping.get(getTitleAt(index)) != oldPanel) {
+      Disposer.dispose(next);
+      return false;
+    }
+    Disposer.register(parentDisposable, next);
+    activeTabMapping.put(getTitleAt(index), next);
+    setComponentAt(index, next.getContent());
+    setSelectedIndex(index);
+    Disposer.dispose(oldPanel);
+    return true;
+  }
+
   public void addNewTab(ChatToolWindowTabPanel toolWindowPanel) {
     var wasEmpty = activeTabMapping.isEmpty();
     var tabIndices = activeTabMapping.keySet().toArray(new String[0]);

@@ -67,7 +67,7 @@ internal class AgentContextCompaction private constructor(
             history: List<Message>,
             maxInputChars: Int,
             forContinuation: Boolean = false,
-            keepRecent: Int = 2,
+            keepRecent: Int = if (forContinuation) 1 else 2,
         ): AgentContextCompaction? {
             val safe = AgentMessageHistorySanitizer.sanitizeForNewUserTurn(history)
                 .filterNot { it is Message.Reasoning }
@@ -79,8 +79,8 @@ internal class AgentContextCompaction private constructor(
             if (turnStarts.size < requiredTurns || maxInputChars < 256) return null
             val lastUser = turnStarts.last()
             val split = turnStarts[(turnStarts.size - keepRecent.coerceIn(1, 10)).coerceIn(minOf(1, turnStarts.lastIndex), turnStarts.lastIndex)]
-            val older = if (forContinuation) safe.filterIndexed { index, _ -> index != lastUser } else safe.take(split)
-            val retained = if (forContinuation) listOf(safe[lastUser]) else safe.drop(split)
+            val older = if (forContinuation) safe.take(split) + safe.drop(lastUser + 1) else safe.take(split)
+            val retained = if (forContinuation) safe.subList(split, lastUser + 1) else safe.drop(split)
             fun preserve(message: Message): Boolean = message is Message.System ||
                 (message is Message.User && shouldHideInAgentToolWindow(message) &&
                     !isCompactedContextSummary(message))

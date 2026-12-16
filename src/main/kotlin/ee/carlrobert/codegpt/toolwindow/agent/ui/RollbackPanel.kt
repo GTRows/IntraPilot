@@ -40,12 +40,12 @@ import java.awt.event.ComponentEvent
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.ConcurrentHashMap
 import javax.swing.*
 
 class RollbackPanel(
     private val project: Project,
     private val sessionId: String,
+    private val onAttach: ((String) -> Unit)? = null,
     private val onRollbackComplete: () -> Unit
 ) : BorderLayoutPanel(), Disposable {
     private val rollbackService = RollbackService.getInstance(project)
@@ -56,9 +56,10 @@ class RollbackPanel(
     private val titleLabel = ActionLink("Changes") { setExpanded(!scrollPane.isVisible) }
     private val rollbackAllLink = createRollbackAllLink()
     private val keepAllLink = createKeepAllLink()
-    private val diffStatsCache = ConcurrentHashMap<String, Triple<Int, Int, Int>>()
-    private val diffDataCache = ConcurrentHashMap<String, RollbackDiffData>()
+    private var diffStatsCache = emptyMap<String, Triple<Int, Int, Int>>()
     private var lastSnapshotRunId: String? = null
+    private var refreshJob: Job? = null
+    private var excerptJob: Job? = null
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
 
     init {
@@ -142,18 +143,26 @@ class RollbackPanel(
     }
 
     private fun refreshOperationsAsync() {
-        backgroundScope.launch {
+        refreshJob?.cancel()
+        val previous = diffStatsCache
+        val previousId = lastSnapshotRunId
+        refreshJob = backgroundScope.launch {
             val snapshot = rollbackService.getSnapshot(sessionId)
-            val changes = snapshot?.changes.orEmpty()
-                .filter { rollbackService.isDisplayable(it.path) }
-                .sortedBy { it.path }
-
+            val stats = mutableMapOf<String, Triple<Int, Int, Int>>()
+            val changes = snapshot?.changes.orEmpty().filter { change ->
+                ensureActive()
+                if (!rollbackService.isDisplayable(change.path)) return@filter false
+                val cached = previous[change.path].takeIf { previousId == snapshot?.runId }
+                if (cached != null) stats[change.path] = cached
+                else rollbackService.getDiffData(sessionId, change.path)?.let { data ->
+                    stats[change.path] = lineDiffStats(data.beforeText, data.afterText)
+                }
+                true
+            }.sortedBy { it.path }
             withContext(Dispatchers.EDT) {
-                refreshOperationsUI(
-                    changes = changes,
-                    completedAt = snapshot?.completedAt,
-                    snapshotRunId = snapshot?.runId
-                )
+                if (project.isDisposed) return@withContext
+                diffStatsCache = stats
+                refreshOperationsUI(changes, snapshot?.completedAt, snapshot?.runId)
             }
         }
     }
@@ -163,12 +172,7 @@ class RollbackPanel(
         completedAt: Instant?,
         snapshotRunId: String?
     ) {
-        if (snapshotRunId != lastSnapshotRunId) {
-            diffStatsCache.clear()
-            diffDataCache.clear()
-            lastSnapshotRunId = snapshotRunId
-        }
-
+        lastSnapshotRunId = snapshotRunId
         isVisible = changes.isNotEmpty()
         if (changes.isEmpty()) {
             titleLabel.text = "Changes"
@@ -184,8 +188,6 @@ class RollbackPanel(
         val timeText = completedAt?.let { formatTime(it) } ?: ""
         titleLabel.text = "Changes (${changes.size})"
         timeLabel.text = if (timeText.isNotBlank()) "• $timeText" else ""
-
-        preloadDiffStats(changes)
 
         changesPanel.removeAll()
         changes.forEachIndexed { index, change ->
@@ -238,6 +240,11 @@ class RollbackPanel(
 
         val actions = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
             isOpaque = false
+        }
+        if (onAttach != null) {
+            actions.add(ActionLink("Ask") { attachChange(change.path) }.apply {
+                toolTipText = "Select changed lines and add a note to the draft"
+            })
         }
         openDiffAction(change).let { actions.add(it) }
         actions.add(rollbackAction(change))
@@ -474,32 +481,46 @@ class RollbackPanel(
         }
     }
 
-    private fun preloadDiffStats(changes: List<FileChange>) {
-        changes.forEach { change ->
-            if (diffStatsCache.containsKey(change.path)) return@forEach
-            backgroundScope.launch {
-                val diffData = rollbackService.getDiffData(sessionId, change.path) ?: return@launch
-                diffDataCache[change.path] = diffData
-                diffStatsCache[change.path] =
-                    lineDiffStats(diffData.beforeText, diffData.afterText)
-                withContext(Dispatchers.EDT) {
-                    refreshOperations()
+    private fun attachChange(path: String) {
+        val attach = onAttach ?: return
+        val runId = lastSnapshotRunId ?: return
+        val base = project.basePath?.replace('\\', '/')?.trimEnd('/') ?: return
+        if (!path.startsWith("$base/") || excerptJob?.isActive == true) return
+        excerptJob = backgroundScope.launch {
+            val diff = rollbackService.currentForPrompt(sessionId, runId, path)
+            val excerpts = try {
+                diff?.let { ChangeExcerpt.split(it) }.orEmpty()
+            } catch (_: com.intellij.diff.comparison.DiffTooBigException) {
+                emptyList()
+            }
+            val draft = withContext(Dispatchers.EDT) {
+                if (project.isDisposed || runId != lastSnapshotRunId) return@withContext null
+                if (diff == null || excerpts.isEmpty()) {
+                    Messages.showWarningDialog(project,
+                        if (diff == null) "The file changed or is no longer available for reading."
+                        else "No selectable changes. Use Open Diff for large files.",
+                        "Add Changes to Prompt")
+                    return@withContext null
                 }
+                val dialog = ChangeExcerptDialog(project, path.removePrefix("$base/"), excerpts)
+                if (dialog.showAndGet()) dialog.draft() else null
+            } ?: return@launch
+            val current = rollbackService.currentForPrompt(sessionId, runId, path)
+            withContext(Dispatchers.EDT) {
+                if (project.isDisposed) return@withContext
+                if (current != null && current == diff && runId == lastSnapshotRunId) attach(draft)
+                else Messages.showWarningDialog(project, "The file changed or is no longer available. Nothing was added.", "Add Changes to Prompt")
             }
         }
     }
 
     private fun openDiffForPath(path: String) {
-        val cached = diffDataCache[path]
-        if (cached != null) {
-            openDiff(cached)
-            return
-        }
+        val runId = lastSnapshotRunId ?: return
         backgroundScope.launch {
+            if (!rollbackService.isDisplayable(path)) return@launch
             val diffData = rollbackService.getDiffData(sessionId, path) ?: return@launch
-            diffDataCache[path] = diffData
             withContext(Dispatchers.EDT) {
-                openDiff(diffData)
+                if (!project.isDisposed && runId == lastSnapshotRunId) openDiff(diffData)
             }
         }
     }
@@ -513,5 +534,6 @@ class RollbackPanel(
 
     override fun dispose() {
         backgroundScope.dispose()
+        diffStatsCache = emptyMap()
     }
 }

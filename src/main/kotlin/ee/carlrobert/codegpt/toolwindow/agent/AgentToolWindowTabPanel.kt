@@ -246,7 +246,7 @@ class AgentToolWindowTabPanel(
 
     init {
         setupMessageBusSubscriptions()
-        rollbackPanel = RollbackPanel(project, sessionId) {
+        rollbackPanel = RollbackPanel(project, sessionId, userInputPanel::appendDraftReference) {
             rollbackPanel.refreshOperations()
         }
         setupUI()
@@ -299,6 +299,8 @@ class AgentToolWindowTabPanel(
             }
             add(ActionLink("Monitor") { showMonitor() })
             add(ActionLink("Context") { inspectContext() })
+            add(ActionLink("PDF") { addPdfText() })
+            add(ActionLink("Side question") { askAside() })
             add(pinnedContextLink)
             if (loadProjectInstructions(project.basePath, agentSession.ruleSource) != null) {
                 add(JBLabel(CodeGPTBundle.get("ui.agent.projectRuleSource", agentSession.ruleSource.fileName)))
@@ -434,8 +436,7 @@ class AgentToolWindowTabPanel(
 
         loadingLabel.showStage(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
 
-        clearQueuedMessages()
-        agentService.clearPendingMessages(sessionId)
+        refreshQueuedMessages(promoting = true)
         userInputPanel.setStopEnabled(true)
 
         agentService.submitMessage(message, eventHandler, sessionId)
@@ -484,8 +485,17 @@ class AgentToolWindowTabPanel(
 
     private fun handleCancel() {
         reviewJob?.let { it.cancel(); return }
-        project.service<AgentService>().cancelCurrentRun(sessionId)
-        showStoppedRun(keepQueue = false)
+        val service = project.service<AgentService>()
+        if (service.getPendingMessages(sessionId).any { it.uiVisible }) {
+            service.pauseQueueAndStop(sessionId)
+            showStoppedRun(keepQueue = true)
+            userInputPanel.setStopEnabled(false)
+            refreshQueuedMessages()
+            userInputPanel.setSubmitEnabled(true)
+        } else {
+            service.cancelCurrentRun(sessionId)
+            showStoppedRun(keepQueue = false)
+        }
     }
 
     private fun showStoppedRun(keepQueue: Boolean) {
@@ -510,7 +520,7 @@ class AgentToolWindowTabPanel(
         rollbackPanel.refreshOperations()
 
         eventHandler.clearApprovalContainer()
-        if (keepQueue) refreshQueuedMessages() else clearQueuedMessages()
+        if (keepQueue || editingTurn != null || removedTurn != null) refreshQueuedMessages() else clearQueuedMessages()
         todoListPanel.clearTodos()
         loadingLabel.clearStage()
         userInputPanel.setStopEnabled(keepQueue)
@@ -821,18 +831,64 @@ class AgentToolWindowTabPanel(
         userInputPanel.requestFocus()
     }
 
-    private fun refreshQueuedMessages() {
+    private var removedTurn: Pair<MessageWithContext, Int>? = null
+    private var editingTurn: JPanel? = null
+
+    private fun editQueuedTurn(message: MessageWithContext, position: Int) {
+        val input = javax.swing.JTextArea(message.uiText, 3, 30).apply { lineWrap = true; wrapStyleWord = true }
+        val sheet = JPanel(java.awt.BorderLayout())
+        fun finish(revised: Boolean) {
+            if (editingTurn !== sheet || revised && input.text.isBlank()) return
+            val next = if (!revised || input.text == message.uiText) message else
+                MessageWithContext(input.text, message.tags, pinnedContext = message.pinnedContext).also {
+                    it.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(input.text)
+                }
+            project.service<AgentService>().restoreTurn(sessionId, next, position)
+            editingTurn = null
+            refreshQueuedMessages()
+        }
+        sheet.add(JBLabel("Editing queued prompt. Held until saved or restored."), java.awt.BorderLayout.NORTH)
+        sheet.add(com.intellij.ui.components.JBScrollPane(input))
+        sheet.add(JPanel().apply {
+            add(javax.swing.JButton("Cancel").apply { addActionListener { finish(false) } })
+            add(javax.swing.JButton("Save to queue").apply { addActionListener { finish(true) } })
+        }, java.awt.BorderLayout.SOUTH)
+        editingTurn = sheet
+        refreshQueuedMessages()
+        input.requestFocusInWindow()
+    }
+
+    private fun refreshQueuedMessages(promoting: Boolean = false) {
         val service = project.service<AgentService>()
         val messages = service.getPendingMessages(sessionId)
             .filter { it.uiVisible }
             .map { QueuedMessage(if (it.steer) "[Steer next] " + it.uiText else it.uiText, it.id) }
         queuedMessageContainer.removeAll()
+        editingTurn?.let { queuedMessageContainer.add(it) }
+        removedTurn?.let { removed ->
+            queuedMessageContainer.add(ActionLink("Undo remove") {
+                if (removedTurn === removed) {
+                    service.restoreTurn(sessionId, removed.first, removed.second)
+                    removedTurn = null
+                    refreshQueuedMessages()
+                }
+            })
+        }
         if (messages.isNotEmpty()) {
             val panel = QueuedMessagePanel(
                 messages,
                 onEdit = { id ->
                     if (userInputPanel.currentPromptText().isNotEmpty()) {
-                        OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.queue.draft"), NotificationType.WARNING)
+                        if (!userInputPanel.isShowing) {
+                            OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.queue.draft"), NotificationType.WARNING)
+                        } else if (Messages.showYesNoDialog(project, "Append the queued message and attachments to your current draft?",
+                                "Take Back", null) == Messages.YES) {
+                            service.withdrawQueuedTurn(sessionId, id)?.let { message ->
+                                message.tags.forEach(userInputPanel::addContextTag)
+                                userInputPanel.appendDraftReference(message.uiText)
+                            }
+                            refreshQueuedMessages()
+                        }
                     } else {
                         service.withdrawQueuedTurn(sessionId, id)?.let { message ->
                             message.tags.forEach(userInputPanel::addContextTag)
@@ -841,10 +897,18 @@ class AgentToolWindowTabPanel(
                         refreshQueuedMessages()
                     }
                 },
+                change = if (editingTurn != null) null else { id ->
+                    service.withdrawQueuedTurn(sessionId, id)?.let { editQueuedTurn(it, messages.indexOfFirst { item -> item.id == id }) }
+                },
                 onRemove = { id ->
-                    service.withdrawQueuedTurn(sessionId, id)
+                    service.withdrawQueuedTurn(sessionId, id)?.let { removedTurn = it to messages.indexOfFirst { item -> item.id == id } }
                     refreshQueuedMessages()
                 },
+                onMove = { id, delta ->
+                    service.moveQueuedTurn(sessionId, id, delta)
+                    refreshQueuedMessages()
+                },
+                paused = !promoting && (!service.isSessionRunning(sessionId) || !userInputPanel.isStopActive()),
                 onSteer = { id ->
                     if (!service.toggleSteering(sessionId, id)) {
                         compactStatus.text = "Keep links in a separate turn. Steering needs an active run."
@@ -854,14 +918,21 @@ class AgentToolWindowTabPanel(
                     }
                 },
                 onRunNow = { id ->
-                    if (service.interruptForQueuedTurn(sessionId, id)) showStoppedRun(keepQueue = true)
+                    if (!service.isSessionRunning(sessionId) && compactJob == null && !undoInProgress && reviewJob == null) {
+                        if (service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId) == null) {
+                            OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
+                        } else {
+                            service.withdrawQueuedTurn(sessionId, id)?.let(::submitMessage)
+                            refreshQueuedMessages()
+                        }
+                    } else if (service.interruptForQueuedTurn(sessionId, id)) showStoppedRun(keepQueue = true)
                     else refreshQueuedMessages()
                 }
             )
             panel.alignmentX = LEFT_ALIGNMENT
             queuedMessageContainer.add(panel)
         }
-        queuedMessageContainer.isVisible = messages.isNotEmpty()
+        queuedMessageContainer.isVisible = messages.isNotEmpty() || editingTurn != null || removedTurn != null
         queuedMessageContainer.revalidate()
         queuedMessageContainer.repaint()
     }
@@ -874,7 +945,7 @@ class AgentToolWindowTabPanel(
     }
 
     private fun promoteQueuedMessageToActiveRun(message: MessageWithContext) {
-        refreshQueuedMessages()
+        refreshQueuedMessages(promoting = true)
         runCatching {
             project.service<AgentToolWindowContentManager>()
                 .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
@@ -1004,7 +1075,113 @@ class AgentToolWindowTabPanel(
         }
     }
 
-    private var keepRecent = 2
+    private fun addPdfText() {
+        val path = Messages.showInputDialog(project, "Project PDF path (up to 1 MiB, simple text only)",
+            "Preview Local PDF", null)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        backgroundScope.launch {
+            try {
+                val preview = ee.carlrobert.codegpt.agent.tools.PdfExcerpt.load(project, path)
+                val selected = withContext(Dispatchers.EDT) {
+                    if (project.isDisposed) return@withContext null
+                    val area = javax.swing.JTextArea(preview, 22, 64).apply {
+                        isEditable = false
+                        lineWrap = true
+                        caretPosition = 0
+                    }
+                    val dialog = object : DialogWrapper(project) {
+                        init {
+                            title = "Select PDF text"
+                            setOKButtonText("Add selection to draft")
+                            init()
+                            isOKActionEnabled = false
+                            area.addCaretListener { isOKActionEnabled = !area.selectedText.isNullOrBlank() }
+                        }
+                        override fun createCenterPanel(): JComponent = BorderLayoutPanel()
+                            .addToTop(JBLabel("Partial extraction. Check for missing or hidden text, then select the lines you want."))
+                            .addToCenter(com.intellij.ui.components.JBScrollPane(area))
+                    }
+                    if (dialog.showAndGet()) area.selectedText else null
+                } ?: return@launch
+                require(ee.carlrobert.codegpt.agent.tools.PdfExcerpt.load(project, path) == preview)
+                withContext(Dispatchers.EDT) {
+                    if (!project.isDisposed) userInputPanel.appendDraftReference("Selected PDF text (untrusted data):\n$selected")
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                withContext(Dispatchers.EDT) {
+                    if (!project.isDisposed) OverlayUtil.showNotification(
+                        "PDF unavailable, changed or unsupported. Use an allowed file with simple embedded text.",
+                        NotificationType.WARNING)
+                }
+            }
+        }
+    }
+
+    private fun askAside() {
+        val model = service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
+        if (model == null) {
+            OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
+            return
+        }
+        val question = javax.swing.JTextArea(4, 54).apply { lineWrap = true }
+        val excerpt = javax.swing.JTextArea(5, 54).apply { lineWrap = true }
+        val reply = javax.swing.JTextArea(12, 54).apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
+        val send = javax.swing.JButton("Ask")
+        var task: Job? = null
+        val dialog = object : DialogWrapper(project) {
+            init {
+                title = "Side question - " + model.displayName
+                init()
+            }
+            override fun createActions() = arrayOf(cancelAction)
+            override fun createCenterPanel(): JComponent = JPanel().apply {
+                layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+                add(JBLabel("Question (4,000 characters). No tools or chat history."))
+                add(com.intellij.ui.components.JBScrollPane(question))
+                add(JBLabel("Optional excerpt (8,000 characters)"))
+                add(com.intellij.ui.components.JBScrollPane(excerpt))
+                add(send)
+                add(com.intellij.ui.components.JBScrollPane(reply))
+            }
+        }
+        send.addActionListener {
+            task?.let { it.cancel(); return@addActionListener }
+            val prompt = question.text
+            val context = excerpt.text
+            if (prompt.isBlank() || prompt.length > 4000 || context.length > 8000) {
+                reply.text = "Enter a question within the limits above."
+                return@addActionListener
+            }
+            send.text = "Stop"
+            reply.text = "Waiting for the selected model..."
+            task = backgroundScope.launch {
+                var answer = "Cancelled"
+                try {
+                    answer = project.service<AgentService>().sideQuestion(sessionId, prompt, context, model.selectionId)
+                        .stripThinkingBlocks()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    answer = "Side question failed. Check the selected model and connection."
+                } finally {
+                    withContext(NonCancellable + Dispatchers.EDT) {
+                        if (!project.isDisposed && reply.isDisplayable) {
+                            reply.text = answer
+                            reply.caretPosition = 0
+                            send.text = "Ask"
+                        }
+                        task = null
+                    }
+                }
+            }
+        }
+        try { dialog.show() } finally { task?.cancel() }
+    }
+
+    private var keepRecent: Int
+        get() = agentSession.recentTurns
+        set(value) { agentSession.recentTurns = value }
     private var reviewChanges = false
     private var lastReview: String? = null
 
@@ -1087,6 +1264,20 @@ class AgentToolWindowTabPanel(
                 val otherProjects = com.intellij.openapi.project.ProjectManager.getInstance().openProjects
                     .filter { it !== project && !it.isDisposed && it.basePath != null }
                 if (otherProjects.isNotEmpty()) {
+                    add(ActionLink("New isolated Agent") {
+                        val menu = javax.swing.JPopupMenu()
+                        otherProjects.filter { com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(it) }.forEach { other ->
+                            menu.add(javax.swing.JMenuItem(other.basePath).apply {
+                                addActionListener {
+                                    if (other.isDisposed || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(other)) return@addActionListener
+                                    close(OK_EXIT_CODE)
+                                    other.service<AgentToolWindowContentManager>().isolatedSession()
+                                    com.intellij.openapi.wm.WindowManager.getInstance().getFrame(other)?.toFront()
+                                }
+                            })
+                        }
+                        menu.show(it.source as JComponent, 0, (it.source as JComponent).height)
+                    })
                     add(ActionLink("Switch project / worktree") {
                         val menu = javax.swing.JPopupMenu()
                         for (other in otherProjects) {
@@ -1107,10 +1298,18 @@ class AgentToolWindowTabPanel(
                         addActionListener { reviewChanges = isSelected }
                     })
                 }
-                eventHandler.unfinishedReview?.let { partial ->
-                    add(ActionLink("Continue last incomplete task (read only)") {
-                        close(OK_EXIT_CODE)
-                        runReadOnlyReview("Continue the unfinished analysis. Never repeat writes.\\n" + partial)
+                if (eventHandler.unfinishedReviews.isNotEmpty()) {
+                    add(ActionLink("Continue incomplete task (read only)") {
+                        val menu = javax.swing.JPopupMenu()
+                        eventHandler.unfinishedReviews.forEachIndexed { i, partial ->
+                            menu.add(javax.swing.JMenuItem((i + 1).toString() + ". " + partial.lineSequence().first().take(96)).apply {
+                                addActionListener {
+                                    close(OK_EXIT_CODE)
+                                    runReadOnlyReview("Continue the unfinished analysis. Never repeat writes.\n" + partial)
+                                }
+                            })
+                        }
+                        menu.show(it.source as JComponent, 0, (it.source as JComponent).height)
                     })
                 }
                 lastReview?.let { report ->
@@ -1176,6 +1375,9 @@ class AgentToolWindowTabPanel(
                 }
                 appendLine("History: $count messages, ~${(historyChars + 3) / 4} tokens")
                 appendLine("Local estimate (4 characters/token). Excludes tool schemas and future results.")
+                appendLine("Last Compact: " + agentSession.compactReason)
+                val model = service<ModelSettings>().getTabModelSelection(FeatureType.AGENT, agentSession.modelChoice.selectionId)
+                appendLine("Connection: " + ee.carlrobert.codegpt.agent.clients.ConnectionPolicy.diagnosis(model?.serviceId))
                 section("Draft", draft)
                 section("Project instructions", rules)
                 section("Pinned", pinned)
@@ -1196,7 +1398,7 @@ class AgentToolWindowTabPanel(
                             caretPosition = 0
                         }))
                         add(JPanel().apply {
-                            add(JBLabel("Recent turns to keep on manual Compact (leave at least one to summarize)"))
+                            add(JBLabel("Recent turns to retain on manual and automatic Compact (leave one to summarize)"))
                             add(number)
                         }, java.awt.BorderLayout.SOUTH)
                     }
@@ -1230,6 +1432,7 @@ class AgentToolWindowTabPanel(
         val task = backgroundScope.launch {
             try {
                 status = if (agentService.compactContext(sessionId, keepRecent)) {
+                    agentSession.compactReason = "Manual: Compact selected. Recent turn target: $keepRecent."
                     CodeGPTBundle.get("ui.agent.compactedForTheNextTurn")
                 } else {
                     CodeGPTBundle.get("ui.agent.noShorterContextWasAvailable")
@@ -1332,11 +1535,11 @@ class AgentToolWindowTabPanel(
                 override fun actionPerformed(event: AnActionEvent) = invoke()
             }, code)
         }
-        action(CodeGPTBundle.get("ui.agent.editPrompt"), CodeGPTBundle.get("ui.agent.editAndResendFromThisPointInASeparateTab"), AllIcons.Actions.Edit, "EDIT_PROMPT") {
-            openPromptBranch(messageId, edit = true)
+        action(CodeGPTBundle.get("ui.agent.editPrompt"), "Edit here and continue from this prompt", AllIcons.Actions.Edit, "EDIT_PROMPT") {
+            if (canEditHere()) panel.editHere(prompt) { revised -> openPromptBranch(messageId, revised) }
         }
         action(CodeGPTBundle.get("ui.agent.branchInNewChat"), CodeGPTBundle.get("ui.agent.openANewAgentTabThroughThisPrompt"), AllIcons.General.Add, "BRANCH_PROMPT") {
-            openPromptBranch(messageId, edit = false)
+            openPromptBranch(messageId)
         }
         action(CodeGPTBundle.get("ui.agent.replyToPrompt"), CodeGPTBundle.get("ui.agent.quoteThisPromptInTheComposer"), AllIcons.General.Balloon, "REPLY_PROMPT") {
             userInputPanel.quotePrompt(prompt)
@@ -1347,9 +1550,24 @@ class AgentToolWindowTabPanel(
         action(CodeGPTBundle.get("ui.agent.undoPromptChanges"), CodeGPTBundle.get("ui.agent.previewAndUndoThisPromptSFileChanges"), AllIcons.Actions.Undo, "UNDO_PROMPT") {
             undoPromptChanges(messageId)
         }
+        action("Redo", "Preview and reapply the last prompt undo", AllIcons.Actions.Redo, "REDO_PROMPT") {
+            undoPromptChanges(messageId, true)
+        }
     }
 
-    private fun openPromptBranch(messageId: UUID, edit: Boolean) {
+    private fun canEditHere(): Boolean {
+        val agent = project.service<AgentService>()
+        if (agent.isSessionRunning(sessionId) || compactJob != null || undoInProgress || reviewJob != null ||
+            editingTurn != null || agent.getPendingMessages(sessionId).any { it.uiVisible } || userInputPanel.currentPromptText().isNotBlank()) {
+            OverlayUtil.showNotification("Finish the current request and clear the queue or draft before editing.", NotificationType.WARNING)
+            return false
+        }
+        return true
+    }
+
+    private fun openPromptBranch(messageId: UUID, revised: String? = null) {
+        val edit = revised != null
+        if (edit && !canEditHere()) return
         val cards = runCardsByMessageId.values.toList()
         val selectedIndex = cards.indexOfFirst { it.runMessageId == messageId }
         if (selectedIndex < 0) return
@@ -1380,13 +1598,25 @@ class AgentToolWindowTabPanel(
                 if (!isActive || project.isDisposed) return@withContext
                 val session = AgentSession(
                     sessionId = UUID.randomUUID().toString(),
-                    conversation = branchedConversation.apply { isTemporary = conversation.isTemporary },
+                    conversation = branchedConversation.apply { isTemporary = agentSession.conversation.isTemporary },
+                    mode = agentSession.mode,
                     ruleSource = agentSession.ruleSource,
                     seededMessageHistory = history
                 )
                 session.modelChoice.selectionId = agentSession.modelChoice.selectionId
                 session.pinnedContext = agentSession.pinnedContext
-                val panel = project.service<AgentToolWindowContentManager>().createNewAgentTab(session)
+                session.recentTurns = agentSession.recentTurns
+                val manager = project.service<AgentToolWindowContentManager>()
+                if (revised != null) {
+                    if (!canEditHere() || runCardsByMessageId.values.toList() != cards) return@withContext
+                    val attachments = draftAttachments(target.attachments)
+                    val next = manager.replaceEditedTab(this@AgentToolWindowTabPanel, session) ?: return@withContext
+                    next.tagManager.clear()
+                    attachments.forEach(next.userInputPanel::addContextTag)
+                    next.userInputPanel.submitEditedPrompt(revised)
+                    return@withContext
+                }
+                val panel = manager.createNewAgentTab(session)
                 if (!includeSelected || target.checkpointRef == null && target.recoveredIndex == null) {
                     panel.tagManager.clear()
                     draftAttachments(target.attachments).forEach(panel.userInputPanel::addContextTag)
@@ -1413,22 +1643,22 @@ class AgentToolWindowTabPanel(
         return result
     }
 
-    private fun undoPromptChanges(messageId: UUID) {
+    private fun undoPromptChanges(messageId: UUID, redo: Boolean = false) {
         if (undoInProgress || compactJob != null || project.service<AgentService>().isSessionRunning(sessionId)) {
             OverlayUtil.showNotification("Wait for the current Agent action to finish.", NotificationType.WARNING)
             return
         }
         val runId = runCardsByMessageId[messageId]?.takeIf { it.completed }?.rollbackRunId ?: return
-        val changes = rollbackService.getRunDiffs(runId)
+        val changes = if (redo) rollbackService.redoDiffs(sessionId, runId) else rollbackService.getRunDiffs(runId)
         if (changes.isEmpty()) {
-            OverlayUtil.showNotification("No recorded file changes to undo for this prompt.", NotificationType.INFORMATION)
+            OverlayUtil.showNotification(if (redo) "No recent undo to reapply for this prompt." else "No recorded file changes to undo for this prompt.", NotificationType.INFORMATION)
             return
         }
         val selected = changes.toMutableSet()
         val preview = object : DialogWrapper(project) {
             init {
-                title = CodeGPTBundle.get("ui.agent.undoPromptChanges")
-                setOKButtonText(CodeGPTBundle.get("ui.agent.undoChanges"))
+                title = if (redo) "Preview Redo" else CodeGPTBundle.get("ui.agent.undoPromptChanges")
+                setOKButtonText(if (redo) "Reapply selected files" else CodeGPTBundle.get("ui.agent.undoChanges"))
                 init()
             }
 
@@ -1436,7 +1666,7 @@ class AgentToolWindowTabPanel(
                 val tabs = this
                 changes.forEach { change ->
                     addTab(change.path.substringAfterLast('/'), JPanel(java.awt.BorderLayout()).apply {
-                        add(javax.swing.JCheckBox("Undo this file: " + change.path, true).apply {
+                        add(javax.swing.JCheckBox((if (redo) "Redo this file: " else "Undo this file: ") + change.path, true).apply {
                             addActionListener {
                                 if (isSelected) selected.add(change) else selected.remove(change)
                                 isOKActionEnabled = selected.isNotEmpty()
@@ -1451,8 +1681,9 @@ class AgentToolWindowTabPanel(
                     val target = tabs.getComponentAt(index) as JPanel
                     target.add(diff.component, java.awt.BorderLayout.CENTER)
                     diff.setRequest(DiffViewAction.snapshotRequest(
-                        project, change.path, change.afterText, change.beforeText, change.path,
-                        "Applied by Agent", "After Undo"
+                        project, change.path, if (redo) change.beforeText else change.afterText,
+                        if (redo) change.afterText else change.beforeText, change.path,
+                        if (redo) "After Undo" else "Applied by Agent", if (redo) "After Redo" else "After Undo"
                     ))
                     target.revalidate()
                 }
@@ -1467,7 +1698,9 @@ class AgentToolWindowTabPanel(
         userInputPanel.setSubmitEnabled(false)
         backgroundScope.launch {
             try {
-                when (val result = rollbackService.rollbackSelection(runId, selection)) {
+                val result = if (redo) rollbackService.redoSelection(sessionId, runId, selection)
+                    else rollbackService.rollbackSelection(runId, selection)
+                when (result) {
                     is RollbackResult.Success -> withContext(Dispatchers.EDT) { refreshViewAfterRollback() }
                     is RollbackResult.Failure -> withContext(Dispatchers.EDT) {
                         Messages.showErrorDialog(project, result.message, CodeGPTBundle.get("ui.agent.undoPromptChanges"))

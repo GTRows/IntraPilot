@@ -467,6 +467,23 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         clearAll()
     }
 
+    internal fun replaceEditedTab(old: AgentToolWindowTabPanel, next: AgentToolWindowTabPanel) {
+        val index = indexOfComponent(old)
+        require(index >= 0 && activeTabMapping[getTitleAt(index)] === old)
+        val title = getTitleAt(index)
+        val id = next.getSessionId()
+        next.getAgentSession().displayName = title
+        Disposer.register(this, next)
+        activeTabMapping[title] = next
+        sessionStates.remove(old.getSessionId())
+        sessionStates[id] = TabState(status = TabStatus.STOPPED, unseen = false)
+        setComponentAt(index, next)
+        setTabComponentAt(index, createTabButtonPanel(title, TabStatus.STOPPED))
+        selectedIndex = index
+        project.service<AgentToolWindowContentManager>().removeSession(old.getSessionId())
+        Disposer.dispose(old)
+    }
+
     internal fun closeSession(sessionId: String) {
         tryFindTabTitle(sessionId).ifPresent { closeTabAt(indexOfTab(it)) }
     }

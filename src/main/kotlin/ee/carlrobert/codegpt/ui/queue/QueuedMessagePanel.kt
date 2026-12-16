@@ -20,7 +20,10 @@ class QueuedMessagePanel(
     private val onEdit: (UUID) -> Unit,
     private val onRemove: (UUID) -> Unit,
     private val onRunNow: (UUID) -> Unit,
-    private val onSteer: ((UUID) -> Unit)? = null
+    private val onSteer: ((UUID) -> Unit)? = null,
+    private val onMove: ((UUID, Int) -> Unit)? = null,
+    private val paused: Boolean = false,
+    private val change: ((UUID) -> Unit)? = null
 ) : JBPanel<QueuedMessagePanel>() {
 
     init {
@@ -73,33 +76,45 @@ class QueuedMessagePanel(
             }
             val gbc = java.awt.GridBagConstraints().apply {
                 gridx = 0
-                gridy = index
+                gridy = index * 3
+                gridwidth = java.awt.GridBagConstraints.REMAINDER
                 weightx = 1.0
                 fill = java.awt.GridBagConstraints.HORIZONTAL
             }
             messagesContentPanel.add(messageLabel, gbc)
+            gbc.gridwidth = 1
+            gbc.gridy++
+            gbc.gridx = -1
             gbc.weightx = 0.0
             gbc.insets = JBUI.insetsLeft(6)
             fun action(key: String, handle: (UUID) -> Unit) {
                 gbc.gridx++
-                val link = ActionLink(CodeGPTBundle.get(key)) { handle(message.id) }
+                val link = ActionLink(if (key.startsWith("ui.")) CodeGPTBundle.get(key) else key) { handle(message.id) }
                 link.font = JBUI.Fonts.smallFont()
                 messagesContentPanel.add(link, gbc)
             }
-            action("ui.agent.queue.edit", onEdit)
+            action("Take back", onEdit)
+            change?.let { action("Edit", it) }
+            onMove?.let { move ->
+                if (index > 0) action("Up") { move(it, -1) }
+                if (index < queuedMessages.lastIndex) action("Down") { move(it, 1) }
+            }
+            gbc.gridy++
+            gbc.gridx = -1
             action("ui.agent.queue.remove", onRemove)
             onSteer?.let { action("ui.agent.queue.steer", it) }
-            action("ui.agent.queue.run", onRunNow)
+            action(if (paused) "Run next" else "ui.agent.queue.run", onRunNow)
         }
 
         val scrollPane = JBScrollPane(messagesContentPanel).apply {
             verticalScrollBarPolicy = JBScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+            horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
             border = null
             isOpaque = false
             viewport.isOpaque = false
         }
 
+        scrollPane.preferredSize = java.awt.Dimension(0, minOf(messagesContentPanel.preferredSize.height, JBUI.scale(182)))
         messagesPanel.add(scrollPane, BorderLayout.CENTER)
         contentPanel.add(messagesPanel, BorderLayout.CENTER)
         add(contentPanel, BorderLayout.CENTER)

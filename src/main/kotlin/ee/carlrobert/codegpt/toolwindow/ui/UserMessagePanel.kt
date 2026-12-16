@@ -53,6 +53,9 @@ class UserMessagePanel @JvmOverloads constructor(
 
     fun getTranscriptPrompt(): String = message.prompt.orEmpty()
 
+    private val promptCards = JPanel(java.awt.CardLayout()).apply { isOpaque = false }
+    private var editing = false
+
     init {
         border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 1, 0)
         background = JBColor.namedColor("IntraPilot.UserMessage.background", JBColor(0xF4F6F8, 0x313438))
@@ -156,12 +159,50 @@ class UserMessagePanel @JvmOverloads constructor(
         }
     }
 
+
+    fun editHere(original: String, submit: java.util.function.Consumer<String>) {
+        if (editing) return
+        editing = true
+        val input = JTextArea(original, original.lines().size.coerceIn(3, 12), 24).apply {
+            lineWrap = true
+            wrapStyleWord = true
+        }
+        val editor = JPanel(java.awt.BorderLayout())
+        val cards = promptCards.layout as java.awt.CardLayout
+        fun closeEditor() {
+            cards.show(promptCards, "message")
+            promptCards.remove(editor)
+            editing = false
+            promptCards.revalidate()
+            promptCards.repaint()
+        }
+        editor.add(JLabel("Continue here with prior messages only. Check attachments before sending."), java.awt.BorderLayout.NORTH)
+        editor.add(com.intellij.ui.components.JBScrollPane(input), java.awt.BorderLayout.CENTER)
+        editor.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT)).apply {
+            add(JButton("Cancel").apply { addActionListener { closeEditor() } })
+            add(JButton("Send edit").apply {
+                addActionListener {
+                    val revised = input.text
+                    if (revised.isNotBlank() && editing) {
+                        closeEditor()
+                        submit.accept(revised)
+                    }
+                }
+            })
+        }, java.awt.BorderLayout.SOUTH)
+        promptCards.add(editor, "editor")
+        cards.show(promptCards, "editor")
+        promptCards.revalidate()
+        input.requestFocusInWindow()
+    }
+
     private fun setupResponseBody() {
         val responseBody = ChatMessageResponseBody(
             project, true, false, false, false, false, parentDisposable, textOnlyCode
         )
         if (useChatFontSize) responseBody.withChatFontSize()
-        addContent(responseBody.withResponse(message.prompt))
+        promptCards.add(responseBody.withResponse(message.prompt), "message")
+        addContent(promptCards)
     }
 
     private fun getAdditionalContextPanel(project: Project, message: Message): JPanel? {

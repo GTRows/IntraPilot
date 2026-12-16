@@ -31,8 +31,9 @@ data class AgentSession(
         require(mode != AgentRunMode.PLAN || conversation.isTemporary) { "Plan sessions must use temporary history" }
     }
 
-    @Volatile
-    internal var pinnedContext: String? = null
+    @Volatile internal var recentTurns = 2
+    @Volatile internal var compactReason = "No compaction in this tab."
+    @Volatile internal var pinnedContext: String? = null
     internal val modelChoice = SessionModelChoice()
 
     internal val temporaryCheckpointStorage =

@@ -11,6 +11,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.invokeLater
 import com.intellij.openapi.application.runInEdt
+import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.SelectionModel
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -53,6 +54,7 @@ import ee.carlrobert.codegpt.util.EditorUtil
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import ee.carlrobert.codegpt.util.coroutines.EdtDispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.*
 import java.awt.event.MouseAdapter
@@ -397,6 +399,15 @@ class UserInputPanel @JvmOverloads constructor(
         submitButton.isEnabled = enabled
     }
 
+    internal fun isStopActive() = stopButton.isEnabled
+
+    fun submitEditedPrompt(text: String) {
+        setTextAndFocus(text)
+        handleSubmit(text)
+    }
+
+    fun hasDraftOrRun() = stopButton.isEnabled || currentPromptText().isNotBlank()
+
     fun setStopEnabled(enabled: Boolean) {
         stopButton.isEnabled = enabled
     }
@@ -491,13 +502,21 @@ class UserInputPanel @JvmOverloads constructor(
         setTextAndFocus("$quote\n\n" + currentPromptText())
     }
 
-    internal fun attachIntegrationReference(reference: String) {
-        promptTextField.editor?.let { editor ->
+    internal fun attachIntegrationReference(reference: String) = appendDraftReference(reference)
+
+    internal fun appendDraftReference(reference: String) {
+        if (project.isDisposed || !disposableCoroutineScope.isActive) return
+        val text = "\n\n$reference\n"
+        val editor = promptTextField.editor
+        if (editor == null) {
+            val document = promptTextField.document
+            runUndoTransparentWriteAction { document.insertString(document.textLength, text) }
+        } else {
             editor.selectionModel.removeSelection()
             editor.caretModel.moveToOffset(editor.document.textLength)
-            promptTextField.insertPlaceholderFor("\n\n$reference\n")
-            requestFocus()
+            promptTextField.insertPlaceholderFor(text)
         }
+        requestFocus()
     }
 
     fun clearText() {
@@ -589,9 +608,17 @@ class UserInputPanel @JvmOverloads constructor(
                 val content = previewContextFor(text, tags, pinned)
                 if (project.isDisposed || text != currentPromptText() || tags != getSelectedTags()) return@launch
                 val selection = tags.map { tag -> JBCheckBox(tag.name, true) }
+                val ranges = tags.map { if (it is FileTagDetails) javax.swing.JTextField(10) else null }
                 val list = JPanel().apply {
                     layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
-                    selection.forEach { add(it) }
+                    selection.forEachIndexed { index, box ->
+                        val range = ranges[index]
+                        if (range == null) add(box) else add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
+                            add(box)
+                            add(JLabel("Lines (e.g. 10-30)"))
+                            add(range)
+                        })
+                    }
                 }
                 val display = com.intellij.ui.components.JBTextArea(
                     content,
@@ -609,6 +636,7 @@ class UserInputPanel @JvmOverloads constructor(
                         init()
                     }
 
+                    fun enableApply(value: Boolean) { isOKActionEnabled = value }
                     override fun createCenterPanel(): JComponent = BorderLayoutPanel()
                         .addToTop(JLabel(CodeGPTBundle.get("ui.context.previewScope")))
                         .addToCenter(com.intellij.ui.components.JBScrollPane(display))
@@ -617,25 +645,50 @@ class UserInputPanel @JvmOverloads constructor(
                         })
                 }
                 var refresh: kotlinx.coroutines.Job? = null
-                selection.forEach { checkbox ->
-                    checkbox.addActionListener {
-                        refresh?.cancel()
-                        val chosen = tags.zip(selection).filter { it.second.isSelected }.map { it.first }
-                        refresh = CoroutineScope(disposableCoroutineScope.coroutineContext + EdtDispatchers.Current).launch {
-                            try {
-                                display.text = previewContextFor(text, chosen, pinned)
-                                display.caretPosition = 0
-                            } catch (canceled: kotlinx.coroutines.CancellationException) {
-                                throw canceled
-                            } catch (_: Exception) {
-                                display.text = CodeGPTBundle.get("ui.context.previewUnavailable")
+                var approved = tags
+                fun reload() {
+                    refresh?.cancel()
+                    dialog.enableApply(false)
+                    val requested = ranges.map { it?.text?.trim().orEmpty() }
+                    val enabled = selection.map { it.isSelected }
+                    refresh = CoroutineScope(disposableCoroutineScope.coroutineContext + EdtDispatchers.Current).launch {
+                        try {
+                            kotlinx.coroutines.delay(160)
+                            val chosen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                tags.mapIndexedNotNull { i, tag ->
+                                    if (!enabled[i]) return@mapIndexedNotNull null
+                                    val value = requested[i]
+                                    if (value.isEmpty()) return@mapIndexedNotNull tag
+                                    val span = value.split('-', limit = 2)
+                                    explicitLines(project, (tag as FileTagDetails).virtualFile,
+                                        span.first().toInt()..span.last().toInt())
+                                }
                             }
+                            val preview = previewContextFor(text, chosen, pinned)
+                            if (!isActive) return@launch
+                            display.text = preview
+                            display.caretPosition = 0
+                            approved = chosen
+                            dialog.enableApply(true)
+                        } catch (canceled: kotlinx.coroutines.CancellationException) {
+                            throw canceled
+                        } catch (_: Exception) {
+                            display.text = "Check the file and range. Use 1-500 lines and at most 24,000 characters."
                         }
                     }
                 }
+                selection.forEach { it.addActionListener { reload() } }
+                ranges.filterNotNull().forEach { field ->
+                    field.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+                        override fun insertUpdate(e: javax.swing.event.DocumentEvent) = reload()
+                        override fun removeUpdate(e: javax.swing.event.DocumentEvent) = reload()
+                        override fun changedUpdate(e: javax.swing.event.DocumentEvent) = reload()
+                    })
+                }
                 try {
-                    if (dialog.showAndGet()) {
-                        tags.zip(selection).filterNot { it.second.isSelected }.forEach { tagManager.remove(it.first) }
+                    if (dialog.showAndGet() && tags == getSelectedTags()) {
+                        tags.filterNot(approved::contains).forEach(tagManager::remove)
+                        approved.filterNot(tags::contains).forEach(::addContextTag)
                     }
                 } finally {
                     refresh?.cancel()
@@ -673,6 +726,21 @@ class UserInputPanel @JvmOverloads constructor(
                 ModelSettings.getInstance().getTabModelSelection(featureType, getTabModelSelectionId()) == null
             ) {
                 OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.ERROR)
+                return
+            }
+            if (getSelectedTags().filterIsInstance<SelectionTagDetails>().any { tag ->
+                    if (!tag.exactRange || !tag.selected) return@any false
+                    val lines = tag.lines ?: return@any true
+                    if (!tag.virtualFile.isValid) return@any true
+                    val doc = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+                        .getCachedDocument(tag.virtualFile) ?: return@any false
+                    if (lines.first < 1 || lines.isEmpty() || lines.last > doc.lineCount) return@any true
+                    val from = doc.getLineStartOffset(lines.first - 1)
+                    val to = doc.getLineEndOffset(lines.last - 1)
+                    to - from != tag.selectedText?.length ||
+                        doc.getText(com.intellij.openapi.util.TextRange(from, to)) != tag.selectedText
+                }) {
+                OverlayUtil.showNotification("Selected lines changed. Select them again.", NotificationType.WARNING)
                 return
             }
             val prompt = if (featureType == FeatureType.CHAT) {
