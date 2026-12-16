@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-16
+
+### Added
+
+- Search history by local folder, choose individual files during prompt undo and switch between open project windows.
+- Open the Agent monitor, inspect context, retain recent turns during Compact, steer a running turn, configure model presets and opt into desktop alerts.
+- Continue an incomplete analysis with a read-only handoff or request an independent check of changed files.
+- Agent can search enabled Confluence pages, Bitbucket repositories and recent PR titles. Searches ask by default.
+
+### Fixed
+
+- Restore Chat editing and branching after an unsaved request. Carry model and pinned context to Agent branches.
+- Release tab subscriptions, pending questions and session rollback data on disposal. Reuse the latest unchanged editor page after access checks.
+- Questions with no multiSelect flag default to single choice.
+
 ## [0.1.25] - 2026-12-16
 
 ### Added
