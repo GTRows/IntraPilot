@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-17
+
+### Changed
+
+- Default to the two local Herdr notification sounds. Choose Classic to restore four distinct tones. Individual event preferences are preserved.
+
+### Fixed
+
+- Show actionable Edit failures and suppress retries of unchanged mismatches. Offer a fresh preview for uniquely matched whole lines with differing indentation or copied Read labels. Global replacements remain exact.
+
 ## [0.1.27] - 2026-12-16
 
 ### Added
