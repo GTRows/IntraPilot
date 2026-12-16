@@ -19,7 +19,8 @@ class QueuedMessagePanel(
     private val queuedMessages: List<QueuedMessage>,
     private val onEdit: (UUID) -> Unit,
     private val onRemove: (UUID) -> Unit,
-    private val onRunNow: (UUID) -> Unit
+    private val onRunNow: (UUID) -> Unit,
+    private val onSteer: ((UUID) -> Unit)? = null
 ) : JBPanel<QueuedMessagePanel>() {
 
     init {
@@ -87,6 +88,7 @@ class QueuedMessagePanel(
             }
             action("ui.agent.queue.edit", onEdit)
             action("ui.agent.queue.remove", onRemove)
+            onSteer?.let { action("ui.agent.queue.steer", it) }
             action("ui.agent.queue.run", onRunNow)
         }
 

@@ -2,6 +2,7 @@
 
 package ee.carlrobert.codegpt.agent.history
 
+import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
 import ai.koog.agents.snapshot.feature.AgentCheckpointData
 import ai.koog.agents.snapshot.feature.isTombstone
 import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
@@ -256,6 +257,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
             if (Files.exists(childDirectory, NOFOLLOW_LINKS)) removeOwnedFiles(childDirectory)
             setMarker(archivedRoot, agentId, false)
             setMarker(pinnedRoot, agentId, false)
+            HistoryFolders.clear(agentId)
         } finally {
             summaries.remove(agentId)
             deleting.remove(agentId)
@@ -410,6 +412,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
         return summaries.filter { item ->
             item.title.contains(normalized, ignoreCase = true) ||
                     item.preview.contains(normalized, ignoreCase = true) ||
+                    HistoryFolders.label(item.agentId).contains(normalized, ignoreCase = true) ||
                     item.agentId.contains(normalized, ignoreCase = true)
         }
     }

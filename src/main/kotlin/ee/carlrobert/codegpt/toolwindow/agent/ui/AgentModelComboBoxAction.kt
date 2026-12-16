@@ -41,7 +41,8 @@ class AgentModelComboBoxAction(
     private val onModelChange: (ServiceType) -> Unit,
     selectedProvider: ServiceType,
     private val availableProviders: List<ServiceType>,
-    private val showConfigureModels: Boolean
+    private val showConfigureModels: Boolean,
+    owner: com.intellij.openapi.Disposable? = null
 ) : ComboBoxAction() {
 
     private data class TemplateState(
@@ -55,7 +56,7 @@ class AgentModelComboBoxAction(
         isSmallVariant = true
         updateTemplatePresentation(selectedProvider)
 
-        ApplicationManager.getApplication().messageBus.connect().subscribe(
+        if (owner != null) ApplicationManager.getApplication().messageBus.connect(owner).subscribe(
             ModelChangeNotifier.getTopic(),
             object : ModelChangeNotifierAdapter() {
                 override fun modelChanged(
@@ -112,9 +113,9 @@ class AgentModelComboBoxAction(
                 }
             })
             if (CUSTOM_OPENAI in availableProviders) {
-                availableModelsForProvider(CUSTOM_OPENAI).forEach { model ->
-                    add(createModelAction(model))
-                }
+                val models = availableModelsForProvider(CUSTOM_OPENAI)
+                models.forEach { model -> add(createModelAction(model)) }
+                if (models.isNotEmpty()) addPresets(this, models)
             }
             if (showConfigureModels) {
                 addSeparator()
@@ -149,6 +150,38 @@ class AgentModelComboBoxAction(
             modelCode = modelCode
         )
         return TemplateState(state.icon ?: icon, state.text)
+    }
+
+    private fun addPresets(group: DefaultActionGroup, models: List<ModelSelection>) {
+        val prefs = com.intellij.ide.util.PropertiesComponent.getInstance(project)
+        val presets = DefaultActionGroup("Agent presets", true)
+        for (label in listOf("Coding", "Analysis", "Fast")) {
+            val key = "intrapilot.agent.preset.$label"
+            val saved = prefs.getValue(key)
+            val current = models.singleOrNull { it.selectionId == saved }
+            if (current != null) presets.add(object : DumbAwareAction("$label - " + current.displayName) {
+                override fun actionPerformed(event: AnActionEvent) {
+                    if (availableModelsForFeature().none { it.selectionId == saved }) return
+                    agentSession.modelChoice.selectionId = saved
+                    handleModelChange(CUSTOM_OPENAI)
+                }
+            })
+            val configure = DefaultActionGroup("Set $label", true)
+            models.forEach { model ->
+                configure.add(object : DumbAwareAction(model.displayName) {
+                    override fun actionPerformed(event: AnActionEvent) {
+                        prefs.setValue(key, model.selectionId)
+                    }
+                })
+            }
+            if (saved != null) configure.add(object : DumbAwareAction("Clear preset") {
+                override fun actionPerformed(event: AnActionEvent) {
+                    prefs.unsetValue(key)
+                }
+            })
+            presets.add(configure)
+        }
+        group.add(presets)
     }
 
     private fun createModelAction(model: ModelSelection): AnAction {

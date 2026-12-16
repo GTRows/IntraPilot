@@ -444,6 +444,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     private fun matchesSearchText(conversation: Conversation, searchText: String): Boolean {
+        if (HistoryFolders.label(conversation.id.toString()).contains(searchText, ignoreCase = true)) return true
         if (conversation.title?.contains(searchText, ignoreCase = true) == true) return true
         val name = conversation.projectPath?.let { ProjectPathUtils.extractProjectName(it) }
         if (name?.contains(searchText, ignoreCase = true) == true) return true

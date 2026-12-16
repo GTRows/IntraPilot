@@ -32,6 +32,7 @@ public class GeneralSettingsComponent {
       new JComboBox<>(GeneralSettingsState.ResponseLanguage.values());
   private final ActionLink modelServer;
   private final JPanel panel;
+  private final JBCheckBox desktopAlerts = new JBCheckBox(CodeGPTBundle.get("settings.sound.desktop"));
   private final EnumMap<PromptSound, JBCheckBox> sounds = new EnumMap<>(PromptSound.class);
 
   public GeneralSettingsComponent(GeneralSettings settings) {
@@ -53,6 +54,7 @@ public class GeneralSettingsComponent {
     addPage(form, "settings.navigation.usage", "settings.home.usageHelp", UsageConfigurable.class);
     addPage(form, "settings.advancedSettings.displayName", "settings.home.advancedHelp", AdvancedSettingsConfigurable.class);
 
+    desktopAlerts.setSelected(settings.getState().isDesktopAlerts());
     var soundPanel = new JPanel(new GridLayout(0, 2, 8, 2));
     for (var sound : PromptSound.values()) {
       String label = switch (sound) {
@@ -72,7 +74,7 @@ public class GeneralSettingsComponent {
       row.add(play, java.awt.BorderLayout.LINE_END);
       soundPanel.add(row);
     }
-    form.addVerticalGap(8).addComponent(section("settings.sound.title")).addComponent(soundPanel);
+    form.addVerticalGap(8).addComponent(section("settings.sound.title")).addComponent(soundPanel).addComponent(desktopAlerts);
     panel = form.addVerticalGap(8)
         .addComponent(section("settings.home.personalization"))
         .addLabeledComponent(CodeGPTBundle.get("settingsConfigurable.displayName.label"), displayNameField)
@@ -93,14 +95,16 @@ public class GeneralSettingsComponent {
   }
 
   boolean soundsModified(GeneralSettingsState state) {
-    return sounds.entrySet().stream().anyMatch(entry -> entry.getValue().isSelected() != entry.getKey().enabled(state));
+    return desktopAlerts.isSelected() != state.isDesktopAlerts() || sounds.entrySet().stream().anyMatch(entry -> entry.getValue().isSelected() != entry.getKey().enabled(state));
   }
 
   void resetSounds(GeneralSettingsState state) {
+    desktopAlerts.setSelected(state.isDesktopAlerts());
     sounds.forEach((sound, box) -> box.setSelected(sound.enabled(state)));
   }
 
   void applySounds(GeneralSettingsState state) {
+    state.setDesktopAlerts(desktopAlerts.isSelected());
     state.setCompletionSound(sounds.get(PromptSound.COMPLETE).isSelected());
     state.setQuestionSound(sounds.get(PromptSound.QUESTION).isSelected());
     state.setApprovalSound(sounds.get(PromptSound.APPROVAL).isSelected());

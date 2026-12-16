@@ -75,13 +75,13 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
     centerLayout.show(centerPanel, LANDING_CARD);
 
     initToolWindowPanel(project);
-    initializeEventListeners(project);
+    initializeEventListeners(project, parentDisposable);
     ApplicationManager.getApplication().getMessageBus().connect(parentDisposable)
         .subscribe(ChatFontSize.CHANGED, () -> ChatFontSize.refresh(this));
   }
 
-  private void initializeEventListeners(Project project) {
-    var messageBusConnection = project.getMessageBus().connect();
+  private void initializeEventListeners(Project project, Disposable parentDisposable) {
+    var messageBusConnection = project.getMessageBus().connect(parentDisposable);
     messageBusConnection.subscribe(AttachImageNotifier.IMAGE_ATTACHMENT_FILE_PATH_TOPIC,
         (AttachImageNotifier) filePath -> imageFileAttachmentNotification.show(
             Path.of(filePath).getFileName().toString(),

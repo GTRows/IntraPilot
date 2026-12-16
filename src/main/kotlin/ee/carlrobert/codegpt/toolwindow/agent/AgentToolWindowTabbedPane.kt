@@ -209,6 +209,8 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         return Optional.ofNullable(activeTabMapping[getTitleAt(selectedIndex)])
     }
 
+    internal fun openAgents() = activeTabMapping.toMap()
+
     fun selectSession(sessionId: String): Optional<AgentToolWindowTabPanel> {
         val title = tryFindTabTitle(sessionId).orElse(null) ?: return Optional.empty()
         val index = indexOfTab(title)

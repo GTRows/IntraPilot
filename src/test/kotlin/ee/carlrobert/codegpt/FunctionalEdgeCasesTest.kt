@@ -89,6 +89,7 @@ import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.PendingRunContinuation
 import ee.carlrobert.codegpt.agent.PendingRunContinuationFeature
+import ee.carlrobert.codegpt.agent.tools.SearchInternalTool
 import ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool
 import ee.carlrobert.codegpt.integrations.IntegrationConnection
 import ee.carlrobert.codegpt.integrations.IntegrationPolicy
@@ -925,6 +926,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
         services.add(fixtureModel)
         model.setModel(FeatureType.AGENT, fixtureModel.id, ServiceType.CUSTOM_OPENAI)
+        session.pinnedContext = "Fixture pin"
         val panel = AgentToolWindowTabPanel(project, session)
         try {
             fun buttons(code: String) = settingsComponents(panel).filterIsInstance<IconActionButton>()
@@ -961,10 +963,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertThat(input.currentPromptText()).isEqualTo("> duplicate\n\nCheck this.")
 
             val manager = project.service<AgentToolWindowContentManager>()
+            session.modelChoice.selectionId = fixtureModel.id
             buttons("BRANCH_PROMPT").first().click()
             val branched = awaitPromptBranch(manager, session.sessionId)
             assertThat(manager.getSession(branched.getSessionId())?.seededMessageHistory)
                 .containsExactly(first, firstResponse)
+            assertEquals(fixtureModel.id, branched.getAgentSession().modelChoice.selectionId)
+            assertEquals("Fixture pin", branched.getAgentSession().pinnedContext)
             val branchedId = branched.getSessionId()
 
             buttons("EDIT_PROMPT").last().click()
@@ -1105,6 +1110,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             panel.submitMessage(MessageWithContext("priority", pinnedContext = "PIN"))
             val original = pending()
             assertThat(original).hasSize(4)
+            links("Steer")[0].doClick(0)
+            assertTrue(original.first().steer)
+            links("Steer")[0].doClick(0)
+            assertFalse(original.first().steer)
             val stale = links("Stop and run")[0]
             links("Remove")[0].doClick(0)
             assertThat(pending()).containsExactlyElementsOf(original.drop(1))
@@ -1270,13 +1279,100 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testMonitorAndManualCompactionRetention() {
+        var nanos = 0L
+        val run = ee.carlrobert.codegpt.toolwindow.agent.AgentRunActivity { nanos }
+        run.begin()
+        run.child()
+        run.tool("fixture")
+        nanos = 2_000_000L
+        run.result("fixture")
+        run.output(50)
+        assertThat(run.summary("Approval", 120)).contains("Approval", "First text 2 ms", "1 tools (2 ms)", "120 context tokens")
+        run.finish("Completed")
+        nanos = 3_000_000L
+        assertThat(run.summary(null, 1)).startsWith("Completed  |  2 ms")
+        run.begin()
+        assertThat(run.summary(null, 0)).contains("0 tools", "0 subagents")
+        val messages = (1..5).flatMap { number ->
+            listOf(PromptMessage.User("prompt-$number", RequestMetaInfo.Empty),
+                PromptMessage.Assistant("text".repeat(100), ResponseMetaInfo.Empty))
+        }
+        val plan = ee.carlrobert.codegpt.agent.history.AgentContextCompaction.plan(messages, 4096, keepRecent = 3)
+        assertThat(plan!!.withSummary("Short summary")!!.drop(1)).containsExactlyElementsOf(messages.takeLast(6))
+    }
+
+    fun testChatEditBranchAndUnsavedPromptBoundaries() {
+        withConversations { service, _ ->
+            val source = service.startConversation(project, true)
+            val first = ee.carlrobert.codegpt.conversations.message.Message("first", "answer")
+            val second = ee.carlrobert.codegpt.conversations.message.Message("second", "next")
+            val failed = ee.carlrobert.codegpt.conversations.message.Message("failed")
+            source.addMessage(first)
+            source.addMessage(second)
+            val edited = service.draftBefore(source, second.id, -1).orElseThrow()
+            assertTrue(edited.isTemporary)
+            assertEquals(listOf("first"), edited.messages.map { it.prompt })
+            edited.messages.first().prompt = "changed"
+            assertEquals("first", source.messages.first().prompt)
+            assertEquals(2, service.branchAt(source, second.id).orElseThrow().messages.size)
+            assertEquals(1, service.draftBefore(source, failed.id, 1).orElseThrow().messages.size)
+            assertFalse(service.draftBefore(source, failed.id, -1).isPresent)
+            assertTrue(service.draftBefore(source, first.id, -1).orElseThrow().messages.isEmpty())
+        }
+    }
+
+    fun testQuestionDefaultAndInternalSearchApproval() {
+        val question = """{"header":"Scope","question":"Which one?","options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}"""
+        val events = object : AgentEvents {
+            override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+            var granted = false
+            var approvals = 0
+            override suspend fun checkToolAccess(request: ToolApprovalRequest): Boolean {
+                approvals++
+                assertEquals("SearchInternal", request.operation?.tool)
+                return granted
+            }
+        }
+        val hooks = HookManager(project, events)
+        val ask = AskUserQuestionTool(project.basePath.orEmpty(), "question", hooks, events)
+        val multi = question.dropLast(1) + ""","multiSelect":true}"""
+        val json = koogJsonSerializer.decodeJSONElementFromString("""{"questions":[$question,$multi]}""") as ai.koog.serialization.JSONObject
+        val args = ask.decodeArgs(json, koogJsonSerializer)
+        assertEquals(listOf(false, true), args.questions.map { it.multiSelect })
+        val connection = IntegrationConnection(enabled = true, searchSpace = true)
+        var calls = 0
+        val search = SearchInternalTool(project, "search", hooks, mapOf(IntegrationProvider.CONFLUENCE to connection)) {
+            provider, saved, query, repo ->
+            calls++
+            assertEquals(IntegrationProvider.CONFLUENCE, provider)
+            assertEquals(connection, saved)
+            assertEquals("guide", query)
+            assertEquals("", repo)
+            "Page 42"
+        }
+        val term = SearchInternalTool.Args("Confluence", "guide")
+        runBlocking {
+            search.execute(term.copy(query = "file:///outside"))
+            search.execute(term.copy(provider = "GitHub"))
+            assertEquals(0, events.approvals)
+            assertTrue(search.execute(term).contains("denied"))
+            assertEquals(0, calls)
+            events.granted = true
+            assertEquals("Page 42", search.execute(term))
+            assertEquals(1, calls)
+            assertEquals(2, events.approvals)
+        }
+    }
+
     fun testLocalPromptSoundChoicesAndDistinctTones() {
         val state = ee.carlrobert.codegpt.settings.GeneralSettings.getCurrentState()
         val original = PromptSound.entries.map { it.enabled(state) }
         val settings = GeneralSettingsConfigurable()
         val boxes = settingsComponents(requireNotNull(settings.createComponent()))
             .filterIsInstance<com.intellij.ui.components.JBCheckBox>().toList()
-        assertEquals(4, boxes.size)
+        assertEquals(5, boxes.size)
+        val desktop = state.isDesktopAlerts
         settings.reset()
         try {
             assertEquals(4, PromptSound.entries.map { it.samples().contentHashCode() }.distinct().size)
@@ -1288,13 +1384,16 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertEquals(PromptSound.COMPLETE, PromptSound.forAgentResult("done", queued = false))
             assertEquals(PromptSound.FAILURE, PromptSound.forAgentResult("Incomplete: test", queued = false))
             boxes[1].isSelected = !original[1]
+            boxes.last().isSelected = !desktop
             assertTrue(settings.isModified)
             settings.apply()
+            assertEquals(!desktop, state.isDesktopAlerts)
             assertEquals(original.mapIndexed { i, v -> if (i == 1) !v else v }, PromptSound.entries.map { it.enabled(state) })
             settings.reset()
             assertFalse(settings.isModified)
         } finally {
-            boxes.forEachIndexed { index, box -> box.isSelected = original[index] }
+            boxes.take(4).forEachIndexed { index, box -> box.isSelected = original[index] }
+            boxes.last().isSelected = desktop
             settings.apply()
         }
     }
@@ -3430,6 +3529,66 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertFalse(result.truncated)
         val bad = runBlocking { tool.execute(ReadTool.Args(file.name, 3504, 1)) } as ReadTool.Result.Error
         assertThat(bad.error).contains("UTF-8")
+    }
+
+    fun testSelectedUndoAndLocalHistoryLabels() {
+        val folders = ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
+        val id = java.util.UUID.randomUUID().toString()
+        try {
+            assertTrue(folders.assign(id, "  Feature  "))
+            assertEquals("[Feature] Details", folders.title(id, "Details"))
+            assertFalse(folders.assign(id, "<html>"))
+            assertEquals("Feature", folders.label(id))
+            assertTrue(folders.assign(id, ""))
+            assertEquals("Details", folders.title(id, "Details"))
+        } finally {
+            folders.clear(id)
+        }
+
+        val root = useSearchContentRoot()
+        val rollback = RollbackService.getInstance(project)
+        val runId = rollback.startSession("nested-preview")
+        try {
+            for (name in listOf("one.md", "two.md")) {
+                assertThat(nestedWrite(name) { true }).isInstanceOf(WriteTool.Result.Success::class.java)
+            }
+        } finally {
+            rollback.finishRun(runId)
+        }
+        val diffs = rollback.getRunDiffs(runId)
+        assertEquals(2, diffs.size)
+        fun undo(item: ee.carlrobert.codegpt.agent.rollback.RollbackDiffData) =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { rollback.rollbackSelection(runId, listOf(item)) }
+            })
+        assertThat(undo(diffs.first().copy(afterText = "stale"))).isInstanceOf(RollbackResult.Failure::class.java)
+        assertTrue(Files.exists(root.resolve("one.md")))
+        assertThat(undo(diffs.first())).isInstanceOf(RollbackResult.Success::class.java)
+        assertFalse(Files.exists(root.resolve("one.md")))
+        assertTrue(Files.exists(root.resolve("two.md")))
+        assertEquals(listOf(diffs.last()), rollback.getRunDiffs(runId))
+        assertThat(undo(diffs.last())).isInstanceOf(RollbackResult.Success::class.java)
+    }
+
+    fun testRecentPageInvalidationAndCloseCleanup() {
+        val file = addSearchFile(useSearchContentRoot(), "CacheSample.txt", "Original")
+        myFixture.openFileInEditor(file)
+        val doc = myFixture.editor.document
+        val tool = ReadTool(project, "cache-fixture", HookManager(project))
+        fun page() = runBlocking { tool.execute(ReadTool.Args(file.path, 1, 2)) } as ReadTool.Result.Success
+        val one = page()
+        assertSame(one, page())
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { doc.setText("Changed") }
+        assertThat(page().content).contains("Changed").doesNotContain("Original")
+        val rollback = RollbackService.getInstance(project)
+        val left = rollback.startSession("left-test")
+        rollback.startSession("right-test")
+        rollback.releaseSession("left-test")
+        assertNull(rollback.finishRun(left))
+        val active = rollback.javaClass.getDeclaredField("activeRunsBySession").apply { isAccessible = true }
+            .get(rollback) as Map<*, *>
+        assertTrue("right-test" in active && "left-test" !in active)
+        rollback.releaseSession("right-test")
     }
 
     fun testReadPagesLargeRangesWithoutSkippingLines() {

@@ -130,6 +130,26 @@ public final class ConversationService {
     return conversation;
   }
 
+  public synchronized Optional<Conversation> draftBefore(
+      Conversation source, UUID messageId, int submittedAfter) {
+    var messages = source.getMessages();
+    int end = submittedAfter;
+    for (int index = 0; index < messages.size(); index++) {
+      if (messageId.equals(messages.get(index).getId())) {
+        end = index;
+        break;
+      }
+    }
+    if (end < 0 || end > messages.size()) {
+      return Optional.empty();
+    }
+    var draft = createConversation();
+    draft.setProjectPath(source.getProjectPath());
+    draft.setTemporary(source.isTemporary());
+    draft.setMessages(messages.subList(0, end).stream().map(Message::copyForBranch).toList());
+    return Optional.of(draft);
+  }
+
   public synchronized Optional<Conversation> branchAt(Conversation source, UUID messageId) {
     var messages = source.getMessages();
     for (int index = 0; index < messages.size(); index++) {
@@ -174,6 +194,7 @@ public final class ConversationService {
   public synchronized void deleteConversation(Conversation conversation) {
     var id = conversation.getId();
     conversationState.rememberDeletion(id);
+    ee.carlrobert.codegpt.toolwindow.history.HistoryFolders.clear(id.toString());
     conversationState.conversations.removeIf(item -> item.getId().equals(id));
     clearCurrentIfMatches(id);
   }

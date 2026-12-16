@@ -34,6 +34,7 @@ interface AgentEvents {
     fun onRetry(attempt: Int, maxAttempts: Int) {}
     fun onRetrySucceeded() {}
     fun onRunCheckpointUpdated(runMessageId: UUID, ref: CheckpointRef?) {}
+    fun onSteeringAccepted() {}
     fun onQueuedMessagesResolved(message: MessageWithContext? = null)
     fun onTokenUsageAvailable(tokenUsage: Long) {}
     fun onUsageAvailable(event: AgentUsageEvent) {

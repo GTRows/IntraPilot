@@ -22,5 +22,9 @@ class MessageWithContext(
     val id: UUID = UUID.randomUUID()
 
     @Transient
+    @Volatile
+    internal var steer = false
+
+    @Transient
     internal var submittedLinks: List<ee.carlrobert.codegpt.integrations.IntegrationLink> = emptyList()
 }

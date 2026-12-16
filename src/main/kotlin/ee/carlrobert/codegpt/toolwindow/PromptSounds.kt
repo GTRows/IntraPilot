@@ -27,8 +27,20 @@ enum class PromptSound(private vararg val notes: Int) {
 
     fun notifyUser() {
         val app = ApplicationManager.getApplication()
-        if (app.isDisposed || app.isHeadlessEnvironment || !enabled(GeneralSettings.getCurrentState())) return
-        preview()
+        if (app.isDisposed || app.isHeadlessEnvironment) return
+        val settings = GeneralSettings.getCurrentState()
+        if (settings.isDesktopAlerts && !app.isActive) app.invokeLater {
+            if (!app.isDisposed && !app.isActive) {
+                val title = when (this) {
+                    COMPLETE -> "Prompt completed"
+                    QUESTION -> "Question waiting"
+                    APPROVAL -> "Approval waiting"
+                    FAILURE -> "Prompt failed"
+                }
+                com.intellij.ui.SystemNotifications.getInstance().notify("IntraPilot", "IntraPilot", title)
+            }
+        }
+        if (enabled(settings)) preview()
     }
 
     fun preview() {

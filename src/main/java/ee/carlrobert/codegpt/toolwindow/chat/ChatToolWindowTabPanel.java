@@ -497,7 +497,7 @@ public class ChatToolWindowTabPanel implements Disposable {
     panel.addCopyAction(() -> CopyAction.copyToClipboard(message.getPrompt()));
     panel.addReloadAction(() -> reloadMessage(callParameters, panel));
     panel.addDeleteAction(() -> removeMessage(message.getId(), conversation));
-    panel.addBranchAction(() -> branchFromMessage(message), () -> canBranchFromMessage(message));
+    addPromptActions(panel, message, conversation.getMessages().size());
     return panel;
   }
 
@@ -551,13 +551,39 @@ public class ChatToolWindowTabPanel implements Disposable {
     }
   }
 
-  private boolean canBranchFromMessage(Message message) {
-    return conversation.getMessages().stream().anyMatch(item -> item.getId().equals(message.getId()));
+  private void addPromptActions(UserMessagePanel panel, Message message, int submittedAfter) {
+    panel.addEditPromptAction(() -> branchFromMessage(message, submittedAfter, true));
+    panel.addBranchAction(() -> branchFromMessage(message, submittedAfter, false), () -> true);
   }
 
-  private void branchFromMessage(Message message) {
-    conversationService.branchAt(conversation, message.getId()).ifPresent(
-        project.getService(ChatToolWindowContentManager.class)::displayConversation);
+  private void branchFromMessage(Message message, int submittedAfter, boolean edit) {
+    var manager = project.getService(ChatToolWindowContentManager.class);
+    manager.displayChatTab();
+    var host = manager.tryFindChatToolWindowPanel();
+    if (host.isEmpty()) {
+      return;
+    }
+    var branch = edit || message.getResponse() == null || message.getResponse().isBlank()
+        ? java.util.Optional.<Conversation>empty()
+        : conversationService.branchAt(conversation, message.getId());
+    boolean draft = branch.isEmpty();
+    if (draft) {
+      branch = conversationService.draftBefore(conversation, message.getId(), submittedAfter);
+    }
+    if (branch.isEmpty()) {
+      OverlayUtil.showNotification("The selected message is no longer available.",
+          com.intellij.notification.NotificationType.WARNING);
+      return;
+    }
+    var initial = new ToolWindowInitialState(branch.get(), List.of(), userInputPanel.getChatMode(),
+        captureModelSelectionId());
+    var next = host.get().createAndSelectConversationTab(initial);
+    next.restoreDraftState(initial);
+    if (draft) {
+      next.userInputPanel.setTextAndFocus(message.getPrompt());
+    } else {
+      next.requestFocusForTextArea();
+    }
   }
 
   private void removeMessage(UUID messageId, Conversation conversation) {
@@ -799,7 +825,7 @@ public class ChatToolWindowTabPanel implements Disposable {
             .build(),
         userMessagePanel));
     userMessagePanel.addDeleteAction(() -> removeMessage(message.getId(), conversation));
-    userMessagePanel.addBranchAction(() -> branchFromMessage(message), () -> canBranchFromMessage(message));
+    addPromptActions(userMessagePanel, message, -1);
     return userMessagePanel;
   }
 

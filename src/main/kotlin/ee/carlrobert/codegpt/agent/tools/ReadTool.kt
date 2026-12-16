@@ -227,6 +227,15 @@ class ReadTool(
             }
         }
 
+    private data class RecentPage(
+        val document: java.lang.ref.WeakReference<com.intellij.openapi.editor.Document>,
+        val stamp: Long,
+        val args: Args,
+        val result: java.lang.ref.WeakReference<Result.Success>
+    )
+
+    @Volatile private var recentPage: RecentPage? = null
+
     private fun readPage(
         access: ProjectFileAccess,
         path: Path,
@@ -239,12 +248,19 @@ class ReadTool(
         val document = file?.let { FileDocumentManager.getInstance().getCachedDocument(it) }
         if (document != null) {
             require(document.textLength <= ProjectFileAccess.MAX_BYTES) { "File is too large" }
+            checkCancelled()
+            recentPage?.takeIf { it.args == args && it.document.get() === document &&
+                it.stamp == document.modificationStamp }?.result?.get()?.takeIf { it.fileType == fileType }
+                ?.let { return@readChecked it }
             val lines = (start until document.lineCount).asSequence().map { index ->
                 val from = document.getLineStartOffset(index)
                 val to = minOf(from + 2000, document.getLineEndOffset(index))
                 document.getText(TextRange(from, to))
             }
-            return@readChecked formatPage(args, fileType, start, lines.iterator(), checkCancelled)
+            return@readChecked formatPage(args, fileType, start, lines.iterator(), checkCancelled).also {
+                recentPage = RecentPage(java.lang.ref.WeakReference(document), document.modificationStamp,
+                    args, java.lang.ref.WeakReference(it))
+            }
         }
 
         val charset = ProjectFileAccess.fileCharset(project, file)

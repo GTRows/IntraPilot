@@ -187,11 +187,11 @@ internal class SingleRunStrategyProvider(
                     }
 
                     val queuedMessages = synchronized(pendingMessageQueue) {
-                        // Only internal context (e.g. an approved Skill) belongs to this run.
-                        pendingMessageQueue.filterNot { it.uiVisible }.also {
-                            pendingMessageQueue.removeIf { message -> !message.uiVisible }
+                        pendingMessageQueue.filter { !it.uiVisible || it.steer }.also {
+                            pendingMessageQueue.removeIf { message -> !message.uiVisible || message.steer }
                         }
                     }
+                    if (queuedMessages.any { it.steer }) events.onSteeringAccepted()
                     if (queuedMessages.isNotEmpty()) {
                         progress.newInput()
                         queuedMessages.forEach {

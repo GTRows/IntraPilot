@@ -17,6 +17,16 @@ public class GeneralSettingsState {
   private int chatFontSizeOffset;
   private ResponseLanguage responseLanguage = ResponseLanguage.ENGLISH;
 
+  private boolean desktopAlerts;
+
+  public boolean isDesktopAlerts() {
+    return desktopAlerts;
+  }
+
+  public void setDesktopAlerts(boolean enabled) {
+    desktopAlerts = enabled;
+  }
+
   private boolean completionSound = true;
 
   public boolean isCompletionSound() {

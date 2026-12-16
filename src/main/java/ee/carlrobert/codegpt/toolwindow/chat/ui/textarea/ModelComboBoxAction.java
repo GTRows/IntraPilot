@@ -57,7 +57,7 @@ public class ModelComboBoxAction extends ComboBoxAction {
       List<ServiceType> availableProviders,
       boolean showConfigureModels,
       FeatureType featureType) {
-    this(onModelChange, selectedProvider, availableProviders, showConfigureModels, featureType, null);
+    this(onModelChange, selectedProvider, availableProviders, showConfigureModels, featureType, null, null);
   }
 
   public ModelComboBoxAction(
@@ -66,7 +66,8 @@ public class ModelComboBoxAction extends ComboBoxAction {
       List<ServiceType> availableProviders,
       boolean showConfigureModels,
       FeatureType featureType,
-      @Nullable SessionModelChoice tabChoice) {
+      @Nullable SessionModelChoice tabChoice,
+      @Nullable com.intellij.openapi.Disposable owner) {
     this.onModelChange = onModelChange;
     this.availableProviders = availableProviders;
     this.showConfigureModels = showConfigureModels;
@@ -75,7 +76,8 @@ public class ModelComboBoxAction extends ComboBoxAction {
     setSmallVariant(true);
     updateTemplatePresentation(selectedProvider);
 
-    var messageBus = ApplicationManager.getApplication().getMessageBus().connect();
+    if (owner == null) return;
+    var messageBus = ApplicationManager.getApplication().getMessageBus().connect(owner);
     messageBus.subscribe(
         ModelChangeNotifier.getTopic(),
         new ModelChangeNotifierAdapter() {

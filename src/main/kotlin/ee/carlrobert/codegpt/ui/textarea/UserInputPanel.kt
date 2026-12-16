@@ -774,7 +774,8 @@ class UserInputPanel @JvmOverloads constructor(
                 availableProviders,
                 true,
                 featureType,
-                chatModelChoice
+                chatModelChoice,
+                parentDisposable
             ).createCustomComponent(ActionPlaces.UNKNOWN)
         }.apply {
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)

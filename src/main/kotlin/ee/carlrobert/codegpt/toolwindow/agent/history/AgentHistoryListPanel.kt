@@ -2,6 +2,7 @@
 
 package ee.carlrobert.codegpt.toolwindow.agent.history
 
+import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
 import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.SearchTextField
@@ -217,6 +218,11 @@ class AgentHistoryListPanel(
         menu.add(JMenuItem(if (thread.pinned) "Unpin" else "Pin").apply {
             addActionListener { onPin?.invoke(thread) }
         })
+        menu.add(JMenuItem("Set folder...").apply {
+            addActionListener {
+                if (HistoryFolders.choose(anchor, thread.agentId)) historyList.repaint()
+            }
+        })
         menu.add(JMenuItem("Archive").apply {
             addActionListener { onArchive?.invoke(thread) }
         })
@@ -423,7 +429,7 @@ class AgentHistoryListPanel(
             cellHasFocus: Boolean
         ): Component {
             titleLabel.text =
-                ellipsize(value.title.ifBlank { "Recovered ${value.agentId.take(8)}" }, 44)
+                ellipsize(HistoryFolders.title(value.agentId, value.title.ifBlank { "Recovered ${value.agentId.take(8)}" }), 44)
             previewLabel.text = ellipsize(
                 value.preview.ifBlank { "No assistant response in checkpoint" },
                 56
@@ -447,7 +453,7 @@ class AgentHistoryListPanel(
 private fun formatTimestamp(raw: String): String {
     return runCatching {
         val instant = Instant.parse(raw)
-        instant.atZone(ZoneId.systemDefault()).format(AgentHistoryListPanel.TIMESTAMP_FORMAT)
+        ee.carlrobert.codegpt.toolwindow.history.historyDateLabel(instant.atZone(ZoneId.systemDefault()).toLocalDateTime(), AgentHistoryListPanel.TIMESTAMP_FORMAT)
     }.getOrElse { raw }
 }
 

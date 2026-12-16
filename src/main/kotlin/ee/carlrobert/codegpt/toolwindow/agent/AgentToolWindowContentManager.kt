@@ -26,16 +26,17 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     private val autoApprovedSessions = mutableSetOf<String>()
     private val tabbedPane = AgentToolWindowTabbedPane(project)
 
-    fun initializeTabbedPane(): AgentToolWindowTabbedPane {
-        project.messageBus.connect()
+    init {
+        project.messageBus.connect(this)
             .subscribe(AgentTabTitleNotifier.AGENT_TAB_TITLE_TOPIC, object : AgentTabTitleNotifier {
                 override fun updateTabTitle(sessionId: String, title: String) {
                     renameTab(sessionId, title)
                 }
             })
 
-        return tabbedPane
     }
+
+    fun initializeTabbedPane(): AgentToolWindowTabbedPane = tabbedPane
 
     @JvmOverloads
     fun createNewAgentTab(select: Boolean = true, temporary: Boolean = false): AgentToolWindowTabPanel {

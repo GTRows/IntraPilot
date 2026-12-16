@@ -69,6 +69,8 @@ class AgentService(private val project: Project) {
         val usesResponsesApi: Boolean,
         val responseLanguage: ResponseLanguage,
         val internalLinkRead: Boolean,
+        val searchSources: Map<ee.carlrobert.codegpt.integrations.IntegrationProvider,
+            ee.carlrobert.codegpt.integrations.IntegrationConnection>,
         val reviewRequests: Boolean,
     )
 
@@ -174,7 +176,25 @@ class AgentService(private val project: Project) {
         compactedContexts.remove(sessionId)
     }
 
-    internal suspend fun compactContext(sessionId: String): Boolean {
+    internal fun toggleSteering(sessionId: String, id: UUID): Boolean {
+        val queue = pendingMessages[sessionId] ?: return false
+        synchronized(queue) {
+            val message = queue.firstOrNull { it.id == id && it.uiVisible } ?: return false
+            if (sessionJobs[sessionId]?.isActive != true || message.submittedLinks.isNotEmpty()) return false
+            message.steer = !message.steer
+            return true
+        }
+    }
+
+    internal suspend fun contextCounts(sessionId: String): Pair<Int, Long> {
+        val session = project.service<AgentToolWindowContentManager>().getSession(sessionId)
+            ?: return 0 to 0L
+        val messages = compactedContexts[sessionId] ?: getCheckpoint(sessionId)?.messageHistory
+            ?: session.seededMessageHistory.orEmpty()
+        return messages.size to messages.sumOf { it.content.length.toLong() }
+    }
+
+    internal suspend fun compactContext(sessionId: String, keepRecent: Int = 2): Boolean {
         val job = currentCoroutineContext().job
         check(!isSessionRunning(sessionId) && compactionJobs.putIfAbsent(sessionId, job) == null)
         try {
@@ -188,7 +208,7 @@ class AgentService(private val project: Project) {
             val pinned = session.pinnedContext
             val effectiveHistory = if (pinned == null) history else
                 ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(history, pinned)
-            val plan = AgentContextCompaction.plan(effectiveHistory, (available - 512L).coerceIn(0L, 24_000L).toInt())
+            val plan = AgentContextCompaction.plan(effectiveHistory, (available - 512L).coerceIn(0L, 24_000L).toInt(), keepRecent = keepRecent)
                 ?: return false
             currentCoroutineContext().ensureActive()
             val executor = AgentFactory.createExecutor(selection.provider, selection = selection)
@@ -468,6 +488,7 @@ class AgentService(private val project: Project) {
             maxOutputTokens = model.maxOutputTokens,
             usesResponsesApi = model.supports(LLMCapability.OpenAIEndpoint.Responses),
             responseLanguage = GeneralSettings.getCurrentState().responseLanguage,
+            searchSources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources(),
             internalLinkRead = ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled(),
             reviewRequests = ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()
         )

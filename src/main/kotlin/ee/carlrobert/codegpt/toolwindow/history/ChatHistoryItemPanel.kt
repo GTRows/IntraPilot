@@ -46,6 +46,7 @@ class ChatHistoryItemPanel(
     }
 
     private val deleteButton: JButton = createDeleteButton()
+    private val titleLabel = createTitleLabel()
     private val historyActions = JButton(AllIcons.General.GearPlain).apply {
         toolTipText = CodeGPTBundle.get("ui.history.conversationActions")
         accessibleContext.accessibleName = toolTipText
@@ -53,6 +54,15 @@ class ChatHistoryItemPanel(
             JPopupMenu().apply {
                 add(JMenuItem(if (conversation.isPinned) "Unpin" else "Pin").apply {
                     addActionListener { onPinClicked() }
+                })
+                add(JMenuItem("Set folder...").apply {
+                    addActionListener {
+                        val id = conversation.id.toString()
+                        if (HistoryFolders.choose(this@ChatHistoryItemPanel, id)) {
+                            titleLabel.text = HistoryFolders.title(id, getConversationDisplayTitle())
+                            titleLabel.toolTipText = titleLabel.text
+                        }
+                    }
                 })
                 add(JMenuItem("Archive").apply {
                     addActionListener { onArchiveClicked() }
@@ -195,7 +205,7 @@ class ChatHistoryItemPanel(
         return BorderLayoutPanel().apply {
             isOpaque = false
             border = JBUI.Borders.empty(2, 0, 2, 0)
-            addToCenter(createTitleLabel())
+            addToCenter(titleLabel)
             addToRight(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(3), 0)).apply {
                 isOpaque = false
                 add(historyActions)
@@ -252,7 +262,7 @@ class ChatHistoryItemPanel(
     }
 
     private fun createTitleLabel(): JBLabel {
-        return JBLabel(getConversationDisplayTitle()).apply {
+        return JBLabel(HistoryFolders.title(conversation.id.toString(), getConversationDisplayTitle())).apply {
             font = JBFont.label().deriveFont(14f).asBold()
             foreground = UIUtil.getLabelForeground()
             minimumSize = Dimension(0, preferredSize.height)
@@ -296,6 +306,20 @@ class ChatHistoryItemPanel(
     }
 
     private fun formatDate(): String {
-        return conversation.updatedOn.format(DATE_FORMATTER)
+        return historyDateLabel(conversation.updatedOn, DATE_FORMATTER)
     }
+}
+internal fun historyDateLabel(
+    time: java.time.LocalDateTime,
+    fallback: DateTimeFormatter,
+    today: java.time.LocalDate = java.time.LocalDate.now()
+): String {
+    val day = time.toLocalDate()
+    val prefix = when {
+        day == today -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        day.isBefore(today) && day >= today.minusDays(7) -> "Last 7 days, " + time.format(DateTimeFormatter.ofPattern("EEE"))
+        else -> return time.format(fallback)
+    }
+    return prefix + time.format(DateTimeFormatter.ofPattern(", HH:mm"))
 }

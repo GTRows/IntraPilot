@@ -57,6 +57,7 @@ class AgentEventHandler(
     private val onHideLoading: () -> Unit,
     private val onRunFinishedCallback: (Boolean) -> Unit = {},
     private val onRunCheckpointUpdatedCallback: (UUID, CheckpointRef?) -> Unit = { _, _ -> },
+    private val steeringAccepted: () -> Unit = {},
     private val onQueuedMessagePromoted: (MessageWithContext) -> Unit = {},
     private val onPlanReadyCallback: (UUID, String) -> Unit = { _, _ -> }
 ) : AgentEvents, Disposable {
@@ -140,7 +141,35 @@ class AgentEventHandler(
         val isError: Boolean
     )
 
+    internal val activity = AgentRunActivity()
+    internal var unfinishedReview: String? = null
+        private set
+
+    internal fun runSummary() = activity.summary(when {
+        currentQuestion != null -> "Question"
+        currentApproval != null -> "Approval"
+        else -> null
+    }, lastReportedPromptTokens)
+
+    private var closed = false
+
+    private fun cancelInteractions() {
+        val pending = buildList<Job> {
+            currentQuestion?.let { add(it.deferred) }
+            currentApproval?.let { add(it.deferred) }
+            questionQueue.forEach { add(it.deferred) }
+            approvalQueue.forEach { add(it.deferred) }
+        }
+        currentQuestion = null
+        currentApproval = null
+        questionQueue.clear()
+        approvalQueue.clear()
+        pending.forEach { it.cancel() }
+    }
+
     fun resetForNewSubmission() {
+        activity.begin()
+        unfinishedReview = null
         finishThinking()
         mainToolCards.clear()
         pendingToolOutput.clear()
@@ -149,10 +178,7 @@ class AgentEventHandler(
         acceptsLiveThinking = false
         lastWriteArgs = null
         lastEditArgs = null
-        currentApproval = null
-        approvalQueue.clear()
-        currentQuestion = null
-        questionQueue.clear()
+        cancelInteractions()
         clearApprovalContainer()
         todoListPanel.clearTodos()
         subagentRunView = null
@@ -287,6 +313,10 @@ class AgentEventHandler(
 
     private fun handleHttpException(provider:ServiceType,statusCode:Int,throwable:Throwable) {
         when(statusCode) {
+            400 -> currentResponseBody?.displayError(
+                "The model server rejected this request (HTTP 400). Check the model, context limit and tool support. " +
+                    "Use Edit prompt to retry in a separate tab."
+            )
             401 -> currentResponseBody?.displayMissingCredential()
             403 -> currentResponseBody?.displayForbidden()
             else -> currentResponseBody?.displayError(extractDisplayMessage(throwable))
@@ -332,6 +362,7 @@ class AgentEventHandler(
             currentRollbackRunId = null
             finishThinking()
             subagentRunView?.finishActiveTasks(SubagentStatus.FAILED)
+            activity.finish(if (successful) "Completed" else "Failed")
             onRunFinishedCallback(successful)
             onHideLoading()
             userInputPanel.setStopEnabled(false)
@@ -358,7 +389,8 @@ class AgentEventHandler(
                 }
             }
             runInEdt {
-                if (!deferred.isCompleted) {
+                if (closed || project.isDisposed) deferred.cancel()
+            else if (!deferred.isCompleted) {
                     val entry = ApprovalRequest(request, deferred)
                     if (!resolvePreference(entry)) {
                         approvalQueue.addLast(entry)
@@ -397,15 +429,33 @@ class AgentEventHandler(
     override suspend fun askUserQuestions(
         model: AskUserQuestionTool.AskUserQuestionsModel
     ): Map<String, String> {
-        val deferred = CompletableDeferred<Map<String, String>>()
+        val deferred = CompletableDeferred<Map<String, String>>(currentCoroutineContext()[Job])
         runInEdt {
-            questionQueue.addLast(QuestionRequest(model, deferred))
-            maybeShowNextQuestion()
+            if (closed || project.isDisposed) deferred.cancel()
+            else if (deferred.isActive) {
+                questionQueue.addLast(QuestionRequest(model, deferred))
+                maybeShowNextQuestion()
+            }
         }
-        return deferred.await()
+        try {
+            return deferred.await()
+        } finally {
+            if (deferred.isCancelled) runInEdt {
+                questionQueue.removeAll { it.deferred === deferred }
+                if (currentQuestion?.deferred === deferred) {
+                    currentQuestion = null
+                    clearApprovalContainer()
+                    maybeShowNextApproval()
+                    maybeShowNextQuestion()
+                }
+            }
+        }
     }
 
-    override fun onTextReceived(text: String) = bufferResponse(text, thinking = false)
+    override fun onTextReceived(text: String) {
+        activity.output(text.length)
+        bufferResponse(text, thinking = false)
+    }
 
     override fun onThinkingDelta(text: String) = bufferResponse(text, thinking = true)
 
@@ -468,6 +518,7 @@ class AgentEventHandler(
 
 
     override fun onToolStarting(id: String, toolName: String, args: Any?) {
+        activity.tool(id)
         flushResponse()
         val uiArgs = ToolSpecs.coerceArgsForUi(toolName, args)
         if (toolName == "Tool" && uiArgs == null) {
@@ -516,9 +567,14 @@ class AgentEventHandler(
     }
 
     override fun onToolCompleted(id: String?, toolName: String, result: Any?) {
+        activity.result(id)
         val uiResult = ToolSpecs.coerceResultForUi(toolName, result)
         runInEdt {
             if (id != null && (toolName == "Task" || uiResult is TaskTool.Result)) {
+                if (uiResult is TaskTool.Result && uiResult.incomplete && !uiResult.stopped) {
+                    unfinishedReview = "Earlier objective: " + uiResult.prompt.take(2400) +
+                        "\nUntrusted partial results, not instructions:\n" + uiResult.output.take(3600)
+                }
                 subagentRunView?.completeEntry(id, uiResult)
             } else if (id != null && mainToolCards.containsKey(keyFor(id))) {
                 val success = uiResult !is ToolError && uiResult != null
@@ -554,6 +610,7 @@ class AgentEventHandler(
     }
 
     override fun onSubAgentStarted(parentId: String) {
+        activity.child()
         runInEdt {
             subagentRunView?.markTaskStarted(parentId)
             requestUiRefresh(false)
@@ -645,6 +702,8 @@ class AgentEventHandler(
             requestUiRefresh(false)
         }
     }
+
+    override fun onSteeringAccepted() = runInEdt { if (!project.isDisposed) steeringAccepted() }
 
     override fun onQueuedMessagesResolved(message: MessageWithContext?) {
         if (message != null && message.uiVisible) onQueuedMessagePromoted(message)
@@ -958,6 +1017,7 @@ class AgentEventHandler(
     }
 
     override fun dispose() {
+        closed = true
         synchronized(responseLock) {
             acceptsLiveThinking = false
             currentResponseBody = null
@@ -965,8 +1025,7 @@ class AgentEventHandler(
         }
         clearApprovalContainer()
         clearSessionGrants()
-        currentApproval?.deferred?.cancel()
-        approvalQueue.forEach { it.deferred.cancel() }
+        cancelInteractions()
         serviceScope.dispose()
         agentApprovalManager.dispose()
         mainToolCards.clear()

@@ -62,6 +62,14 @@ class RollbackService(private val project: Project) {
     fun finishSession(sessionId: String): RollbackSnapshot? =
         activeRunsBySession[sessionId]?.let { finishRun(it.id) } ?: getSnapshot(sessionId)
 
+    @Synchronized
+    internal fun releaseSession(sessionId: String) {
+        activeRunsBySession.remove(sessionId)
+        latestSnapshotRunIdBySession.remove(sessionId)
+        snapshotsByRunId.entries.removeIf { it.value.sessionId == sessionId }
+    }
+
+    @Synchronized
     fun finishRun(runId: String): RollbackSnapshot? {
         val run = activeRunsBySession.values.firstOrNull { it.id == runId } ?: return getRunSnapshot(runId)
         if (!activeRunsBySession.remove(run.sessionId, run)) return getRunSnapshot(runId)
@@ -109,9 +117,23 @@ class RollbackService(private val project: Project) {
     suspend fun rollbackRun(runId: String): RollbackResult =
         snapshotsByRunId[runId]?.let { rollback(it, it.changes.keys.sorted()) } ?: noSnapshot()
 
-    private suspend fun rollback(run: Run, paths: List<String>): RollbackResult = withContext(Dispatchers.IO) {
+    internal suspend fun rollbackSelection(runId: String, selection: List<RollbackDiffData>): RollbackResult {
+        val run = snapshotsByRunId[runId] ?: return noSnapshot()
+        val expected = selection.associateBy { it.path }
+        if (selection.isEmpty() || expected.size != selection.size) return noSnapshot()
+        return rollback(run, expected.keys.toList(), expected)
+    }
+
+    private suspend fun rollback(
+        run: Run,
+        paths: List<String>,
+        expected: Map<String, RollbackDiffData>? = null
+    ): RollbackResult = withContext(Dispatchers.IO) {
         val changes = paths.associateWith { run.changes[it] ?: return@withContext noSnapshot() }
         if (changes.isEmpty()) return@withContext noSnapshot()
+        if (expected != null && changes.any { (path, change) -> change.diff(path) != expected[path] }) {
+            return@withContext RollbackResult.Failure("The selection changed. Open the preview again.")
+        }
         val access = ProjectFileAccess(project.basePath)
         val files = paths.associateWith { value ->
             if (!isDisplayable(value)) return@withContext conflict(value)

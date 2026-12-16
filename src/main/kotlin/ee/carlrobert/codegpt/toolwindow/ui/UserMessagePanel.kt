@@ -110,6 +110,16 @@ class UserMessagePanel @JvmOverloads constructor(
         )
     }
 
+    fun addEditPromptAction(edit: Runnable) {
+        addHeaderRightComponent(JButton(Actions.Edit).apply {
+            toolTipText = CodeGPTBundle.get("ui.agent.editPrompt")
+            accessibleContext.accessibleName = toolTipText
+            border = JBUI.Borders.empty(1)
+            isContentAreaFilled = false
+            addActionListener { edit.run() }
+        })
+    }
+
     fun addBranchAction(onBranch: Runnable, canBranch: BooleanSupplier) {
         addHeaderRightComponent(JButton(Actions.Copy).apply {
             toolTipText = CodeGPTBundle.get("ui.agent.branchInNewChat")
