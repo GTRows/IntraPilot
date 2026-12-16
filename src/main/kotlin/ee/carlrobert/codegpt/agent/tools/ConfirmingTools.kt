@@ -55,23 +55,29 @@ class ConfirmingEditTool(
     description = delegate.descriptor.description
 ) {
 
+    override fun encodeResultToString(result: EditTool.Result, serializer: ai.koog.serialization.JSONSerializer): String =
+        if (result is EditTool.Result.Error) result.error else delegate.encodeResultToString(result, serializer)
+
     override suspend fun execute(args: EditTool.Args): EditTool.Result {
-        val mutation = try { delegate.prepareApproval(args) } catch (cancelled: CancellationException) {
+        val plan = try { delegate.prepareApproval(args) } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            return EditTool.Result.Error(args.filePath, error.message ?: "File approval preparation failed")
+            return EditTool.Result.Error(args.filePath, EditTool.failure(error))
         }
+        val mutation = plan.mutation
+        val match = plan.match
         val details = fileApprovalDetails(ToolApprovalType.EDIT, mutation.path.toString(),
-            mutation.before, mutation.after, args.shortDescription,
-            ProjectFileAccess.normalizeText(args.oldString), ProjectFileAccess.normalizeText(args.newString), args.replaceAll)
+            mutation.before, mutation.after,
+            if (match.adjusted) "Review matched lines and indentation. " + args.shortDescription else args.shortDescription,
+            match.old, match.replacement, args.replaceAll, adjustedEdit = match.adjusted)
         val ok = approve("Edit", details)
         if (!ok) {
             return EditTool.Result.Error(
                 filePath = args.filePath,
-                error = "User rejected edit operation"
+                error = EditTool.Issue.REJECTED.hint
             )
         }
         currentCoroutineContext().ensureActive()
-        return delegate.executeApproved(args, mutation)
+        return delegate.executeApproved(args, plan)
     }
 }

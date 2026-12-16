@@ -48,7 +48,9 @@ class EditTool(
         - replace_all: If true, replaces ALL occurrences. If false, replaces only the first occurrence
 
         Important notes:
-        - Always verify the old_string matches exactly before attempting edits
+        - Copy current text exactly, including tabs. Omit Read line numbers and their separator.
+        - Prefer a short unique fragment. On a mismatch, correct the fragment using the latest Read.
+        - Never repeat the same failed edit or use Write to bypass a mismatch.
         - Use replace_all=true for global replacements
         - The file must exist and be writable
         - Binary files are not supported
@@ -61,8 +63,107 @@ class EditTool(
     sessionId = sessionId,
 ) {
 
+    internal enum class Issue(val badge: String, val hint: String) {
+        MISSING("Text not found", "No exact match. Copy a smaller unique old_string from the latest Read. Preserve tabs and omit line numbers. Do not repeat identical arguments."),
+        AMBIGUOUS("Multiple matches", "Multiple blocks match. Include unique surrounding lines from Read."),
+        NUMBERED("Check line numbers", "Remove Read line numbers and their tab separators from both strings. Use current lines."),
+        SAME("No change", "Provide a nonempty old_string and a different new_string."),
+        STALE("File changed", "File changed. Read the current text and request a fresh preview."),
+        SIZE("File too large", "Edit supports text files up to 1 MiB. Check the file and replacement size."),
+        ENCODING("Check encoding", "Check the file encoding in IntelliJ and use representable characters."),
+        PATH("Check file path", "Check the file exists and is a writable, non-ignored local project file."),
+        DENIED("Edit denied", "Edit blocked by a project rule. Do not retry."),
+        REJECTED("Not approved", "User rejected edit operation. Do not retry without user direction."),
+        FAILED("Edit failed", "Check the editor, permissions and current file contents before retrying.")
+    }
+
     companion object {
         const val NAME = "Edit"
+
+        internal fun issue(message: String): Issue = Issue.entries.firstOrNull { it.hint == message } ?: when {
+            message.startsWith("The proposed text cannot be saved as ") || message.startsWith("Cannot decode file as ") -> Issue.ENCODING
+            message.startsWith("File changed") || message.startsWith("File encoding changed") -> Issue.STALE
+            message in setOf("Only bounded text files are supported", "File is too large", "Replacement is too large") -> Issue.SIZE
+            message == "User rejected edit operation" -> Issue.REJECTED
+            message == "String not found in file" -> Issue.MISSING
+            else -> Issue.FAILED
+        }
+
+        internal fun failure(error: Exception): String {
+            val message = error.message.orEmpty()
+            return when (val problem = issue(message)) {
+                Issue.ENCODING -> message
+                Issue.FAILED -> if (error is IllegalArgumentException || error is java.nio.file.FileSystemException)
+                    Issue.PATH.hint else problem.hint
+                else -> problem.hint
+            }
+        }
+
+        private val lineLabel = Regex("""^([1-9][0-9]{0,8})\t""")
+        private fun String.indentPrefix() = takeWhile { it == ' ' || it == '\t' }
+
+        // Only whole lines with identical non-margin text qualify for a fresh, explicit preview.
+        private fun matchBlock(before: String, old: String, replacement: String, checkActive: () -> Unit): Match {
+            require(old.length <= 65536 && replacement.length <= 65536) { Issue.MISSING.hint }
+            val newline = old.endsWith('\n')
+            val lines = old.removeSuffix("\n").lines()
+            require(lines.size <= ReadTool.MAX_PAGE_LINES) { Issue.MISSING.hint }
+            val first = lineLabel.find(lines.first())?.groupValues?.get(1)?.toInt()
+            val requested = if (first == null) lines else lines.mapIndexed { i, line ->
+                val prefix = (first + i).toString() + "\t"
+                require(line.startsWith(prefix)) { Issue.NUMBERED.hint }
+                line.removePrefix(prefix)
+            }
+            require(replacement.lineSequence().none { lineLabel.containsMatchIn(it) }) { Issue.NUMBERED.hint }
+            val bodies = requested.map { it.trim(' ', '\t') }
+            require(bodies.first().isNotEmpty() && bodies.last().isNotEmpty()) { Issue.MISSING.hint }
+            var found = -1
+            var end = 0
+            var start = 0
+            var attempts = 0
+            before.lineSequence().forEachIndexed { index, line ->
+                checkActive()
+                if ((first == null || index + 1 == first) && line.trim(' ', '\t') == bodies.first()) {
+                    require(++attempts <= 128) { Issue.AMBIGUOUS.hint }
+                    var cursor = start
+                    val matches = bodies.all { body ->
+                        if (cursor > before.length) return@all false
+                        val next = before.indexOf('\n', cursor).let { if (it < 0) before.length else it }
+                        val same = before.substring(cursor, next).trim(' ', '\t') == body
+                        cursor = next + 1
+                        same
+                    }
+                    if (matches && (!newline || cursor <= before.length)) {
+                        require(found < 0) { Issue.AMBIGUOUS.hint }
+                        found = start
+                        end = if (newline) cursor else cursor - 1
+                    }
+                }
+                start += line.length + 1
+            }
+            require(found >= 0) { if (first == null) Issue.MISSING.hint else Issue.NUMBERED.hint }
+            val actual = before.substring(found, end)
+            val indents = mutableMapOf<String, String>()
+            actual.lineSequence().take(requested.size).forEachIndexed { index, line ->
+                if (bodies[index].isNotEmpty()) {
+                    val indent = line.indentPrefix()
+                    require(indent.length <= 256) { Issue.MISSING.hint }
+                    val previous = indents.put(requested[index].indentPrefix(), indent)
+                    require(previous == null || previous == indent) { Issue.MISSING.hint }
+                }
+            }
+            require(replacement.count { it == '\n' } <= 500) { Issue.MISSING.hint }
+            val adjusted = replacement.lines().joinToString("\n") { line ->
+                if (line.isBlank()) line else {
+                    val prefix = indents.keys.filter { line.startsWith(it) }.maxByOrNull { it.length }
+                    if (prefix == null) line else indents.getValue(prefix) + line.removePrefix(prefix)
+                }
+            }
+            require(actual.length <= 65536 && adjusted.length <= 65536) { Issue.MISSING.hint }
+            require(actual != adjusted) { Issue.SAME.hint }
+            return Match(found, actual, adjusted, true)
+        }
+
     }
 
     private fun getLineAndColumn(document: Document, offset: Int): Pair<Int, Int> {
@@ -129,7 +230,9 @@ class EditTool(
             val message: String,
             val oldStringPreview: String? = null,
             val newStringPreview: String? = null,
-            val editLocations: List<EditLocation> = emptyList()
+            val editLocations: List<EditLocation> = emptyList(),
+            val adjustedOld: String? = null,
+            val adjustedNew: String? = null
         ) : Result()
 
         @Serializable
@@ -139,18 +242,28 @@ class EditTool(
         ) : Result()
     }
 
-    private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
+    internal data class Match(val offset: Int, val old: String, val replacement: String, val adjusted: Boolean)
+    internal class Plan(val mutation: ProjectFileAccess.Mutation, val match: Match)
 
-    internal suspend fun prepareApproval(args: Args): ProjectFileAccess.Mutation = withContext(Dispatchers.IO) {
+    private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, Plan>())
+
+    internal suspend fun prepareApproval(args: Args): Plan = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val access = ProjectFileAccess(project.basePath)
         require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
         val oldString = ProjectFileAccess.normalizeText(args.oldString)
         val newString = ProjectFileAccess.normalizeText(args.newString)
-        require(oldString.isNotEmpty() && oldString != newString) { "A nonempty, different replacement is required" }
-        access.capture(project, args.filePath, args, false) { before ->
-            require(before.contains(oldString)) { "String not found in file" }
-            access.encode(newString)
+        require(oldString.isNotEmpty() && oldString != newString) { Issue.SAME.hint }
+        val context = currentCoroutineContext()
+        lateinit var match: Match
+        val mutation = access.capture(project, args.filePath, args, false) { before ->
+            val index = before.indexOf(oldString)
+            if (index < 0) {
+                require(!args.replaceAll) { Issue.MISSING.hint }
+                match = matchBlock(before, oldString, newString) { context.ensureActive() }
+                return@capture before.replaceRange(match.offset, match.offset + match.old.length, match.replacement)
+            }
+            match = Match(index, oldString, newString, false)
             var replacements = 1L
             if (args.replaceAll) {
                 replacements = 0
@@ -166,11 +279,12 @@ class EditTool(
             if (args.replaceAll) before.replace(oldString, newString)
             else before.replaceFirst(oldString, newString)
         }
+        Plan(mutation, match)
     }
 
-    internal suspend fun executeApproved(args: Args, mutation: ProjectFileAccess.Mutation): Result {
+    internal suspend fun executeApproved(args: Args, plan: Plan): Result {
         currentCoroutineContext().ensureActive()
-        approved[args] = mutation
+        approved[args] = plan
         return try { execute(args) } finally { approved.remove(args) }
     }
 
@@ -178,13 +292,14 @@ class EditTool(
         return try {
             val job = currentCoroutineContext()
             job.ensureActive()
-            val mutation = requireNotNull(approved.remove(args)) { "Fresh approval is required" }
+            val plan = requireNotNull(approved.remove(args)) { "Fresh approval is required" }
+            val mutation = plan.mutation
+            val match = plan.match
             require(mutation.claim(args)) { "Approval already consumed" }
             val access = ProjectFileAccess(project.basePath)
             require(!project.service<ProxyAISettingsService>().isPathIgnored(mutation.path.toString())) { "File is ignored" }
-            val oldString = ProjectFileAccess.normalizeText(args.oldString)
-            val firstOffset = mutation.before.indexOf(oldString)
-            require(firstOffset >= 0) { "String not found in file" }
+            val oldString = match.old
+            val firstOffset = match.offset
             var count = 1
             var offset = firstOffset
             while (args.replaceAll) {
@@ -205,11 +320,12 @@ class EditTool(
                 EditLocation(line + 1, firstOffset - document.getLineStartOffset(line), "")
             }
             Result.Success(mutation.path.toString(), count, "Successfully made $count replacement(s)",
-                args.oldString.take(200), args.newString.take(200), listOf(first))
+                match.old.take(200), match.replacement.take(200), listOf(first),
+                match.old.takeIf { match.adjusted }, match.replacement.takeIf { match.adjusted })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.Error(args.filePath, error.message ?: "File operation failed")
+            Result.Error(args.filePath, failure(error))
         }
     }
 
@@ -219,7 +335,7 @@ class EditTool(
     ): Result {
         return Result.Error(
             filePath = originalArgs.filePath,
-            error = deniedReason
+            error = Issue.DENIED.hint
         )
     }
 

@@ -154,6 +154,9 @@ internal class ExploreBudget {
 internal class ToolRunProgress {
     private val seen = linkedSetOf<String>()
     private val applied = mutableMapOf<String, String>()
+    private val mismatches = mutableMapOf<Pair<String, String>, EditTool.Issue>()
+    private val skippedEdits = mutableSetOf<Pair<String, String>>()
+    private var repeatedEdit: EditTool.Issue? = null
     private val failedWrites = mutableSetOf<Pair<String, String>>()
     private val readsAfterFailure = mutableSetOf<String>()
     private var writeIssue: String? = null
@@ -164,6 +167,9 @@ internal class ToolRunProgress {
 
     fun newInput() {
         searches.reset()
+        mismatches.clear()
+        skippedEdits.clear()
+        repeatedEdit = null
         failedWrites.clear()
         readsAfterFailure.clear()
         writeIssue = null
@@ -202,9 +208,18 @@ internal class ToolRunProgress {
         val changesBefore = confirmedChanges
         val mutations = calls.map(::mutation)
         val batch = mutableSetOf<Pair<String, String>>()
+        var repeatedMismatch = false
         val skipped = mutations.mapIndexed { index, key ->
             val read = readKey(calls[index])
             when {
+                key != null && key in mismatches -> {
+                    val issue = mismatches.getValue(key)
+                    if (!skippedEdits.add(key)) {
+                        repeatedMismatch = true
+                        repeatedEdit = issue
+                    }
+                    "Skipped unchanged failed Edit. " + issue.hint
+                }
                 key != null && key in failedWrites -> "Skipped unchanged failed Write. $writeIssue"
                 key != null && (applied[key.first] == key.second || !batch.add(key)) ->
                     "Skipped duplicate file change. Check the existing result and do not repeat it."
@@ -230,6 +245,11 @@ internal class ToolRunProgress {
             if (result.resultKind is ToolResultKind.Success) {
                 if (key != null) {
                     when (val outcome = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }) {
+                        is EditTool.Result.Error -> {
+                            val issue = EditTool.issue(outcome.error)
+                            if (issue == EditTool.Issue.MISSING || issue == EditTool.Issue.AMBIGUOUS ||
+                                issue == EditTool.Issue.NUMBERED) mismatches[key] = issue
+                        }
                         is WriteTool.Result.Error -> {
                             if (writeIssue == null) staleRounds = 0
                             writeIssue = outcome.error
@@ -253,6 +273,7 @@ internal class ToolRunProgress {
         }
         currentCoroutineContext().ensureActive()
         if (changesBefore == confirmedChanges) searches.record(calls, results)
+        if (!repeatedMismatch || progress) repeatedEdit = null
         staleRounds = if (progress) 0 else staleRounds + 1
         return results
     }
@@ -265,12 +286,14 @@ internal class ToolRunProgress {
         val reason = when {
             remaining <= 4 -> "step budget reached"
             writeIssue != null && staleRounds >= 2 -> "write blocked"
+            repeatedEdit != null && staleRounds > 0 -> "repeated edit mismatch"
             staleRounds >= 4 -> "repeated tools made no progress"
             else -> return null
         }
         return Message.Assistant(
             "Incomplete: $reason. Tool results: $resultsReceived. Confirmed file changes: $confirmedChanges. " +
                 (writeIssue?.let { "Write: $it " } ?: "") +
+                (repeatedEdit?.let { "Edit: " + it.hint + " " } ?: "") +
                 "Check existing results before continuing only unresolved items. Do not replay changes or restart discovery.",
             ResponseMetaInfo.Empty
         )

@@ -43,5 +43,6 @@ data class EditPayload(
     val newString: String,
     val replaceAll: Boolean,
     val proposedContent: String,
-    val beforeContent: String
+    val beforeContent: String,
+    val adjusted: Boolean = false
 ) : ToolApprovalPayload

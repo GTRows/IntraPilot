@@ -41,7 +41,12 @@ data class ToolApprovalRequest(
             require(details.length <= 16 * 1024 * 1024) { "File preview is too large" }
             val preview = Json.parseToJsonElement(details).jsonObject
             val hasFolders = type == ToolApprovalType.WRITE && "newDirectoryCount" in preview
-            val keys = if (hasFolders) preview.keys - "newDirectoryCount" else preview.keys
+            val adjusted = type == ToolApprovalType.EDIT && preview["adjusted"] == JsonPrimitive(true)
+            val keys = when {
+                hasFolders -> preview.keys - "newDirectoryCount"
+                adjusted -> preview.keys - "adjusted"
+                else -> preview.keys
+            }
             require(keys == setOf("format", "type", "path", "before", "after", "description", "old", "new", "all")) { "Invalid file preview" }
             fun text(key: String): String {
                 val value = preview.getValue(key).jsonPrimitive
@@ -63,7 +68,7 @@ data class ToolApprovalRequest(
             } else {
                 val all = preview.getValue("all").jsonPrimitive
                 require(!all.isString) { "Invalid file preview replacement mode" }
-                EditPayload(path, text("old"), text("new"), requireNotNull(all.booleanOrNull), after, before)
+                EditPayload(path, text("old"), text("new"), requireNotNull(all.booleanOrNull), after, before, adjusted)
             }
             return ToolApprovalRequest(type, title, text("description"), payload)
         }
@@ -79,7 +84,8 @@ internal fun fileApprovalDetails(
     oldString: String = "",
     newString: String = "",
     replaceAll: Boolean = false,
-    newDirectoryCount: Int = 0
+    newDirectoryCount: Int = 0,
+    adjustedEdit: Boolean = false
 ): String = buildJsonObject {
     put("format", "intrapilot-file-preview-1")
     put("type", type.name)
@@ -90,5 +96,6 @@ internal fun fileApprovalDetails(
     put("old", oldString)
     put("new", newString)
     put("all", replaceAll)
+    if (adjustedEdit) put("adjusted", true)
     if (newDirectoryCount > 0) put("newDirectoryCount", newDirectoryCount)
 }.toString()

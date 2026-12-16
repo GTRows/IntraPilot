@@ -341,8 +341,8 @@ object ToolCallDescriptorFactory {
                     ToolAction("View Replacement", AllIcons.Actions.Diff) {
                         DiffViewAction.showDiff(
                             editArgs.filePath,
-                            editArgs.oldString,
-                            editArgs.newString,
+                            result.adjustedOld ?: editArgs.oldString,
+                            result.adjustedNew ?: editArgs.newString,
                             "Replacement in $displayName",
                             project
                         )
@@ -351,7 +351,8 @@ object ToolCallDescriptorFactory {
             }
 
             is EditTool.Result.Error -> {
-                badges.add(Badge("Error", JBColor.RED))
+                val issue = EditTool.issue(result.error)
+                badges.add(Badge(issue.badge, JBColor.RED, issue.hint))
             }
         }
 
@@ -366,7 +367,7 @@ object ToolCallDescriptorFactory {
             icon = AllIcons.Actions.Edit,
             titlePrefix = "Edit:",
             titleMain = displayName,
-            tooltip = "Edit file: ${editArgs.filePath}",
+            tooltip = if (result is EditTool.Result.Error) EditTool.issue(result.error).hint else "Edit file: ${editArgs.filePath}",
             secondaryBadges = badges,
             fileLink = FileLink(
                 path = projectLink(project, (result as? EditTool.Result.Success)?.filePath ?: editArgs.filePath),
