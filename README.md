@@ -6,6 +6,14 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 - Ask about your code in Chat and continue previous conversations.
 - Use Set folder in Chat or Agent history to assign a local searchable label. Clear the name to remove the label.
+- Edit a message in place with Send edit. The same tab continues from the preceding messages. Branch opens a separate tab. Editing does not reverse file changes. Use the prompt Undo or Redo preview for that.
+- In the queue, Take back restores text to the composer. Edit holds the prompt outside the queue until you save or cancel. Up and Down reorder pending work. Undo remove restores the last removed entry. Stop pauses pending messages until you start another turn.
+- In Build, ask for one Write preview for a related set of two to five existing text files. The model can supply additional_files. Review all tabs before applying. Single writes and edits keep their individual permission checks. A changed target blocks application. If a write is interrupted, inspect the files before continuing as concurrent changes can prevent recovery.
+- Select a file with @ and use the context preview to set a line or range such as 12-28. Ranges are limited to 500 lines and 24,000 characters. Search supports file name globs, bounded line regex and direct directory listing with a zero-based offset.
+- PDF in Agent previews literal text from small project PDFs. Select a range before adding it to the draft. This is not a complete PDF renderer. Scans, encrypted files, embedded font maps and complex streams are unsupported.
+- Side question uses the selected Agent model and only the question and optional excerpt. Monitor can continue incomplete analyses with a fresh read-only helper or open a new Agent in a separate trusted project, including a worktree already opened in the IDE. No history or approvals are copied across projects.
+- Context shows the saved policy match without sending a request and the last Compact trigger. The recent turn target is local to the tab.
+- In Agent, choose Ask beside a file under Changes. Select the sections you want, review the exact excerpt and add an optional note. Add to draft appends it without sending or modifying files. If the file changed, inspect the current version before trying again.
 - In a prompt's Undo preview, select which files to restore. Each tab shows its own diff. Unchecked files stay available for a later undo.
 - Switch to an already open project or worktree from Monitor. No repository is created and no files or chat state are transferred.
 - Open Monitor in Agent for active tabs, questions and approvals, elapsed time, context tokens, tool timings, stop and navigation. A read-only reviewer can check changed files after a run or continue the last incomplete subtask with a bounded handoff. It uses the selected model and the existing permission checks.

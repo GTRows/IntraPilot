@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-16
+
+### Added
+
+- Edit a Chat or Agent prompt inline and continue from its earlier turns. Branch stays separate.
+- Pause, reorder, restore and edit queued prompts. Review and reapply selected prompt changes.
+- Review related replacements in two to five existing files in a single Build dialog. Preview text excerpts from small local PDFs.
+- Narrow file attachments by line, search by glob or regex, and page through a directory.
+- Ask a separate question without tools, choose an incomplete analysis to continue read-only, and start a new Agent in another trusted open project.
+- Show the effective connection policy and the last compaction trigger. Apply recent-turn settings to automatic compression.
+- Select individual changes in the Agent Changes panel and add them to the draft with an optional note. Review the selected lines before sending.
+
+### Fixed
+
+- Compute change counts together in the background and discard obsolete refreshes without keeping a second file cache.
+- Explain recognized model request rejections using fixed guidance without showing server response bodies.
+
 ## [0.1.26] - 2026-12-16
 
 ### Added
