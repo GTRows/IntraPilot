@@ -43,6 +43,8 @@ interface AgentEvents {
     fun onAgentException(provider: ServiceType, throwable: Throwable) {}
     fun onHistoryCompressionStateChanged(isCompressing: Boolean) {}
 
+    suspend fun approveFileSet(files: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>): Boolean = false
+
     suspend fun approveToolCall(request: ToolApprovalRequest): Boolean = false
 
     suspend fun askUserQuestions(model: AskUserQuestionTool.AskUserQuestionsModel): Map<String, String> =

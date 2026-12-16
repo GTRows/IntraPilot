@@ -24,6 +24,7 @@ class ConfirmingWriteTool(
         if (result is WriteTool.Result.Error) result.error else delegate.encodeResultToString(result, serializer)
 
     override suspend fun execute(args: WriteTool.Args): WriteTool.Result {
+        if (args.additionalFiles.isNotEmpty()) return delegate.reviewFileSet(args)
         val mutation = try { delegate.prepareApproval(args) } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

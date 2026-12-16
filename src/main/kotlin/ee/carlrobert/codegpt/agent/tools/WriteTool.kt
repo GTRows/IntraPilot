@@ -8,7 +8,11 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import ee.carlrobert.codegpt.agent.rollback.RollbackDiffData
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
 import ee.carlrobert.codegpt.settings.hooks.HookManager
@@ -30,7 +34,9 @@ import kotlinx.serialization.Serializable
 class WriteTool(
     private val project: Project,
     private val sessionId: String,
-    hookManager: HookManager,
+    private val hookManager: HookManager,
+    private val reviewSet: (suspend (List<RollbackDiffData>) -> Boolean)? = null,
+    private val trackingId: String = sessionId,
 ) : BaseTool<WriteTool.Args, WriteTool.Result>(
     workingDirectory = project.basePath ?: System.getProperty("user.dir"),
     name = NAME,
@@ -43,6 +49,9 @@ class WriteTool(
         Parameters:
         - file_path: Absolute path to the file to write (required)
         - content: The content to write to the file (required, cannot be empty)
+
+        - additional_files: optional list of 1 to 4 other {file_path, content} replacements.
+          Use only in main Build for related existing files, with one exact preview. Never retry a failed set automatically.
 
         Important notes:
         - Always use absolute paths
@@ -100,8 +109,13 @@ class WriteTool(
         @property:LLMDescription(
             "The content to write to the file. Must not be empty."
         )
-        val content: String = ""
+        val content: String = "",
+        @SerialName("additional_files")
+        val additionalFiles: List<Replacement> = emptyList()
     )
+
+    @Serializable
+    data class Replacement(@SerialName("file_path") val filePath: String, val content: String)
 
     @Serializable
     sealed class Result {
@@ -118,6 +132,75 @@ class WriteTool(
             val filePath: String,
             val error: String
         ) : Result()
+    }
+
+    internal suspend fun reviewFileSet(args: Args): Result = withContext(Dispatchers.IO) {
+        fun failed(reason: String) = Result.Error(args.filePath, reason)
+        val review = reviewSet ?: return@withContext failed("Grouped writes require the main Build agent.")
+        if (args.additionalFiles.size !in 1..4) return@withContext failed("Select two to five existing files.")
+        val preferences = AgentPreferences(project)
+        fun permitted() = !project.isDisposed && preferences.choice(AgentOperation.WRITE) != AgentChoice.DENY
+        if (!permitted()) return@withContext failed(NOT_APPROVED)
+        val inputs = listOf(args.copy(additionalFiles = emptyList())) +
+            args.additionalFiles.map { Args(it.filePath, it.content) }
+        val batch = try {
+            inputs.map { it to prepareApproval(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext failed(failure(e))
+        }
+        val plans = batch.map { it.second }
+        if (plans.any { !it.disk.exists || it.before == it.after || it.document == null } ||
+            plans.distinctBy { it.path }.size != plans.size ||
+            plans.distinctBy { it.document }.size != plans.size ||
+            plans.sumOf { it.before.length + it.after.length } > 512_000
+        ) return@withContext failed("Use distinct existing files with changed text and at most 512000 preview characters.")
+        val access = ProjectFileAccess(project.basePath)
+        if (plans.any { plan ->
+                val saved = try {
+                    access.decode(plan.disk.bytes, plan.disk.charset)
+                } catch (_: java.nio.charset.CharacterCodingException) {
+                    return@withContext failed("Could not read a saved target. Check its encoding.")
+                } catch (_: IllegalArgumentException) {
+                    return@withContext failed("Could not read a saved target. Check its encoding.")
+                }
+                ProjectFileAccess.normalizeText(saved).removePrefix("\uFEFF") != plan.before.removePrefix("\uFEFF")
+            }) return@withContext failed("Save or reload the changed documents before requesting a new set.")
+        val diffs = plans.map { RollbackDiffData(it.path.toString(), it.before, it.after) }
+        if (!review(diffs)) return@withContext failed(NOT_APPROVED)
+        currentCoroutineContext().ensureActive()
+        if (!permitted() || plans.any { !access.unchanged(it) }) {
+            return@withContext failed("The set changed. Review all files again.")
+        }
+        val ledger = project.service<RollbackService>()
+        val token = java.util.UUID.randomUUID().toString()
+        val writer = WriteTool(project, sessionId, hookManager, trackingId = token)
+        val run = ledger.startSession(token)
+        var done = false
+        try {
+            for ((input, mutation) in batch) {
+                currentCoroutineContext().ensureActive()
+                if (!permitted() || writer.executeApproved(input, mutation) !is Result.Success) {
+                    return@withContext failed("Write set interrupted. Check the selected files. Do not retry automatically.")
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (!ledger.confirmedSet(token, batch.size)) {
+                return@withContext failed("Could not confirm every saved file. Inspect the changes before proceeding.")
+            }
+            plans.forEach { ledger.recordAppliedMutation(sessionId, access, it) }
+            done = true
+            Result.Success(args.filePath, plans.sumOf { it.after.toByteArray().size }, false,
+                "Approved set of " + batch.size + " files written successfully")
+        } finally {
+            val snapshot = ledger.finishRun(run)
+            try {
+                if (!done && snapshot != null) withContext(kotlinx.coroutines.NonCancellable) {
+                    ledger.rollbackRun(run)
+                }
+            } finally { ledger.releaseSession(token) }
+        }
     }
 
     private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
@@ -165,7 +248,7 @@ class WriteTool(
                         job.ensureActive()
                         document.setText(mutation.after)
                         FileDocumentManager.getInstance().saveDocument(document)
-                        project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
+                        project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     }
                 }
             } else {
@@ -175,7 +258,7 @@ class WriteTool(
                         job.ensureActive()
                         check(!project.isDisposed) { "Project closed" }
                     }
-                    project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
+                    project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     LocalFileSystem.getInstance().refreshAndFindFileByNioFile(mutation.path)
                 }
             }

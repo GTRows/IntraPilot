@@ -2,6 +2,8 @@
 
 package ee.carlrobert.codegpt.agent.rollback
 
+import ee.carlrobert.codegpt.agent.tools.WriteTool
+import ee.carlrobert.codegpt.settings.hooks.HookManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -11,6 +13,10 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -19,12 +25,15 @@ import java.util.concurrent.ConcurrentHashMap
 
 @Service(Service.Level.PROJECT)
 class RollbackService(private val project: Project) {
+    private data class Redo(val run: Run, val files: Map<String, Change>, val baseline: Map<String, ProjectFileAccess.Revision>)
+    private val redoBySession = ConcurrentHashMap<String, Redo>()
     private val activeRunsBySession = ConcurrentHashMap<String, Run>()
     private val snapshotsByRunId = ConcurrentHashMap<String, Run>()
     private val latestSnapshotRunIdBySession = ConcurrentHashMap<String, String>()
 
     fun startSession(sessionId: String): String {
         val run = Run(UUID.randomUUID().toString(), sessionId, Instant.now())
+        redoBySession.remove(sessionId)
         activeRunsBySession[sessionId] = run
         latestSnapshotRunIdBySession.remove(sessionId)
         return run.id
@@ -59,11 +68,17 @@ class RollbackService(private val project: Project) {
         }
     }
 
+    internal fun confirmedSet(sessionId: String, size: Int): Boolean {
+        val changes = activeRunsBySession[sessionId]?.changes ?: return false
+        return changes.size == size && changes.values.all { it.applied != null }
+    }
+
     fun finishSession(sessionId: String): RollbackSnapshot? =
         activeRunsBySession[sessionId]?.let { finishRun(it.id) } ?: getSnapshot(sessionId)
 
     @Synchronized
     internal fun releaseSession(sessionId: String) {
+        redoBySession.remove(sessionId)
         activeRunsBySession.remove(sessionId)
         latestSnapshotRunIdBySession.remove(sessionId)
         snapshotsByRunId.entries.removeIf { it.value.sessionId == sessionId }
@@ -85,6 +100,7 @@ class RollbackService(private val project: Project) {
     fun getRunSnapshot(runId: String): RollbackSnapshot? = snapshotsByRunId[runId]?.snapshot()
 
     fun clearSnapshot(sessionId: String) {
+        redoBySession.remove(sessionId)
         val runId = latestSnapshotRunIdBySession.remove(sessionId) ?: return
         snapshotsByRunId.remove(runId)
     }
@@ -106,6 +122,30 @@ class RollbackService(private val project: Project) {
         !project.service<ProxyAISettingsService>().isPathIgnored(path)
     }.getOrDefault(false)
 
+    internal suspend fun currentForPrompt(sessionId: String, runId: String, path: String): RollbackDiffData? {
+        if (project.isDisposed || !isDisplayable(path)) return null
+        val run = snapshotForSession(sessionId)?.takeIf { it.id == runId } ?: return null
+        val change = run.changes[path] ?: return null
+        val settings = project.service<ProxyAISettingsService>()
+        val access = ProjectFileAccess(project.basePath)
+        val local = runCatching { access.resolve(path) }.getOrNull() ?: return null
+        val resolved = runCatching { local.toRealPath().toString() }.getOrNull() ?: return null
+        val decision = settings.permissionFor("Read", path, resolved)
+        if (decision == ToolPermissionPolicy.Decision.DENY ||
+            (settings.hasAllowRulesForTool("Read") && decision != ToolPermissionPolicy.Decision.ALLOW) ||
+            AgentPreferences(project).choice(AgentOperation.READ) == AgentChoice.DENY) return null
+        val revision = change.applied ?: return null
+        if (!access.matches(local, revision)) return null
+        val file = LocalFileSystem.getInstance().findFileByNioFile(local) ?: return null
+        return com.intellij.openapi.application.readAction {
+            val document = FileDocumentManager.getInstance().getCachedDocument(file)
+            if (file.isValid && file.charset == revision.charset &&
+                (document == null || document.immutableCharSequence.contentEquals(change.afterText)) &&
+                snapshotForSession(sessionId) === run && run.changes[path] === change
+            ) change.diff(path) else null
+        }
+    }
+
     suspend fun rollbackFile(sessionId: String, path: String): RollbackResult {
         val run = snapshotForSession(sessionId) ?: return noSnapshot()
         return rollback(run, listOf(path))
@@ -123,6 +163,65 @@ class RollbackService(private val project: Project) {
         if (selection.isEmpty() || expected.size != selection.size) return noSnapshot()
         return rollback(run, expected.keys.toList(), expected)
     }
+
+    internal fun redoDiffs(sessionId: String, runId: String): List<RollbackDiffData> =
+        redoBySession[sessionId]?.takeIf { it.run.id == runId }?.files?.map { (path, file) -> file.diff(path) }.orEmpty()
+
+    internal suspend fun redoSelection(sessionId: String, runId: String, selected: List<RollbackDiffData>): RollbackResult =
+        withContext(Dispatchers.IO) {
+            val redo = redoBySession[sessionId]?.takeIf { it.run.id == runId } ?: return@withContext noSnapshot()
+            val paths = selected.map { it.path }
+            val access = ProjectFileAccess(project.basePath)
+            if (selected.isEmpty() || paths.distinct().size != selected.size ||
+                selected.any { redo.files[it.path]?.diff(it.path) != it } ||
+                activeRunsBySession.containsKey(sessionId) || project.isDisposed ||
+                AgentPreferences(project).choice(AgentOperation.WRITE) == AgentChoice.DENY ||
+                AgentPreferences(project).choice(AgentOperation.EDIT) == AgentChoice.DENY
+            ) return@withContext noSnapshot()
+            val token = UUID.randomUUID().toString()
+            val writer = WriteTool(project, token, HookManager(project))
+            val batch = try {
+                selected.map { diff ->
+                    val args = WriteTool.Args(diff.path, diff.afterText)
+                    val plan = writer.prepareApproval(args)
+                    require(plan.before == diff.beforeText && plan.parents?.missing.orEmpty().isEmpty() &&
+                        access.matches(plan.path, redo.baseline.getValue(diff.path)))
+                    args to plan
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext RollbackResult.Failure("Redo blocked. Recheck file contents, parent folders and permissions.")
+            }
+            if (redoBySession[sessionId] !== redo || batch.any { !access.unchanged(it.second) }) return@withContext noSnapshot()
+            val trial = startSession(token)
+            var complete = false
+            try {
+                for ((args, plan) in batch) {
+                    if (redoBySession[sessionId] !== redo || activeRunsBySession.containsKey(sessionId) ||
+                        writer.executeApproved(args, plan) !is WriteTool.Result.Success) break
+                }
+                val applied = activeRunsBySession[token]?.changes.orEmpty()
+                if (applied.size != batch.size || applied.values.any { it.applied == null } ||
+                    !(if (applied.size == redo.files.size) redoBySession.remove(sessionId, redo)
+                      else redoBySession.replace(sessionId, redo,
+                          redo.copy(files = redo.files - paths.toSet(), baseline = redo.baseline - paths.toSet())))) {
+                    return@withContext RollbackResult.Failure("Redo interrupted. Check the selected files before retrying.")
+                }
+                redo.run.changes.putAll(applied)
+                snapshotsByRunId[runId] = redo.run
+                latestSnapshotRunIdBySession.putIfAbsent(sessionId, runId)
+                complete = true
+                RollbackResult.Success("Changes reapplied")
+            } finally {
+                finishRun(trial)
+                try {
+                    if (!complete) withContext(kotlinx.coroutines.NonCancellable) { rollbackRun(trial) }
+                } finally {
+                    releaseSession(token)
+                }
+            }
+        }
 
     private suspend fun rollback(
         run: Run,
@@ -177,6 +276,15 @@ class RollbackService(private val project: Project) {
                     }
                     run.changes.remove(path, change)
                 }
+            }
+            redoBySession.remove(run.sessionId)
+            if (expected != null && result is RollbackResult.Success) {
+                val revisions = runCatching {
+                    changes.mapValues { (path, change) ->
+                        access.revision(files.getValue(path).toNioPath(), requireNotNull(change.applied).charset)
+                    }
+                }.getOrNull()
+                if (revisions != null) redoBySession[run.sessionId] = Redo(run, changes, revisions)
             }
             if (run.changes.isEmpty()) {
                 snapshotsByRunId.remove(run.id, run)

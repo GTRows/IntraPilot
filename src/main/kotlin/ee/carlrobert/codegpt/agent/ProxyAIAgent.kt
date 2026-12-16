@@ -104,7 +104,13 @@ object ProxyAIAgent {
                 pendingMessageQueue,
                 HistoryCompressionConfig(
                     isLimitExceeded = buildHistoryTooBigPredicate(computeAvailableInput(agentModel)),
-                    compressionStrategy = codeAgentCompression(executor)
+                    compressionStrategy = codeAgentCompression(executor, {
+                        project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+                            .getSession(sessionId)?.recentTurns ?: 1
+                    }) {
+                        project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+                            .getSession(sessionId)?.compactReason = "Automatic: token count reached the available input limit."
+                    }
                 ),
                 events,
                 sessionId,
@@ -328,7 +334,7 @@ object ProxyAIAgent {
             tool(ReadTool(project, sessionId, hookManager))
             if (mode == AgentRunMode.BUILD) {
                 tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
-                tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager), writeApproval))
+                tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager, events::approveFileSet), writeApproval))
                 tool(TodoWriteTool(project, sessionId, hookManager))
                 if (ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()) {
                     tool(ee.carlrobert.codegpt.agent.tools.PullRequestTool(project, sessionId, hookManager) { title, details ->
