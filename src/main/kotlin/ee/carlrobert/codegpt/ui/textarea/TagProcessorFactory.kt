@@ -26,7 +26,22 @@ object TagProcessorFactory {
     fun getProcessor(project: Project, tagDetails: TagDetails): TagProcessor {
         return when (tagDetails) {
             is FileTagDetails -> FileTagProcessor(project, tagDetails)
-            is SelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText, tagDetails.lines)
+            is SelectionTagDetails -> if (!tagDetails.exactRange) {
+                selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText, tagDetails.lines)
+            } else TagProcessor { message, builder ->
+                if (tagDetails.selected) {
+                    val fresh = try {
+                        explicitLines(project, tagDetails.virtualFile, requireNotNull(tagDetails.lines))
+                    } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+                        throw e
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: IllegalArgumentException) { null }
+                    if (fresh == null || fresh.selectedText != tagDetails.selectedText) {
+                        builder.appendLine("[Selected file lines unavailable or changed. Ask for a new selection.]")
+                    } else selectionProcessor(project, fresh.virtualFile, fresh.selectedText, fresh.lines).process(message, builder)
+                }
+            }
             is EditorSelectionTagDetails -> selectionProcessor(project, tagDetails.virtualFile, tagDetails.selectedText, tagDetails.lines)
             is ComposerSymbolTagDetails -> TagProcessor { _, builder ->
                 if (tagDetails.selected) builder.append(renderComposerSymbol(project, tagDetails))
@@ -249,5 +264,20 @@ class DiagnosticsTagProcessor(
             .append("\n## ${tagDetails.virtualFile.name} Problems (${tagDetails.filter.displayName})\n")
             .append(diagnostics.error ?: diagnostics.content)
             .append("\n")
+    }
+}
+
+internal fun explicitLines(project: Project, file: VirtualFile, range: IntRange): SelectionTagDetails {
+    require(range.first > 0 && !range.isEmpty() && range.last - range.first < 500)
+    require(file.isValid && file.isInLocalFileSystem && !file.fileType.isBinary &&
+        project.service<ProxyAISettingsService>().isVirtualFileVisible(file) &&
+        ModelFileAccess.projectPath(project, file.path) != null)
+    return com.intellij.openapi.application.ReadAction.compute<SelectionTagDetails, RuntimeException> {
+        val doc = requireNotNull(com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file))
+        require(range.last <= doc.lineCount)
+        val from = doc.getLineStartOffset(range.first - 1)
+        val to = doc.getLineEndOffset(range.last - 1)
+        require(to - from in 1..24000)
+        SelectionTagDetails(file, doc.getText(com.intellij.openapi.util.TextRange(from, to)), range, true)
     }
 }

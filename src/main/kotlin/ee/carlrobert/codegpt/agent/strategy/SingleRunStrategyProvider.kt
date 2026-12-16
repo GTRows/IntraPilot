@@ -532,7 +532,8 @@ internal fun buildTagContext(project: Project, tags: List<TagDetails>): String {
         processor.process(tempMessage, contextBuilder)
     }
 
-    val fileContext = buildReferencedFilesContext(tempMessage.referencedFilePaths.orEmpty())
+    val ranges = selected.filterIsInstance<SelectionTagDetails>().filter { it.exactRange }.map { it.virtualFile.path }.toSet()
+    val fileContext = buildReferencedFilesContext(tempMessage.referencedFilePaths.orEmpty().filterNot { it in ranges })
     val tagText = contextBuilder.toString().trim()
     return buildString {
         var hasContent = false

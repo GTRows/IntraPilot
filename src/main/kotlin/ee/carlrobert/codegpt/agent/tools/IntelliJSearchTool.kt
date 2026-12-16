@@ -108,13 +108,20 @@ class IntelliJSearchTool(
         val limit: Int? = null,
 
         @property:LLMDescription(
-            "Use 'names' for symbols, 'text' for literal file contents, or 'callers' for references to an exact Java method name"
+            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java method references"
         )
-        val mode: String = "names"
+        val mode: String = "names",
+        @property:LLMDescription("Skip this many entries in list mode, starting at zero")
+        val offset: Int = 0
     ) {
         internal fun validationError(): String? = when {
             pattern.isBlank() || pattern.length > MAX_CONTEXT_CHARS -> "Search pattern must contain 1 to 200 characters."
-            mode.lowercase() !in setOf("names", "text", "callers") -> "Search mode must be 'names', 'text', or 'callers'."
+            mode.lowercase() !in setOf("names", "text", "callers", "regex", "glob", "list") -> "Use names, text, callers, regex, glob or list."
+            offset !in 0..10000 || offset != 0 && !mode.equals("list", true) -> "Use offset 0 to 10000 only for list."
+            mode.equals("list", true) && (scope.equals("file", true) || scope.equals("module", true)) ->
+                "Use directory scope or omit scope to list the project root."
+            mode.equals("regex", true) && (pattern.length > 120 || Regex("""\)[?*+{]|\\[1-9]""").containsMatchIn(pattern)) ->
+                "Use a simple line regex without repeated groups or backreferences."
             scope != null && scope.lowercase() !in setOf("project", "module", "directory", "file") ->
                 "Search scope must be 'project', 'module', 'directory', or 'file'."
             (path != null && path.isBlank()) || (scope?.lowercase() in setOf("directory", "file") && path == null) ->
@@ -173,7 +180,8 @@ class IntelliJSearchTool(
                             checkCancelled()
                             val scope = createSearchScope(args, target)
                             when (mode) {
-                                "text" -> searchText(args, target, scope, maxResults, checkCancelled)
+                                "list" -> listItems(args, target, maxResults, checkCancelled)
+                                "glob", "regex", "text" -> searchText(args, target, scope, maxResults, checkCancelled)
                                 "callers" -> findMethodCallers(args, scope, maxResults, checkCancelled)
                                 else -> searchEverywhere(args, scope, maxResults, checkCancelled)
                             }
@@ -189,7 +197,8 @@ class IntelliJSearchTool(
                 }
             }
             if (matches == null) return failedSearch("Check the project path and the file or directory scope.")
-            val output = formatOutput(matches, args)
+            val output = formatOutput(matches, args) + if (mode == "list" && matches.size == maxResults &&
+                args.offset + maxResults <= 10000) "\nNext page offset: " + (args.offset + maxResults) else ""
 
             return Result(
                 pattern = args.pattern,
@@ -257,6 +266,31 @@ class IntelliJSearchTool(
         }
     }
 
+    private fun listItems(args: Args, target: VirtualFile?, limit: Int, checkCancelled: () -> Unit): List<SearchMatch> {
+        val folder = target ?: LocalFileSystem.getInstance().findFileByPath(requireNotNull(project.basePath))
+        require(folder != null && folder.isDirectory && folder.isInLocalFileSystem)
+        val settings = project.service<ProxyAISettingsService>()
+        val access = ProjectFileAccess(project.basePath)
+        val index = ProjectFileIndex.getInstance(project)
+        val children = folder.children
+        require(children.size <= 20_000)
+        return children.asSequence().onEach { checkCancelled() }
+            .filter { index.isInContent(it) && !settings.isPathIgnored(it.path) &&
+                matchesFileType(it, args.fileType) && runCatching { access.resolve(it.path) }.isSuccess }
+            .sortedBy { it.name }.drop(args.offset).take(limit)
+            .map { SearchMatch(it.path, null, null, it.name, if (it.isDirectory) "directory" else "file") }.toList()
+    }
+
+    private class GuardedLine(private val text: String, val check: () -> Unit) : CharSequence by text {
+        private var remaining = 100_000
+        override fun get(index: Int): Char {
+            require(--remaining > 0) { "Pattern too expensive" }
+            if (remaining % 1024 == 0) check()
+            return text[index]
+        }
+        override fun toString() = text
+    }
+
     private fun searchText(
         args: Args,
         target: VirtualFile?,
@@ -268,12 +302,26 @@ class IntelliJSearchTool(
         val settings = project.service<ProxyAISettingsService>()
         val matches = mutableListOf<SearchMatch>()
 
+        val flags = if (args.caseSensitive == true) emptySet() else setOf(RegexOption.IGNORE_CASE)
+        val glob = if (args.mode.equals("glob", true)) Regex(args.pattern.map {
+            when (it) {
+                '*' -> ".*"
+                '?' -> "."
+                else -> Regex.escape(it.toString())
+            }
+        }.joinToString(""), flags) else null
+        val regex = if (args.mode.equals("regex", true)) Regex(args.pattern, flags) else null
         fun visit(file: VirtualFile): Boolean {
             checkCancelled()
             if (file.isDirectory || !file.isInLocalFileSystem || !scope.contains(file) ||
                 !matchesFileType(file, args.fileType) || settings.isPathIgnored(file.path)
             ) return true
 
+            if (glob != null) {
+                if (glob.matches(GuardedLine(file.name, checkCancelled)) && runCatching { access.resolve(file.path) }.isSuccess)
+                    matches.add(SearchMatch(file.path, null, null, file.name, null))
+                return matches.size < limit
+            }
             val content = runCatching {
                 val path = access.resolve(file.path)
                 if (file.fileType.isBinary) return true
@@ -284,7 +332,9 @@ class IntelliJSearchTool(
 
             for ((lineIndex, line) in content.lineSequence().withIndex()) {
                 checkCancelled()
-                val column = line.indexOf(args.pattern, ignoreCase = args.caseSensitive != true)
+                val hit = regex?.find(GuardedLine(line, checkCancelled))
+                val column = if (regex == null) line.indexOf(args.pattern, ignoreCase = args.caseSensitive != true)
+                    else hit?.range?.first ?: continue
                 if (column < 0) continue
                 val contextStart = (column - MAX_CONTEXT_CHARS / 2).coerceAtLeast(0)
                 matches.add(
@@ -292,7 +342,7 @@ class IntelliJSearchTool(
                         file.path,
                         lineIndex + 1,
                         column,
-                        line.substring(column, minOf(column + args.pattern.length, column + MAX_CONTEXT_CHARS)),
+                        line.substring(column, minOf(hit?.range?.let { it.last + 1 } ?: (column + args.pattern.length), column + MAX_CONTEXT_CHARS)),
                         line.substring(contextStart, minOf(line.length, contextStart + MAX_CONTEXT_CHARS))
                     )
                 )

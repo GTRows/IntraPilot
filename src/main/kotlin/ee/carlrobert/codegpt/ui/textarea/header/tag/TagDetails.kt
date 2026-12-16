@@ -94,7 +94,8 @@ private fun SelectionModel.selectedLines(): IntRange? {
 data class SelectionTagDetails internal constructor(
     val virtualFile: VirtualFile,
     val selectedText: String?,
-    internal val lines: IntRange?
+    internal val lines: IntRange?,
+    internal val exactRange: Boolean = false
 ) : TagDetails(
     virtualFile.name + (lines?.let { " (" + it.first + "-" + it.last + ")" } ?: ""),
     AllIcons.Actions.PinTab

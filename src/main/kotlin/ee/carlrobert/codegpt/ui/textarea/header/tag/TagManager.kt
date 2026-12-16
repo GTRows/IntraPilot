@@ -154,7 +154,9 @@ private fun Collection<TagDetails>.filterEffectiveFileTags(): List<TagDetails> {
         .map { it.virtualFile }
         .toSet()
 
+    val narrowed = filterIsInstance<SelectionTagDetails>().filter { it.exactRange && it.selected }.map { it.virtualFile }.toSet()
     return filter { tag ->
-        tag !is EditorTagDetails || tag.virtualFile !in fileVirtualFiles
+        (tag !is EditorTagDetails || tag.virtualFile !in fileVirtualFiles && tag.virtualFile !in narrowed) &&
+            (tag !is FileTagDetails || tag.virtualFile !in narrowed)
     }
 }

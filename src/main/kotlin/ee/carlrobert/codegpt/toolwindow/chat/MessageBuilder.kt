@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.chat
 
 import com.intellij.openapi.project.Project
@@ -14,6 +16,9 @@ class MessageBuilder(private val project: Project, private val text: String) {
     fun withTags(appliedTags: List<TagDetails>): MessageBuilder {
         if (appliedTags.isNotEmpty()) {
             inlayContent = processTags(message, appliedTags)
+            val ranges = appliedTags.filterIsInstance<ee.carlrobert.codegpt.ui.textarea.header.tag.SelectionTagDetails>()
+                .filter { it.exactRange && it.selected }.map { it.virtualFile.path }.toSet()
+            if (ranges.isNotEmpty()) message.referencedFilePaths?.removeAll(ranges)
         }
         return this
     }

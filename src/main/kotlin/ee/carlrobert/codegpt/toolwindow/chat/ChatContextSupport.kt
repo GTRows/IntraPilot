@@ -42,7 +42,9 @@ object ChatContextSupport {
 
     @JvmStatic
     fun getReferencedVirtualFiles(project: Project, tags: List<TagDetails>): List<VirtualFile> {
-        return collectVisibleFiles(project, tags.mapNotNull(::getVirtualFile))
+        val narrowed = tags.filterIsInstance<SelectionTagDetails>().filter { it.exactRange && it.selected }
+            .map { it.virtualFile }.toSet()
+        return collectVisibleFiles(project, tags.mapNotNull(::getVirtualFile)).filterNot { it in narrowed }
     }
 
     @JvmStatic
