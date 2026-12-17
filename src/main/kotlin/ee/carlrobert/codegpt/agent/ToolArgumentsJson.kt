@@ -63,7 +63,7 @@ private val wholeNumber = Regex("[0-9]+(?:[.]0+)?")
 
 private fun normalizedRead(args: JsonObject): JsonObject? {
     val fields = args.toMutableMap()
-    for (name in listOf("offset", "limit")) {
+    for (name in listOf("offset", "limit", "column")) {
         val field = args[name] ?: continue
         if (field == JsonNull) continue
         val raw = (field as? JsonPrimitive)?.content?.trim() ?: return null
@@ -94,7 +94,7 @@ private fun validationHint(tool: String): String? = when (tool) {
     EditSymbolTool.NAME -> EditTool.Issue.SYMBOL.hint
     MultiEditTool.NAME -> EditTool.Issue.BATCH.hint
     DiagnosticsTool.NAME -> "Diagnostics requires file_path and an optional filter of errors_only or all."
-    ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 500 lines)."
+    ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 500 lines). Optional column requires limit=1."
     TodoWriteTool.NAME -> "Each todo needs content, activeForm and status (PENDING, IN_PROGRESS or COMPLETED). No tasks changed."
     IntelliJSearchTool.NAME -> "Use a pattern and scope project, module, directory or file. Directory and file require a path."
     else -> null

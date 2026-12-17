@@ -114,4 +114,65 @@ class LargeReadToolTest : BasePlatformTestCase() {
         val result = runBlocking { tool.execute(ReadTool.Args(file.path, 1, 1)) } as ReadTool.Result.Error
         assertTrue(result.error.contains("UTF-8"))
     }
+
+    fun testWideWebProjectRepeatedTargetedReads() {
+        val root = Files.createDirectories(root().resolve("assets"))
+        val wide = "const entry = '" + "x".repeat(16384) + "';"
+        val text = "// line\n".repeat(3000) + wide
+        repeat(500) { Files.writeString(root.resolve("asset$it.js"), text + "/*$it*/") }
+        val tool = ReadTool(project, "web", HookManager(project))
+        val times = runBlocking {
+            (0 until 100).map {
+                val n = it * 5
+                val path = root.resolve("asset$n.js")
+                val start = System.nanoTime()
+                val result = tool.execute(ReadTool.Args(path.toString(), 3001, 1, 16001))
+                assertTrue(result.toString(), result is ReadTool.Result.Success && result.content.endsWith("/*$n*/"))
+                (System.nanoTime() - start) / 1000
+            }
+        }
+        println("WideProject files=500 lines=1500500 readUs=$times")
+    }
+
+    fun testSuccessiveLongLinesReportEachContinuation() {
+        val path = Files.writeString(root().resolve("several.js"), "a".repeat(2400) + "\n" + "b".repeat(2400))
+        val reader = ReadTool(project, "successive", HookManager(project)) { 128000 }
+        fun page(line: Int) = runBlocking { reader.execute(ReadTool.Args(path.toString(), line, 2)) } as ReadTool.Result.Success
+        val first = page(1)
+        assertTrue(first.truncated)
+        assertEquals(1, first.endLine)
+        assertEquals(2001, first.nextColumn)
+        val second = page(2)
+        assertEquals(2, second.clippedLine)
+        assertEquals(2001, second.nextColumn)
+    }
+
+    fun testLongLineColumnContinuationDiskAndDirtyDocument() {
+        val text = "x".repeat(1999) + "\uD801\uDC00" + "a".repeat(4000) + "END"
+        val path = Files.writeString(root().resolve("wide.js"), "start\n$text\nnext")
+        val reader = ReadTool(project, "columns", HookManager(project)) { 128000 }
+        fun checkSlices(expected: String, unsaved: Boolean) {
+            var column: Int? = 1
+            val all = StringBuilder()
+            while (column != null) {
+                val next = column
+                val page = runBlocking { reader.execute(ReadTool.Args(path.toString(), 2, 1, next)) } as ReadTool.Result.Success
+                assertEquals(unsaved, page.unsaved)
+                all.append(page.content.substringAfter('\t'))
+                assertTrue(page.nextColumn == null || page.nextColumn > next)
+                assertFalse(all.last().isHighSurrogate())
+                column = page.nextColumn
+            }
+            assertEquals(expected, all.toString())
+        }
+        checkSlices(text, false)
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        myFixture.openFileInEditor(file)
+        WriteCommandAction.runWriteCommandAction(project) {
+            myFixture.editor.document.insertString(6, "new")
+        }
+        checkSlices("new$text", true)
+        assertTrue(runBlocking { reader.execute(ReadTool.Args(path.toString(), 2, 2, 10)) } is ReadTool.Result.Error)
+    }
+
 }

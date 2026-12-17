@@ -76,4 +76,13 @@ class Workspace020Test {
         check(WorkingSets.decode("""{"A":["./relative"]}""").isEmpty())
         check(WorkingSets.decode(" ".repeat(65537)).isEmpty())
     }
+
+    @Test fun equivalentReadsShareOnlyIdenticalContent() {
+        val history = read("a", """{"file_path":"A.kt","limit":10}""") +
+            read("b", """{"limit":10,"offset":1,"file_path":"A.kt"}""") +
+            read("c", """{"limit":1,"column":2001,"file_path":"A.kt"}""")
+        check(projectRepeatedReads(history).count { it.content == page } == 2)
+        check(history.count { it.content == page } == 3)
+    }
+
 }

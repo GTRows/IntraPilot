@@ -151,4 +151,18 @@ class AgentContextCompactionTest {
     private fun user(text: String) = Message.User(text, RequestMetaInfo.Empty)
     private fun assistant(text: String) = Message.Assistant(text, ResponseMetaInfo.Empty)
     private fun repeat(text: String, count: Int) = text.repeat(count)
+
+    @Test fun longTranscriptKeepsBothEndsWithBoundedSummary() {
+        val final = user("continue")
+        val history = listOf(user("original")) + List(2000) { assistant("x".repeat(3990) + "end$it") } + final
+        val start = System.nanoTime()
+        repeat(20) {
+            val plan = checkNotNull(AgentContextCompaction.plan(history, 256, forContinuation = true))
+            val source = plan.createSummaryPrompt().messages.last().content
+            assertTrue(source.startsWith("User: original") && source.endsWith("end1999") && source.length <= 256)
+            assertEquals(final, plan.withSummary("summary")!!.last())
+        }
+        println("Compaction 2000x4000 chars x20 ms=" + (System.nanoTime() - start) / 1_000_000)
+    }
+
 }

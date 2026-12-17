@@ -115,7 +115,7 @@ internal class AgentContextCompaction private constructor(
                 split = start
             }
             val older = safe.take(split) + safe.drop(end)
-            val retained = safe.subList(split, end)
+            val retained = safe.subList(split, end).toList()
             fun preserve(message: Message): Boolean = message is Message.System ||
                 (message is Message.User && shouldHideInAgentToolWindow(message) &&
                     !isCompactedContextSummary(message))
@@ -124,7 +124,7 @@ internal class AgentContextCompaction private constructor(
             val source = buildString {
                 // Keep the oldest goals and the latest results when a long transcript must be excerpted.
                 val separator = "\n[Earlier context excerpted]\n"
-                val text = toSummarize.joinToString("\n\n") { message ->
+                fun line(message: Message): String {
                     val role = when (message) {
                         is Message.User -> "User"
                         is Message.Assistant -> "Assistant"
@@ -132,12 +132,26 @@ internal class AgentContextCompaction private constructor(
                         is Message.Tool.Result -> "Tool result (${message.tool})"
                         else -> "Context"
                     }
-                    "$role: ${message.content.take(4_000)}"
+                    return "$role: ${message.content.take(4_000)}"
                 }
-                if (text.length <= maxInputChars) append(text)
-                else {
+                for (message in toSummarize) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(line(message))
+                    if (length <= maxInputChars) continue
                     val half = (maxInputChars - separator.length) / 2
-                    append(text.take(half)).append(separator).append(text.takeLast(half))
+                    setLength(if (this[half - 1].isHighSurrogate()) half - 1 else half)
+                    val tail = ArrayDeque<String>()
+                    var chars = 0
+                    for (recent in toSummarize.asReversed()) {
+                        val part = line(recent)
+                        if (tail.isNotEmpty()) chars += 2
+                        tail.addFirst(part)
+                        chars += part.length
+                        if (chars >= half) break
+                    }
+                    val suffix = tail.joinToString("\n\n").takeLast(half)
+                    append(separator).append(suffix.dropWhile { it.isLowSurrogate() })
+                    break
                 }
             }
             if (source.isBlank()) return null

@@ -51,7 +51,7 @@ class ReadTool(
         Unsaved editor content is included. Results use line numbers starting at 1.
         Prefer the selected code or a search hit. Set offset to its first line and limit to the number of lines needed.
         Pages adapt to available context, up to 500 lines. Do not start at line 1 to inspect a known method further down.
-        Use the next offset shown in a truncated result to continue. Lines longer than 2000 characters are truncated.
+        Use the next offset shown in a truncated result to continue. For a clipped line set offset to that line, limit=1 and column to the suggested 1-based UTF-16 column.
     """.trimIndent(),
     argsClass = Args::class,
     resultClass = Result::class,
@@ -95,7 +95,9 @@ class ReadTool(
         @property:LLMDescription(
             "The number of lines to read from offset, up to 500. The actual page may be smaller depending on remaining context."
         )
-        val limit: Int? = null
+        val limit: Int? = null,
+        @property:LLMDescription("First UTF-16 column, 1-based. Only with limit=1. Read up to 2000 more characters.")
+        val column: Int? = null
     )
 
     @Serializable
@@ -111,7 +113,9 @@ class ReadTool(
             val endLine: Int? = null,
             val unsaved: Boolean = false,
             val encoding: String? = null,
-            val clipped: Boolean = false
+            val clipped: Boolean = false,
+            val nextColumn: Int? = null,
+            val clippedLine: Int? = null
         ) : Result()
 
         @Serializable
@@ -122,6 +126,8 @@ class ReadTool(
     }
 
     override suspend fun doExecute(args: Args): Result {
+        if (args.column != null && (args.column !in 1..ProjectFileAccess.MAX_READ_BYTES || args.limit != 1))
+            return Result.Error(args.filePath, "Use column >= 1 with limit=1.")
         val settingsService = project.service<ProxyAISettingsService>()
         return try {
             currentCoroutineContext().ensureActive()
@@ -229,7 +235,8 @@ class ReadTool(
             is Result.Success -> {
                 val raw = buildString {
                     if (result.unsaved) appendLine("Unsaved editor text. Ask the user to save before editing.")
-                    if (result.clipped) appendLine("Long line clipped. Do not use it for exact replacement.")
+                    if (result.clipped) appendLine("Long line clipped. Do not use it for exact replacement." +
+                        (result.nextColumn?.let { " Continue with offset=${result.clippedLine}, limit=1, column=$it." } ?: ""))
                     if (result.lineCount == 0) appendLine("No lines in this range. Check the offset before retrying.")
                     if (result.truncated) {
                         val nextOffset = result.endLine?.plus(1)
@@ -303,7 +310,8 @@ class ReadTool(
             val count = (args.limit ?: budget.lines).coerceIn(1, budget.lines)
             (start until document.lineCount).asSequence().take(count + 1).map { index ->
                 checkCancelled()
-                val from = document.getLineStartOffset(index)
+                val from = document.getLineStartOffset(index) + ((args.column ?: 1) - 1)
+                if (from > document.getLineEndOffset(index)) return@map ""
                 val to = minOf(from + MAX_LINE_CHARS + 1, document.getLineEndOffset(index))
                 document.getText(TextRange(from, to))
             }.toList()
@@ -326,7 +334,7 @@ class ReadTool(
         try {
             Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
                 val reader = InputStreamReader(ByteStreams.limit(input, size), charset.newDecoder())
-                val lines = boundedLines(reader, start, checkCancelled)
+                val lines = boundedLines(reader, start, skipColumns = (args.column ?: 1) - 1, checkCancelled = checkCancelled)
                 return formatPage(args, fileType, start, lines, budget, checkCancelled)
             }
         } catch (_: CharacterCodingException) {
@@ -335,11 +343,12 @@ class ReadTool(
     }
 
     // readLine() would allocate the whole physical line, including lines skipped before offset.
-    internal fun boundedLines(reader: java.io.Reader, start: Int, checkCancelled: () -> Unit): Iterator<String> =
+    internal fun boundedLines(reader: java.io.Reader, start: Int, skipColumns: Int = 0, checkCancelled: () -> Unit): Iterator<String> =
         iterator {
             val chunk = CharArray(4096)
             val prefix = StringBuilder(MAX_LINE_CHARS + 1)
             var skip = start
+            var columns = skipColumns
             var afterCr = false
             var first = true
             while (true) {
@@ -365,7 +374,9 @@ class ReadTool(
                                 prefix.setLength(0)
                             }
                         }
-                        else -> if (skip == 0 && prefix.length <= MAX_LINE_CHARS) prefix.append(ch)
+                        else -> if (skip == 0) {
+                            if (columns > 0) columns-- else if (prefix.length <= MAX_LINE_CHARS) prefix.append(ch)
+                        }
                     }
                 }
             }
@@ -386,9 +397,13 @@ class ReadTool(
         var remaining = budget.tokens
         var more = false
         var clipped = false
+        var nextColumn: Int? = null
+        var clippedLine: Int? = null
         while (count < limit && remaining > 0 && lines.hasNext()) {
             checkCancelled()
             val text = lines.next()
+            if (text.firstOrNull()?.isLowSurrogate() == true || (args.column ?: 1) > 1 && text.isEmpty())
+                return Result.Success(args.filePath, "", 0, false, fileType)
             require('\u0000' !in text) { "Binary files are not supported" }
             val end = if (text.length > MAX_LINE_CHARS && text[MAX_LINE_CHARS - 1].isHighSurrogate())
                 MAX_LINE_CHARS - 1 else MAX_LINE_CHARS
@@ -401,17 +416,28 @@ class ReadTool(
                 more = true
                 break
             }
-            if (text.length > MAX_LINE_CHARS || tokens > remaining) clipped = true
-            page.append(if (tokens > remaining) line.truncateTokens(remaining) else line)
+            var shown = line
+            if (text.length > MAX_LINE_CHARS || tokens > remaining) {
+                clipped = true
+                if (tokens > remaining) {
+                    var n = minOf(end, text.length, (remaining - 12).coerceAtLeast(1) / 4)
+                    if (n > 0 && text[n - 1].isHighSurrogate()) n--
+                    shown = "${start + count + 1}\t${text.take(n)}\n"
+                }
+                clippedLine = start + count + 1
+                nextColumn = (args.column ?: 1) + shown.length - shown.indexOf('\t') - 2
+            }
+            page.append(shown)
             remaining -= tokens
             count++
+            if (clipped) break
         }
         val complete = args.limit != null && count >= args.limit.coerceAtLeast(1)
         more = !complete && (more || lines.hasNext())
         return Result.Success(
             filePath = args.filePath,
             content = page.toString().removeSuffix("\n"),
-            clipped = clipped,
+            clipped = clipped, nextColumn = nextColumn, clippedLine = clippedLine,
             lineCount = count,
             truncated = more,
             fileType = fileType,
