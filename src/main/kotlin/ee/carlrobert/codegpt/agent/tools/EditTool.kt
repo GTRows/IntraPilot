@@ -15,6 +15,7 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFileManager
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
+import ee.carlrobert.codegpt.agent.rollback.RollbackDiffData
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
 import ee.carlrobert.codegpt.settings.agents.AgentChoice
@@ -70,7 +71,7 @@ class EditTool(
 
     internal enum class Issue(val badge: String, val hint: String) {
         MISSING("Text not found", "No exact match. Copy a smaller unique old_string from the latest Read. Preserve tabs and omit line numbers. Do not repeat identical arguments."),
-        SYMBOL("Check method", "Specify an existing Java method as package.Class#method. For overloads include its declaration_line. Supply a complete valid method body in braces."),
+        SYMBOL("Check method", "Specify Java package.Class#method or JS/TS Class#method or #function with a block body. For overloads include its declaration_line. Supply a complete valid method body in braces."),
         BATCH("Check edits", "Supply 2 to 20 unique, non-overlapping edits against the original file. No changes applied."),
         AMBIGUOUS("Multiple matches", "Multiple blocks match. Include unique surrounding lines from Read."),
         NUMBERED("Check line numbers", "Remove Read line numbers and their tab separators from both strings. Use current lines."),
@@ -244,18 +245,21 @@ class EditTool(
             val newStringPreview: String? = null,
             val editLocations: List<EditLocation> = emptyList(),
             val adjustedOld: String? = null,
-            val adjustedNew: String? = null
+            val adjustedNew: String? = null,
+            val appliedIndices: List<Int> = emptyList()
         ) : Result()
 
         @Serializable
         data class Error(
             val filePath: String,
-            val error: String
+            val error: String,
+            val confirmedFiles: Int = 0,
+            val recovery: String? = null
         ) : Result()
     }
 
     internal data class Match(val offset: Int, val old: String, val replacement: String, val adjusted: Boolean)
-    internal class Plan(val mutation: ProjectFileAccess.Mutation, val match: Match, val edits: Int = 1)
+    internal class Plan(val mutation: ProjectFileAccess.Mutation, val match: Match, val edits: Int = 1, val run: String? = null)
 
     internal suspend fun prepareStructured(
         filePath: String, description: String, count: Int,
@@ -284,6 +288,58 @@ class EditTool(
         args to Plan(mutation, match, count)
     }
 
+    internal suspend fun reviewEdits(
+        groups: Map<String, List<MultiEditTool.Change>>, title: String,
+        approve: suspend (List<RollbackDiffData>) -> Set<Int>,
+        resolve: (String, List<MultiEditTool.Change>) -> Match
+    ): Result = withContext(Dispatchers.IO) {
+        val first = groups.keys.first()
+        val ledger = project.service<RollbackService>()
+        val run = ledger.activeRunId(sessionId)
+            ?: return@withContext Result.Error(first, "Start a Build turn before editing multiple files.")
+        val prepared = groups.map { (path, changes) ->
+            prepareStructured(path, title, changes.size) { _, _, text -> resolve(text, changes) }
+        }
+        val plans = prepared.map { it.second.mutation }
+        if (plans.distinctBy { it.path }.size != plans.size || plans.distinctBy { it.document }.size != plans.size ||
+            plans.sumOf { it.before.length + it.after.length } > 512_000)
+            return@withContext Result.Error(first, "Use distinct files and at most 512000 preview characters.")
+        currentCoroutineContext().ensureActive()
+        val selected = approve(plans.map { RollbackDiffData(it.path.toString(), it.before, it.after) }).sorted()
+        currentCoroutineContext().ensureActive()
+        if (selected.isEmpty() || selected.any { it !in plans.indices })
+            return@withContext Result.Error(first, Issue.REJECTED.hint)
+        val access = ProjectFileAccess(project.basePath)
+        for (plan in plans) {
+            checkTarget(plan.path)
+            require(access.unchanged(plan) && ledger.activeRunId(sessionId) == run) { Issue.STALE.hint }
+        }
+        val saved = mutableListOf<Int>()
+        var changes = 0
+        fun positions() = saved.joinToString { (it + 1).toString() }
+        for (index in selected) {
+            currentCoroutineContext().ensureActive()
+            val (input, plan) = prepared[index]
+            val result = try {
+                executeApproved(input, Plan(plan.mutation, plan.match, plan.edits, run))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (cancelled: com.intellij.openapi.progress.ProcessCanceledException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.Error(input.filePath, failure(error))
+            }
+            if (result is Result.Error) return@withContext Result.Error(input.filePath,
+                "Stopped at file ${index + 1}. Confirmed positions: ${positions().ifEmpty { "none" }}. " +
+                    "${result.error} Inspect changes. Do not replay the batch.", saved.size)
+            saved += index
+            changes += plan.edits
+        }
+        val note = if (selected.size == plans.size) "" else " Omitted files were not approved. Do not retry."
+        Result.Success(prepared[saved.first()].first.filePath, changes,
+            "Applied file positions ${positions()} of ${plans.size} in first appearance order.$note", appliedIndices = saved)
+    }
+
     private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, Plan>())
 
     private fun checkTarget(path: java.nio.file.Path) {
@@ -298,7 +354,7 @@ class EditTool(
             (!settings.hasAllowRulesForTool(NAME) || decision == ToolPermissionPolicy.Decision.ALLOW)) { Issue.DENIED.hint }
     }
 
-    internal suspend fun prepareApproval(args: Args): Plan = withContext(Dispatchers.IO) {
+    internal suspend fun prepareApproval(args: Args, suggest: ((Int) -> Unit)? = null): Plan = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val access = ProjectFileAccess(project.basePath)
         require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
@@ -312,7 +368,25 @@ class EditTool(
             val index = before.indexOf(oldString)
             if (index < 0) {
                 require(!args.replaceAll) { Issue.MISSING.hint }
-                match = matchBlock(before, oldString, newString) { context.ensureActive() }
+                try {
+                    match = matchBlock(before, oldString, newString) { context.ensureActive() }
+                } catch (error: IllegalArgumentException) {
+                    if (suggest != null && issue(error.message.orEmpty()) == Issue.MISSING) {
+                        val sample = oldString.take(4096)
+                        val anchors = sample.lineSequence().take(32).map { it.trim() }
+                            .filter { it.length in 8..180 }.sortedByDescending { it.length }.take(3) +
+                            Regex("[A-Za-z_][A-Za-z_0-9]{7,79}").findAll(sample).map { it.value }.distinct().take(3)
+                        for (anchor in anchors) {
+                            context.ensureActive()
+                            val at = before.indexOf(anchor)
+                            if (at >= 0 && before.indexOf(anchor, at + 1) < 0) {
+                                suggest(1 + before.subSequence(0, at).count { it == '\n' })
+                                break
+                            }
+                        }
+                    }
+                    throw error
+                }
                 return@capture before.replaceRange(match.offset, match.offset + match.old.length, match.replacement)
             }
             require(args.replaceAll || before.indexOf(oldString, index + 1) < 0) { Issue.AMBIGUOUS.hint }
@@ -365,6 +439,9 @@ class EditTool(
                 WriteCommandAction.runWriteCommandAction(project) {
                     require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
                     checkTarget(mutation.path)
+                    require(plan.run == null || project.service<RollbackService>().activeRunId(sessionId) == plan.run) {
+                        Issue.STALE.hint
+                    }
                     job.ensureActive()
                     document.setText(mutation.after)
                     FileDocumentManager.getInstance().saveDocument(document)

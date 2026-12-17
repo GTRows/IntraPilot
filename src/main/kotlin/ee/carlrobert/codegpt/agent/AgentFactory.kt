@@ -466,7 +466,7 @@ object AgentFactory {
             }
         }
         val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-            val reads = calls.count { it.tool == ReadTool.NAME }
+            val reads = calls.count { it.tool == ReadTool.NAME || it.tool == EditTool.NAME }
             val remaining = if (reads == 0) null else llm.writeSession {
                 ReadAllowance.perRead(model.contextLength, model.maxOutputTokens, tokenizer().tokenCountFor(prompt).toLong(), reads)
             }
@@ -642,6 +642,7 @@ object AgentFactory {
                 tool(editor)
                 if (SubagentTool.READ in selected) {
                     tool(EditSymbolTool(editor))
+                    editor.recoveryReader = ReadTool(project, sessionId, hookManager) { ReadAllowance.current() }
                     tool(MultiEditTool(editor))
                 }
             }

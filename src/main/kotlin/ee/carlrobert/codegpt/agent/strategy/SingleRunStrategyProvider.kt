@@ -18,6 +18,7 @@ import ee.carlrobert.codegpt.agent.ToolRunProgress
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ee.carlrobert.codegpt.agent.ReadAllowance
+import ee.carlrobert.codegpt.agent.tools.EditTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -160,7 +161,7 @@ internal class SingleRunStrategyProvider(
             }
 
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-                val reads = calls.count { it.tool == ReadTool.NAME }
+                val reads = calls.count { it.tool == ReadTool.NAME || it.tool == EditTool.NAME }
                 val remaining = if (reads == 0) null else llm.writeSession {
                     ReadAllowance.perRead(model.contextLength, model.maxOutputTokens, tokenizer().tokenCountFor(prompt).toLong(), reads)
                 }

@@ -137,7 +137,7 @@ class StructuredEditsTest : BasePlatformTestCase() {
         val fields = multi.getValue("properties").jsonObject
         val item = fields.getValue("edits").jsonObject.getValue("items").jsonObject
         assertEquals(setOf("old_string", "new_string"), item.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
-        assertTrue(item.getValue("properties").jsonObject.keys.containsAll(setOf("old_string", "new_string")))
+        assertTrue(item.getValue("properties").jsonObject.keys.containsAll(setOf("old_string", "new_string", "file_path")))
         val single = generator.generate(EditSymbolTool(confirm).descriptor)
         assertTrue(single.getValue("properties").jsonObject.keys.containsAll(setOf("file_path", "symbol", "new_body", "short_description", "declaration_line")))
         assertFalse(single.getValue("required").jsonArray.any { it.jsonPrimitive.content == "declaration_line" })
@@ -160,4 +160,116 @@ class StructuredEditsTest : BasePlatformTestCase() {
             assertNull(ReadAllowance.current())
         }
     }
+
+    private fun extra(name: String, text: String): Path {
+        val path = Files.writeString(Path.of(requireNotNull(project.basePath)).resolve(session).resolve(name), text)
+        requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        return path
+    }
+
+    fun testScriptBodyPreviewAndExactReplacement() {
+        file()
+        project.service<RollbackService>().startSession(session)
+        for ((name, symbol, declaration) in listOf(
+            Triple("main.js", "#run", "export function run() { return /[{}]/.test('}'); }"),
+            Triple("service.ts", "Box#run", "export class Box<T> { run(v: T): T { return v; } }"),
+            Triple("arrow.ts", "#run", "export const run = (v: number): number => { return v; };")
+        )) {
+            val text = "// \uD801\uDC00 function run() {}\n$declaration\n"
+            val path = extra(name, text)
+            val expected = text.replace(if (name.endsWith(".js")) "{ return /[{}]/.test('}'); }" else "{ return v; }",
+                "{ throw new Error(); }")
+            val args = EditSymbolTool.Args("$session/$name", symbol, "{ throw new Error(); }", "Update", 2)
+            var seen = 0
+            val tool = EditSymbolTool(editor {
+                seen++
+                assertEquals(expected, it.proposedContent)
+                true
+            })
+            for (bad in listOf(args.copy(declarationLine = 1), args.copy(newBody = "{} function other() {}"),
+                args.copy(newBody = "{ const x = ; }"))) {
+                assertTrue(background { tool.execute(bad) } is EditTool.Result.Error)
+            }
+            assertEquals(0, seen)
+            val result = background { tool.execute(args) }
+            assertTrue(result.toString(), result is EditTool.Result.Success)
+            assertEquals(1, seen)
+            assertEquals(expected, Files.readString(path))
+        }
+    }
+
+    fun testMultiFileEditApprovalStaleAndRollback() {
+        val path = file()
+        val extra = extra("second.txt", "alpha")
+        val ledger = project.service<RollbackService>()
+        val run = ledger.startSession(session)
+        val args = batch().copy(edits = batch().edits + MultiEditTool.Change("alpha", "beta", "$session/second.txt"))
+        val confirm = editor { error("Single file approval not expected") }
+        val tool = MultiEditTool(confirm) { diffs ->
+            assertEquals(2, diffs.size)
+            assertEquals("beta", diffs.last().afterText)
+            setOf(0, 1)
+        }
+        assertTrue(background { MultiEditTool(confirm).execute(args) } is EditTool.Result.Error)
+        assertTrue(background { MultiEditTool(confirm) { emptySet() }.execute(args) } is EditTool.Result.Error)
+        assertTrue(background { tool.execute(args.copy(edits = args.edits + MultiEditTool.Change("absent", "new"))) } is EditTool.Result.Error)
+        assertEquals(original, Files.readString(path))
+        assertEquals("alpha", Files.readString(extra))
+        val result = background { tool.execute(args) }
+        assertTrue(result.toString(), result is EditTool.Result.Success)
+        assertEquals(listOf(0, 1), (result as EditTool.Result.Success).appliedIndices)
+        assertTrue("long n" in Files.readString(path))
+        assertEquals("beta", Files.readString(extra))
+        ledger.finishRun(run)
+        background { ledger.rollbackRun(run) }
+        assertEquals(original, Files.readString(path))
+        assertEquals("alpha", Files.readString(extra))
+        ledger.startSession(session)
+        var reviewed = false
+        val stale = MultiEditTool(confirm) { reviewed = true; Files.writeString(extra, "changed"); setOf(0, 1) }
+        assertTrue(background { stale.execute(args) } is EditTool.Result.Error)
+        assertEquals(original, Files.readString(path))
+        assertTrue(reviewed)
+        assertEquals("changed", Files.readString(extra))
+    }
+
+    fun testMultiFileEditSelectOnlySecondAndShowCount() {
+        val path = file()
+        val other = extra("other.txt", "old")
+        val ledger = project.service<RollbackService>()
+        val run = ledger.startSession(session)
+        val args = batch().copy(edits = batch().edits + MultiEditTool.Change("old", "new", "$session/other.txt"))
+        val tool = MultiEditTool(editor { error("Not a single file") }) { setOf(1) }
+        val result = background { tool.execute(args) } as EditTool.Result.Success
+        assertEquals(listOf(1), result.appliedIndices)
+        assertEquals(original, Files.readString(path))
+        assertEquals("new", Files.readString(other))
+        val card = ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor.ToolCallDescriptorFactory.create(
+            project, MultiEditTool.NAME, args, result)
+        assertEquals("other.txt", card.titleMain)
+        assertEquals("[1 of 2 files]", card.secondaryBadges.single().text)
+        ledger.finishRun(run)
+        assertEquals(1, ledger.getRunDiffs(run).size)
+        background { ledger.rollbackRun(run) }
+        assertEquals("old", Files.readString(other))
+    }
+
+    fun testMismatchRecoveryRequiresFreshApproval() {
+        val path = file()
+        project.service<RollbackService>().startSession(session)
+        var seen = 0
+        val edit = editor { seen++; true }
+        val args = EditTool.Args(relative, "int run(int n) { return 1; }\nwrong", "int run(int n) { return n; }", "Fix")
+        assertNull((background { edit.execute(args) } as EditTool.Result.Error).recovery)
+        edit.recoveryReader = ReadTool(project, session, HookManager(project))
+        val limited = background { withContext(ReadAllowance(0)) { edit.execute(args) } }
+        assertNull((limited as EditTool.Result.Error).recovery)
+        val failed = background { edit.execute(args) } as EditTool.Result.Error
+        assertTrue(failed.toString(), failed.recovery.orEmpty().contains("int run(int n)"))
+        assertEquals(0, seen)
+        assertEquals(original, Files.readString(path))
+        assertTrue(background { edit.execute(args.copy(oldString = args.oldString.substringBefore('\n'))) } is EditTool.Result.Success)
+        assertEquals(1, seen)
+    }
+
 }

@@ -345,7 +345,8 @@ object ProxyAIAgent {
                     tool(editor)
                     if (enabled(SubagentTool.READ)) {
                         tool(EditSymbolTool(editor))
-                        tool(MultiEditTool(editor))
+                        editor.recoveryReader = ReadTool(project, sessionId, hookManager) { ReadAllowance.current() }
+                        tool(MultiEditTool(editor, events::approveFileSet))
                     }
                 }
                 if (enabled(SubagentTool.WRITE)) tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager, events::approveFileSet), writeApproval))

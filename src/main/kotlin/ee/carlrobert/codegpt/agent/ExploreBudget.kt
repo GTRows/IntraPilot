@@ -200,7 +200,8 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
             is EditSymbolTool.Args -> digest(args.filePath) to digest(Json.encodeToString(EditSymbolTool.Args.serializer(), args.copy(shortDescription = "")))
             is MultiEditTool.Args -> digest(args.filePath) to digest(Json.encodeToString(MultiEditTool.Args.serializer(), args.copy(shortDescription = "")))
             is EditTool.Args -> digest(args.filePath) to digest(Json.encodeToString(EditTool.Args.serializer(), args.copy(shortDescription = "")))
-            is WriteTool.Args -> digest(args.filePath) to digest("Write:" + args.content)
+            is WriteTool.Args -> digest(args.filePath) to digest(if (args.additionalFiles.isEmpty()) "Write:" + args.content
+                else "WriteSet:" + Json.encodeToString(WriteTool.Args.serializer(), args))
             else -> null
         }
     }
@@ -251,6 +252,12 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                 if (key != null) {
                     when (val outcome = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }) {
                         is EditTool.Result.Error -> {
+                            if (outcome.confirmedFiles > 0) {
+                                confirmedChanges += outcome.confirmedFiles
+                                applied[key.first] = key.second
+                                newInput()
+                                progress = true
+                            }
                             val issue = EditTool.issue(outcome.error)
                             if (issue == EditTool.Issue.MISSING || issue == EditTool.Issue.AMBIGUOUS ||
                                 issue == EditTool.Issue.NUMBERED) mismatches[key] = issue
@@ -268,7 +275,11 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                         is EditTool.Result.Success, is WriteTool.Result.Success -> {
                             applied[key.first] = key.second
                             if (applied.size > 512) applied.remove(applied.keys.first())
-                            confirmedChanges += (outcome as? WriteTool.Result.Success)?.appliedIndices?.size?.coerceAtLeast(1) ?: 1
+                            confirmedChanges += when (outcome) {
+                                is EditTool.Result.Success -> outcome.appliedIndices.size.coerceAtLeast(1)
+                                is WriteTool.Result.Success -> outcome.appliedIndices.size.coerceAtLeast(1)
+                                else -> 1
+                            }
                             newInput()
                             progress = true
                         }

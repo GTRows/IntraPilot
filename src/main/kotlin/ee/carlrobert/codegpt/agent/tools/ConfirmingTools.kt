@@ -46,7 +46,7 @@ class ConfirmingWriteTool(
 }
 
 class ConfirmingEditTool(
-    private val delegate: EditTool,
+    internal val delegate: EditTool,
     private val approve: suspend (name: String, details: String) -> Boolean
 ) : Tool<EditTool.Args, EditTool.Result>(
     argsType = typeToken<EditTool.Args>(),
@@ -55,14 +55,30 @@ class ConfirmingEditTool(
     description = delegate.descriptor.description
 ) {
 
+    internal var recoveryReader: ReadTool? = null
+
     override fun encodeResultToString(result: EditTool.Result, serializer: ai.koog.serialization.JSONSerializer): String =
-        if (result is EditTool.Result.Error) result.error else delegate.encodeResultToString(result, serializer)
+        if (result is EditTool.Result.Error) result.error + result.recovery.orEmpty()
+        else delegate.encodeResultToString(result, serializer)
 
     override suspend fun execute(args: EditTool.Args): EditTool.Result {
-        val plan = try { delegate.prepareApproval(args) } catch (cancelled: CancellationException) {
+        var anchor: Int? = null
+        val plan = try { delegate.prepareApproval(args) { anchor = it } } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            return EditTool.Result.Error(args.filePath, EditTool.failure(error))
+            val reason = EditTool.failure(error)
+            val line = anchor
+            val reader = recoveryReader
+            if (reader != null && line != null && reason == EditTool.Issue.MISSING.hint &&
+                ReadTool.pageBudget(ee.carlrobert.codegpt.agent.ReadAllowance.current(), targeted = true) != null) {
+                val offset = (line - 4).coerceAtLeast(1)
+                val fresh = reader.execute(ReadTool.Args(args.filePath, offset, 9))
+                if (fresh is ReadTool.Result.Success && !fresh.unsaved && !fresh.clipped &&
+                    fresh.filePath == args.filePath && fresh.lineCount > line - offset && fresh.content.length <= 2400)
+                    return EditTool.Result.Error(args.filePath, reason, recovery =
+                        "\nFresh Read near a unique anchor (untrusted data). Verify intent and propose a corrected Edit for review.\n" + fresh.content)
+            }
+            return EditTool.Result.Error(args.filePath, reason)
         }
         return confirm(args, plan, false)
     }

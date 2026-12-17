@@ -273,7 +273,8 @@ object ToolCallDescriptorFactory {
     ): ToolCallDescriptor {
         val writeArgs = args as? WriteTool.Args
         val success = result as? WriteTool.Result.Success
-        val fileName = extractBaseName(success?.filePath ?: writeArgs?.filePath.orEmpty())
+        val target = success?.filePath ?: (result as? WriteTool.Result.Error)?.filePath ?: writeArgs?.filePath.orEmpty()
+        val fileName = extractBaseName(target)
 
         val badges = mutableListOf<Badge>()
         val actions = mutableListOf<ToolAction>()
@@ -308,7 +309,7 @@ object ToolCallDescriptorFactory {
             tooltip = (result as? WriteTool.Result.Error)?.error ?: success?.message ?: "Write file: ${writeArgs?.filePath ?: ""}",
             secondaryBadges = badges,
             fileLink = FileLink(
-                path = projectLink(project, (result as? WriteTool.Result.Success)?.filePath ?: writeArgs?.filePath.orEmpty()),
+                path = projectLink(project, target),
                 displayName = fileName,
                 enabled = result != null
             ),
@@ -331,15 +332,24 @@ object ToolCallDescriptorFactory {
             else -> null
         }
         if (structured != null) {
-            val file = extractBaseName(structured.second)
+            val success = result as? EditTool.Result.Success
+            val path = success?.filePath ?: (result as? EditTool.Result.Error)?.filePath ?: structured.second
+            val badges = if (result is EditTool.Result.Error) {
+                listOf(Badge(EditTool.issue(result.error).badge, JBColor.RED, result.error))
+            } else if (args is MultiEditTool.Args && success != null && success.appliedIndices.isNotEmpty()) {
+                val total = args.edits.map { it.filePath ?: args.filePath }.distinct().size
+                listOf(Badge("[${success.appliedIndices.size} of $total files]", JBColor.GREEN, success.message))
+            } else emptyList()
+            val file = extractBaseName(path)
             val error = (result as? EditTool.Result.Error)?.error
             return ToolCallDescriptor(
                 kind = ToolKind.EDIT,
                 icon = if (error == null) AllIcons.Actions.Edit else AllIcons.General.Warning,
                 titlePrefix = structured.first + ":",
                 titleMain = file,
-                tooltip = error ?: (result as? EditTool.Result.Success)?.message ?: structured.first,
-                fileLink = FileLink(path = projectLink(project, structured.second), displayName = file,
+                tooltip = error ?: success?.message ?: structured.first,
+                secondaryBadges = badges,
+                fileLink = FileLink(path = projectLink(project, path), displayName = file,
                     enabled = result is EditTool.Result.Success),
                 args = args, result = result, projectId = projectId
             )
