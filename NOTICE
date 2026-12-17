@@ -151,3 +151,7 @@ IntraPilot contributors decoded done.mp3 and request.mp3 to 16-bit little-endian
 stereo PCM, preserving their original sample rates, for local playback.
 The derived files are sounds/herdr/done.pcm and sounds/herdr/request.pcm.
 See the accompanying Apache License in META-INF/LICENSE.
+
+IntraPilot 0.1.29 updates the Agent tab, strategy, task execution, checkpoint
+handling, search recovery, tab naming, history, tool progress tracking, hooks, Chat controls, prompt suggestions
+and synthetic tests.

@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-12-17
+
+### Added
+
+- Let Agent continue independent lookups after a useful read or a new search hit, without retrying blocked searches.
+- Show Agent tab names in Previous Chats and preserve manual names across task updates and restarts.
+- Suggest editable next prompts from recent Chat or Agent answers on demand, without sending or replacing the current draft.
+- Pin a per-tab Agent goal across tool calls and Compact without duplicating it in chat history.
+- Resume an incomplete Build subagent from bounded tool history with profile checks, fresh tool budgets and duplicate change protection.
+- Compile and test selected self-contained Java sources on the local Windows Docker Desktop Linux engine. Offer a single Agent repair and a separately confirmed recheck.
+
 ## [0.1.28] - 2026-12-17
 
 ### Changed
