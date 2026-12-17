@@ -26,13 +26,19 @@ internal data class ReviewOptions(
     var inline: Boolean = true,
     var summary: Boolean = true,
     var commentFormat: String = "**[{severity}] {title}**\n\n**Impact** {impact}\n\n**Evidence** {evidence}\n\n**Suggestion** {fix}\n\n_{category}_",
-    var summaryFormat: String = "## IntraPilot review\n\n{result}\n\n{coverage}\n\n{counts}\n\n{changes}\n\n{tests}"
+    var summaryFormat: String = "## IntraPilot review\n\n{result}\n\n{coverage}\n\n{counts}\n\n{changes}\n\n{tests}",
+    var ruleId: String = "review",
+    var ruleVersion: String = "1",
+    var ruleLanguage: String = "*"
 ) {
     fun validate() {
         require(knowledge.isEmpty() || (knowledge.length <= 240 && knowledge.split('/').all {
             it.isNotBlank() && !it.startsWith('.') && it.none { c -> c in "\\:*?\"<>|" || c.isISOControl() }
         }))
         require(language.isNotBlank() && language.length <= 64 && rules.length <= 2000)
+        val token = Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
+        require(token.matches(ruleId) && token.matches(ruleVersion))
+        require(ruleLanguage == "*" || ruleLanguage.matches(Regex("[A-Za-z0-9]{1,16}")))
         require(depth != ReviewDepth.CUSTOM || rules.isNotBlank())
         require(levels.isNotEmpty() && levels.all { name -> Severity.entries.any { it.name == name } })
         require(commentFormat.length <= 2000 && "{title}" in commentFormat && "{evidence}" in commentFormat)
@@ -43,7 +49,13 @@ internal data class ReviewOptions(
 internal data class ReviewBaseline(
     var head: String = "",
     var issues: MutableList<SavedIssue> = mutableListOf(),
-    var sent: MutableList<String> = mutableListOf()
+    var sent: MutableList<String> = mutableListOf(),
+    var annotations: MutableList<ReviewAnnotation> = mutableListOf()
+)
+
+internal data class ReviewAnnotation(
+    var fileKey: String = "", var readVersion: String = "",
+    var noteVersion: String = "", var note: String = ""
 )
 
 internal data class SavedIssue(var key: String = "", var path: String = "", var line: Int = 0, var title: String = "")
@@ -84,6 +96,9 @@ class PrReviewConfigurable(private val project: Project) : Configurable {
     private val language = JTextField()
     private val folder = JTextField()
     private val rules = JTextArea(3, 45)
+    private val ruleId = JTextField()
+    private val ruleVersion = JTextField()
+    private val ruleLanguage = JTextField()
     private val levels = Severity.entries.associateWith { JBCheckBox(it.name) }
     private val related = JBCheckBox("Inspect related files and tests")
     private val callers = JBCheckBox("Trace Java callers in Deep and Custom reviews")
@@ -104,12 +119,15 @@ class PrReviewConfigurable(private val project: Project) : Configurable {
             .addLabeledComponent("Response language", language)
             .addLabeledComponent("Knowledge folder (optional, relative to project root)", folder, true)
             .addComponent(JLabel("Use INDEX.md with relative Markdown links. Quick reviews use only the diff."))
+            .addLabeledComponent("Rule ID", ruleId)
+            .addLabeledComponent("Rule version", ruleVersion)
+            .addLabeledComponent("Source language (file extension or * for all)", ruleLanguage)
             .addLabeledComponent("Review criteria (required for Custom)", JBScrollPane(rules), true)
             .addComponent(related).addComponent(callers).addComponent(tests).addComponent(verify)
             .addComponent(JLabel("Show findings at these levels"))
             .addComponent(JPanel(FlowLayout(FlowLayout.LEFT)).apply { levels.values.forEach { add(it) } })
             .addComponent(inline)
-            .addLabeledComponent("Comment    {severity} {title} {impact} {evidence} {fix} {category} {location}", JBScrollPane(comment), true)
+            .addLabeledComponent("Comment    {severity} {title} {impact} {evidence} {fix} {category} {location} {rule}", JBScrollPane(comment), true)
             .addComponent(summary)
             .addLabeledComponent("Summary    {result} {coverage} {counts} {changes} {tests}", JBScrollPane(report), true)
             .addComponent(JLabel("Every comment needs approval. Re-review keeps issue titles and locations locally."))
@@ -119,7 +137,8 @@ class PrReviewConfigurable(private val project: Project) : Configurable {
     private fun value() = ReviewOptions(depth.selectedItem as ReviewDepth, language.text.trim(),
         folder.text.trim().replace('\\', '/').trimEnd('/'), rules.text.trim(),
         levels.filterValues { it.isSelected }.keys.map { it.name }, related.isSelected, callers.isSelected,
-        tests.isSelected, verify.isSelected, inline.isSelected, summary.isSelected, comment.text, report.text)
+        tests.isSelected, verify.isSelected, inline.isSelected, summary.isSelected, comment.text, report.text,
+        ruleId.text.trim(), ruleVersion.text.trim(), ruleLanguage.text.trim())
 
     override fun isModified() = store.options(project) != value()
     override fun apply() {
@@ -127,7 +146,7 @@ class PrReviewConfigurable(private val project: Project) : Configurable {
         try {
             options.validate()
         } catch (_: IllegalArgumentException) {
-            throw ConfigurationException("Use a project-relative folder, a language, at least one level and criteria for Custom. Keep {title}, {evidence}, {result} and {coverage} in their templates.")
+            throw ConfigurationException("Use a simple rule ID and version, a file extension or *, a project-relative folder, a language, at least one level and criteria for Custom. Keep {title}, {evidence}, {result} and {coverage} in their templates.")
         }
         store.save(project, options)
     }
@@ -138,6 +157,9 @@ class PrReviewConfigurable(private val project: Project) : Configurable {
         language.text = o.language
         folder.text = o.knowledge
         rules.text = o.rules
+        ruleId.text = o.ruleId
+        ruleVersion.text = o.ruleVersion
+        ruleLanguage.text = o.ruleLanguage
         levels.forEach { (level, box) -> box.isSelected = level.name in o.levels }
         related.isSelected = o.related
         callers.isSelected = o.callers

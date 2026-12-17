@@ -3,15 +3,15 @@ package ee.carlrobert.codegpt.integrations
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.ValidationInfo
-import com.intellij.ui.JBColor
+import com.intellij.ui.EditorTextField
+import com.intellij.openapi.fileTypes.FileTypes
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.ScrollType
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
-import java.awt.Color
-import java.awt.Font
 import javax.swing.*
-import javax.swing.text.DefaultHighlighter
 
 internal class ReviewConfirmation(project: Project, heading: String, private val text: String) : DialogWrapper(project) {
     init {
@@ -25,7 +25,7 @@ internal class ReviewConfirmation(project: Project, heading: String, private val
     }
 }
 
-private fun reviewText(value: String, writable: Boolean) = JTextArea(value).apply {
+internal fun reviewText(value: String, writable: Boolean) = JTextArea(value).apply {
     lineWrap = true
     wrapStyleWord = true
     isEditable = writable
@@ -44,9 +44,15 @@ internal fun PrSnapshot.patchFor(anchor: ChangeLine): Pair<String, Int> {
 }
 
 internal class PrReviewDialog(
-    project: Project, private val snapshot: PrSnapshot, private val report: ReviewReport,
-    private val options: ReviewOptions, private val baseline: ReviewBaseline, private val canPost: Boolean
-) : DialogWrapper(project) {
+    private val reviewProject: Project, private val snapshot: PrSnapshot, private val report: ReviewReport,
+    private val options: ReviewOptions, private val baseline: ReviewBaseline, private val canPost: Boolean,
+    private val save: SaveAnnotation? = null
+) : DialogWrapper(reviewProject) {
+    var buildDraft: String? = null
+        private set
+    private var strength: EvidenceStrength? = null
+    private fun matches(issue: Issue) = strength == null || strength == issue.strength
+    private val files = snapshot.patch.readingOrder()
     private val visible = report.findings.filter { it.level.name in options.levels }
     private val summaryKey = fingerprint("summary\n" + snapshot.head + "\n" + snapshot.target)
     private val summary = reviewText(report.summary(snapshot, options, visible), true)
@@ -83,7 +89,50 @@ internal class PrReviewDialog(
 
     override fun createCenterPanel(): JComponent = reviewPanel
 
-    private fun buildReviewPanel(): JComponent {
+    private fun buildReviewPanel(): JComponent = JTabbedPane().apply {
+        addTab("Findings and posts", findingsPanel())
+        addTab("Reading order | " + files.count { it.attention.isNotEmpty() } + " for human review",
+            readingGuide(files, baseline, save))
+        addTab("Acceptance (" + report.criteria.size + ")", acceptanceGuide(snapshot, report.criteria))
+    }
+
+    private fun updateSummary(previous: String) {
+        if (summary.text == previous) {
+            summary.text = currentSummary()
+            summary.caretPosition = 0
+        } else includeSummary.isSelected = false
+    }
+
+    private fun currentSummary() = report.summary(snapshot, options, visible.filter { it !in dismissed && matches(it) })
+
+    private fun changedLine(issue: Issue): EditorTextField {
+        val (patch, offset) = snapshot.patchFor(issue.anchor)
+        val document = EditorFactory.getInstance().createDocument(patch.replace('\r', ' '))
+        return EditorTextField(document, reviewProject, FileTypes.PLAIN_TEXT, true, false).apply {
+            addSettingsProvider { editor ->
+                editor.setVerticalScrollbarVisible(true)
+                editor.setHorizontalScrollbarVisible(true)
+                editor.caretModel.moveToOffset(offset)
+                editor.selectionModel.setSelection(offset, patch.indexOf('\n', offset).let {
+                    if (it < 0) patch.length else it
+                })
+                editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
+            }
+        }
+    }
+
+    private fun findingsPanel(): JComponent {
+        val viewers = mutableListOf<JPanel>()
+        val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
+        var selected = emptyList<Int>()
+        fun step(delta: Int) {
+            if (selected.isEmpty()) return
+            val current = list.selectedIndex
+            val next = if (current in selected.indices) Math.floorMod(current + delta, selected.size)
+                else if (delta > 0) 0 else selected.lastIndex
+            list.selectedIndex = next
+            list.ensureIndexIsVisible(next)
+        }
         val cards = java.awt.CardLayout()
         val content = JPanel(cards)
         val labels = mutableListOf<String>()
@@ -94,21 +143,13 @@ internal class PrReviewDialog(
                 issue.prior.isNotBlank() || baseline.issues.any { it.key == issue.key } -> "Still open"
                 else -> "New"
             }
-            labels.add("$state | " + issue.level.name + " | " + issue.anchor.label)
-            val (patch, offset) = snapshot.patchFor(issue.anchor)
-            val viewer = reviewText(patch, false).apply {
-                font = Font(Font.MONOSPACED, Font.PLAIN, font.size)
-                lineWrap = false
-                val end = patch.indexOf('\n', offset).let { if (it < 0) patch.length else it }
-                val color = if (issue.anchor.added) JBColor(Color(194, 235, 199), Color(39, 89, 61))
-                    else JBColor(Color(250, 204, 204), Color(107, 51, 51))
-                highlighter.addHighlight(offset, end, DefaultHighlighter.DefaultHighlightPainter(color))
-                caretPosition = offset
-            }
+            labels.add("$state | " + issue.level.name + " | " + issue.strength.label + " | " + issue.anchor.label)
+            val viewer = JPanel(BorderLayout())
+            viewers.add(viewer)
             content.add(JPanel(BorderLayout()).apply {
                 val dismiss = dismissControls.getValue(issue).apply {
                     addActionListener {
-                        val previous = report.summary(snapshot, options, visible.filterNot { it in dismissed })
+                        val previous = currentSummary()
                         if (isSelected) {
                             dismissed.add(issue)
                             include.isSelected = false
@@ -116,16 +157,25 @@ internal class PrReviewDialog(
                             dismissed.remove(issue)
                         }
                         include.isEnabled = !isSelected && canPost && options.inline && issue.postKey() !in baseline.sent
-                        if (summary.text == previous) {
-                            summary.text = report.summary(snapshot, options, visible.filterNot { it in dismissed })
-                            summary.caretPosition = 0
-                        } else {
-                            includeSummary.isSelected = false
-                        }
+                        updateSummary(previous)
                     }
                 }
-                add(JPanel().apply { add(include); add(dismiss) }, BorderLayout.NORTH)
-                add(JSplitPane(JSplitPane.VERTICAL_SPLIT, JBScrollPane(viewer), JBScrollPane(body)).apply {
+                add(JPanel(BorderLayout()).apply {
+                    add(JLabel("Evidence: " + issue.strength.label + " | Rule: " + (issue.rule ?: "General review")),
+                        BorderLayout.NORTH)
+                    add(JPanel().apply {
+                        add(include)
+                        add(dismiss)
+                        add(JButton("Open Build draft").apply {
+                            toolTipText = "Close this preview without posting and open an editable draft."
+                            addActionListener {
+                                buildDraft = issue.fixDraft(snapshot)
+                                close(CANCEL_EXIT_CODE)
+                            }
+                        })
+                    })
+                }, BorderLayout.NORTH)
+                add(JSplitPane(JSplitPane.VERTICAL_SPLIT, viewer, JBScrollPane(body)).apply {
                     resizeWeight = 0.5
                     dividerLocation = JBUI.scale(230)
                 })
@@ -138,15 +188,40 @@ internal class PrReviewDialog(
             add(includeSummary, BorderLayout.NORTH)
             add(JBScrollPane(summary))
         }, labels.lastIndex.toString())
-        val list = JList(labels.toTypedArray()).apply {
-            selectionMode = ListSelectionModel.SINGLE_SELECTION
-            addListSelectionListener { cards.show(content, selectedIndex.toString()) }
-            selectedIndex = if (visible.isEmpty()) labels.lastIndex else 0
+        var currentViewer: JPanel? = null
+        list.addListSelectionListener {
+            if (it.valueIsAdjusting || list.selectedIndex < 0) return@addListSelectionListener
+            val index = selected.getOrNull(list.selectedIndex) ?: (visible.size + list.selectedIndex - selected.size)
+            currentViewer?.removeAll()
+            currentViewer = viewers.getOrNull(index)?.apply { add(changedLine(visible[index])) }
+            cards.show(content, index.toString())
+            content.revalidate()
+            content.repaint()
+        }
+        fun refresh() {
+            list.clearSelection()
+            selected = visible.indices.filter { matches(visible[it]) }
+            list.setListData((selected.map { labels[it] } + labels.takeLast(2)).toTypedArray())
+            list.selectedIndex = if (selected.isEmpty()) 1 else 0
+        }
+        refresh()
+        val controls = JPanel().apply {
+            add(JComboBox((listOf("All evidence") + EvidenceStrength.entries.map { it.label }).toTypedArray()).apply {
+                addActionListener {
+                    val previous = currentSummary()
+                    strength = EvidenceStrength.entries.getOrNull(selectedIndex - 1)
+                    updateSummary(previous)
+                    refresh()
+                }
+            })
+            add(JButton("Previous finding").apply { addActionListener { step(-1) } })
+            add(JButton("Next finding").apply { addActionListener { step(1) } })
         }
         return JPanel(BorderLayout(8, 6)).apply {
             preferredSize = JBUI.size(920, 520)
-            add(JLabel(if (canPost) "Edit drafts here. Confirm each post separately, summary last."
+            add(JLabel(if (canPost) "Only visible, selected comments will be previewed. Confirm every post separately."
                 else "Preview only. Posting requires a regular Agent tab and Bitbucket comment permission."), BorderLayout.NORTH)
+            add(controls, BorderLayout.SOUTH)
             add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JBScrollPane(list), content).apply {
                 dividerLocation = JBUI.scale(300)
             })
@@ -154,9 +229,9 @@ internal class PrReviewDialog(
     }
 
     fun drafts(): List<CommentDraft> = buildList {
-        if (!canPost) return@buildList
+        if (!canPost || buildDraft != null) return@buildList
         for ((issue, field) in fields) {
-            if (field.first.isSelected && issue !in dismissed) add(CommentDraft(issue.postKey(), issue.anchor, field.second.text))
+            if (field.first.isSelected && matches(issue) && issue !in dismissed) add(CommentDraft(issue.postKey(), issue.anchor, field.second.text))
         }
         if (includeSummary.isSelected) add(CommentDraft(summaryKey, null, summary.text))
     }
