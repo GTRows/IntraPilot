@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### IntelliJ workflows
+
+- Add Java EditSymbol and single-file MultiEdit with fresh preview and undo. Refuse ambiguous single replacements.
+- Page reads up to 16 MiB based on available context. Resolve bounded Java call edges and use IDE refactoring dialogs for reviewed drafts.
+- Read unsaved editor text, explain exclusions and avoid sending duplicate read results within a turn. Add an incremental project map, scoped alternative searches and resolved Java impact analysis.
+- Restrict writes to selected files, review grouped replacements per file and preserve successful saves when a later file fails. Carry tab restrictions into branches and handoffs.
+- Configure specialist roles, delegation, review plans, context retention and local project guidance. Add manual skills, named command parameters and an explicit model capability check.
+- Connect Markdown tasks, Git diffs, test feedback and timeline comparisons. Add local title search across selected open projects and collapse repeated successful tool cards.
+- Group Bitbucket review findings, track acceptance evidence and attach review notes to a specific revision.
+
 ## [0.1.29] - 2026-12-17
 
 ### Added

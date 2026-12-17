@@ -41,6 +41,20 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## IntelliJ workflows in 0.2.0
+
+- **Read** pages local text files up to 16 MiB. It shares the estimated remaining input budget across concurrent reads and returns at most 500 lines per page. Without context information it defaults to 250 lines. Writes remain limited to 1 MiB.
+- **Edit** requires a unique match unless you explicitly replace all. In Build with Read and Edit enabled, **EditSymbol** targets the body of a Java method by qualified class and method name (use the declaration line for overloads). **MultiEdit** checks 2 to 20 non-overlapping replacements against the same original file. Both require a fresh full preview. Rejecting a batch leaves the file untouched.
+- The project map distinguishes PSI-resolved Java calls from name hints and checks up to 64 call sites per request. Java Rename, Extract Method and Change Signature collect native IDE options for a reviewed Build draft. Review each proposed file change separately.
+
+- **Agent → Workspace** shows the local project map and Java impact, configures alternative terms and lets you save groups of attached files. The map samples a bounded part of indexed project content. Inferred calls are leads. For a resolved impact lookup, enter the qualified class and method, such as `example.OrderService#save`. A timeout is incomplete even if the IDE suggests a filename.
+- **Restrict writes to attached files** limits the whole files a Build tab and its helpers can change. **Block file writes** makes the set empty. **Reset write scope** restores the normal permissions. These controls can only narrow file access. In a grouped replacement, preview and select each file to apply. If a later save fails, inspect Changes before continuing. Earlier confirmed saves can remain.
+- **Profiles and delegation** selects the primary profile, allowed helpers, reference files and budgets. A one-turn read-only question leaves the default mode unchanged. Child plan approval does not approve subsequent file edits. Working tree creation uses the IDE action when available. Older IDEs may require manual setup.
+- **Workspace** also offers a rule directory, source and token preview, permission checks without execution, and optional local memory per profile. Temporary sessions exclude memory. Commands accept named placeholders such as `{{module}}`. A skill with `manual-only: true` is available for explicit selection only.
+- **Tasks** imports Markdown, tracks requirements, test steps, exclusions and dependencies, and prepares handoff drafts. **Feedback** offers Git changes for Plan, diagnostic comparisons, Java rename and signature previews, filtered test statuses and selected console locations. Review drafts before sending. The timeline can compare turns and offers restoration only for supported snapshots. Recheck files after a conflict.
+- **Check model skills** sends synthetic requests only when clicked, using the configured internal model. Results describe the tested cases. They cannot authorize new tools, credentials or destinations.
+- Bitbucket review adds reading order, acceptance evidence, confidence filters, human attention markers and revision-specific local notes. A finding can seed a fix draft. Posting still requires explicit approval.
+
 ## License
 
 IntraPilot is an independent fork of [ProxyAI 3.8.1](https://github.com/carlrobertoh/ProxyAI/releases/tag/3.8.1). ProxyAI copyright 2023 Carl-Robert Linnupuu. See [Apache-2.0](LICENSE) and [NOTICE](NOTICE).
