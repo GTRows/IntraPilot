@@ -31,6 +31,7 @@ data class AgentSession(
         require(mode != AgentRunMode.PLAN || conversation.isTemporary) { "Plan sessions must use temporary history" }
     }
 
+    @Volatile internal var delegation = ee.carlrobert.codegpt.agent.Delegation()
     internal var manuallyNamed = false
     @Volatile internal var recentTurns = 2
     @Volatile internal var compactReason = "No compaction in this tab."
@@ -47,6 +48,27 @@ data class AgentSession(
     @Volatile internal var taskGoal: String? = null
     internal val childCheckpoints = ee.carlrobert.codegpt.agent.ChildCheckpoints()
     internal val modelChoice = SessionModelChoice()
+
+    internal fun fork(
+        project: com.intellij.openapi.project.Project,
+        target: Conversation = Conversation(),
+        history: List<PromptMessage>? = null,
+        targetMode: AgentRunMode = mode
+    ): AgentSession {
+        val next = AgentSession(
+            java.util.UUID.randomUUID().toString(),
+            target.apply { isTemporary = isTemporary || this@AgentSession.conversation.isTemporary || targetMode == AgentRunMode.PLAN },
+            seededMessageHistory = history,
+            mode = targetMode,
+            ruleSource = ruleSource
+        )
+        next.modelChoice.selectionId = modelChoice.selectionId
+        next.delegation = delegation
+        next.recentTurns = recentTurns
+        val files = ee.carlrobert.codegpt.agent.tools.SessionWriteScope.get(project, sessionId)
+        if (files != null) ee.carlrobert.codegpt.agent.tools.SessionWriteScope.set(project, next.sessionId, files)
+        return next
+    }
 
     internal val temporaryCheckpointStorage =
         if (conversation.isTemporary) InMemoryPersistenceStorageProvider() else null

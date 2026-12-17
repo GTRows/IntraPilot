@@ -78,7 +78,8 @@ class LoadSkillTool(
     }
 
     override suspend fun doExecute(args: Args): Result {
-        val skills = project.service<SkillDiscoveryService>().listAvailableSkills()
+        val discovery = project.service<SkillDiscoveryService>()
+        val skills = discovery.listAvailableSkills().filterNot { it.manualOnly }
         val requested = args.skillName.trim()
         val skill = skills.firstOrNull {
             it.name.equals(requested, ignoreCase = true) || it.title.equals(
@@ -91,17 +92,24 @@ class LoadSkillTool(
             return Result.Error("Skill '$requested' not found. Available skills: ${available.joinToString(", ")}")
         }
 
+        val approval = discovery.approval(skill) ?: return Result.Error("Skill is no longer available.")
         val title = "Load skill ${skill.name} into context"
         val details = "Source: ${skill.relativePath}\n${skill.description}"
         val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
             .digest(buildLoadedSkillMessage(skill).toByteArray()).let { java.util.HexFormat.of().formatHex(it) }
         val allowed = hookManager.agentEvents?.checkToolAccess(
             ToolApprovalRequest(ToolApprovalType.GENERIC, title, details, operation = AgentOperation.SKILL,
-                target = skill.name, scope = skill.relativePath + ":" + fingerprint)
+                target = approval.target, scope = skill.relativePath + ":" + fingerprint)
         ) ?: approve(title, details)
         if (!allowed) {
             return Result.Error("User rejected loading skill '${skill.name}'")
         }
+        currentCoroutineContext().ensureActive()
+
+        val current = discovery.listAvailableSkills().firstOrNull { it.name == skill.name }
+        if (current == null || current.manualOnly || current.relativePath != skill.relativePath ||
+            discovery.approval(current) != approval)
+            return Result.Error("Skill changed or requires manual selection.")
         currentCoroutineContext().ensureActive()
 
         if (enqueueInMainConversation) {

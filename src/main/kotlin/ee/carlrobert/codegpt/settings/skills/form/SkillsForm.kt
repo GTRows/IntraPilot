@@ -79,6 +79,7 @@ class SkillsForm(private val project: Project) {
     private var selectedContentRelativePath: String? = null
     private var updatingUi = false
 
+    private val manualOnly = javax.swing.JCheckBox("Only load from the slash menu")
     private val titleField = JBTextField()
     private val nameField = JBTextField()
     private val descriptionField = JBTextArea().apply {
@@ -215,6 +216,7 @@ class SkillsForm(private val project: Project) {
             row {
                 cell(descriptionScroll).align(Align.FILL).resizableColumn()
             }.resizableRow()
+            row { cell(manualOnly) }
             row("Location:") {
                 cell(locationValue).align(Align.FILL).resizableColumn()
             }
@@ -617,6 +619,8 @@ class SkillsForm(private val project: Project) {
 
     private fun updateMetaFields(skill: SkillItem?) {
         updatingUi = true
+        manualOnly.isEnabled = skill != null
+        manualOnly.isSelected = skill?.manualOnly == true
         if (skill == null) {
             titleField.text = ""
             nameField.text = ""
@@ -634,6 +638,7 @@ class SkillsForm(private val project: Project) {
     private fun collectDetails() {
         val skill = currentSkill ?: return
         if (updatingUi) return
+        skill.manualOnly = manualOnly.isSelected
         skill.title = titleField.text.trim()
         skill.name = nameField.text.trim().lowercase(Locale.getDefault())
         skill.description = descriptionField.text.trim()
@@ -683,7 +688,7 @@ class SkillsForm(private val project: Project) {
             val skillFile = newDir.resolve(SKILL_FILE_NAME)
             val body = editedFileContents["${item.originalName}/$SKILL_FILE_NAME"] ?: item.content
             item.content = body
-            Files.writeString(skillFile, template(item.name, item.title, item.description, body))
+            Files.writeString(skillFile, template(item.name, item.title, item.description, body, item.manualOnly))
         }
         return renameMap
     }
@@ -728,16 +733,17 @@ class SkillsForm(private val project: Project) {
         """.trimIndent() + "\n"
     }
 
-    private fun template(name: String, title: String, description: String, body: String): String {
-        return """
-            ---
-            name: $name
-            title: $title
-            description: $description
-            ---
-
-            ${body.trim()}
-        """.trimIndent() + "\n"
+    private fun template(name: String, title: String, description: String, body: String, manual: Boolean): String {
+        return buildString {
+            appendLine("---")
+            appendLine("name: $name")
+            appendLine("title: $title")
+            appendLine("description: $description")
+            if (manual) appendLine("manual-only: true")
+            appendLine("---")
+            appendLine()
+            appendLine(body.trim())
+        }
     }
 
     private fun installMetaFieldListeners() {
@@ -746,6 +752,7 @@ class SkillsForm(private val project: Project) {
             override fun removeUpdate(e: DocumentEvent) = onMetaChanged()
             override fun changedUpdate(e: DocumentEvent) = onMetaChanged()
         }
+        manualOnly.addActionListener { collectDetails() }
         titleField.document.addDocumentListener(listener)
         nameField.document.addDocumentListener(listener)
         descriptionField.document.addDocumentListener(listener)
@@ -828,6 +835,8 @@ private class SkillTreeCellRenderer : ColoredTreeCellRenderer() {
 }
 
 private data class SkillItem(
+    val originalManualOnly: Boolean,
+    var manualOnly: Boolean,
     val originalName: String,
     val originalTitle: String,
     val originalDescription: String,
@@ -838,7 +847,7 @@ private data class SkillItem(
     var content: String
 ) {
     fun hasChanges(): Boolean {
-        return name != originalName ||
+        return manualOnly != originalManualOnly || name != originalName ||
                 title != originalTitle ||
                 description != originalDescription ||
                 content.trim() != originalContent.trim()
@@ -847,6 +856,8 @@ private data class SkillItem(
     companion object {
         fun fromDescriptor(descriptor: SkillDescriptor): SkillItem {
             return SkillItem(
+                originalManualOnly = descriptor.manualOnly,
+                manualOnly = descriptor.manualOnly,
                 originalName = descriptor.name,
                 originalTitle = descriptor.title,
                 originalDescription = descriptor.description,

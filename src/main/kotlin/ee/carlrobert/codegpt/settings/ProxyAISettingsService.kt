@@ -126,6 +126,20 @@ class ProxyAISettingsService(private val project: Project) {
         return !isPathIgnored(path)
     }
 
+    internal fun searchVisibility(): (VirtualFile) -> Boolean {
+        val matcher = snapshot().ignoreMatcher
+        val root = Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+        val base = root.toString().replace('\\', '/')
+        return visible@{ file ->
+            if (!file.isInLocalFileSystem || !file.isValid) return@visible false
+            val path = file.toNioPath()
+            if (!path.startsWith(root) || path == root) return@visible false
+            generateSequence(path) { it.parent }.takeWhile { it != root }.none {
+                matcher.matches(it.toString(), base) || matcher.matches(root.relativize(it).toString(), "")
+            }
+        }
+    }
+
     internal fun pickerVisibility(): (VirtualFile) -> Boolean {
         val matcher = snapshot().ignoreMatcher
         val base = project.basePath.orEmpty()
@@ -136,7 +150,7 @@ class ProxyAISettingsService(private val project: Project) {
         return isPathVisible(file.path)
     }
 
-    private fun permissionTargets(target: String): List<String> {
+    internal fun permissionTargets(target: String): List<String> {
         val normalized = try {
             Paths.get(target).normalize().toString().replace('\\', '/')
         } catch (_: Exception) {

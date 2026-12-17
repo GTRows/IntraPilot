@@ -57,6 +57,8 @@ class AgentService(private val project: Project) {
         val service: AIAgentService<MessageWithContext, String, out AIAgent<MessageWithContext, String>>,
         val provider: ServiceType,
         val modelSignature: ModelRuntimeSignature,
+        val mode: AgentRunMode,
+        val delegation: Delegation,
         val events: AgentEvents
     )
 
@@ -266,7 +268,8 @@ class AgentService(private val project: Project) {
             val pinned = session.pinnedContext
             val effectiveHistory = if (pinned == null) history else
                 ee.carlrobert.codegpt.agent.history.replacePinnedAgentContext(history, pinned)
-            val plan = AgentContextCompaction.plan(effectiveHistory, (available - 512L).coerceIn(0L, 24_000L).toInt(), keepRecent = keepRecent)
+            val plan = AgentContextCompaction.plan(effectiveHistory, (available - 512L).coerceIn(0L, 24_000L).toInt(), keepRecent = keepRecent,
+                retainedTokenLimit = AgentContextCompaction.retainedBudget(available))
                 ?: return false
             currentCoroutineContext().ensureActive()
             val executor = AgentFactory.createExecutor(selection.provider, selection = selection)
@@ -303,7 +306,7 @@ class AgentService(private val project: Project) {
 
         val agentId = session.agentId ?: session.temporaryAgentId
         val runtime = runCatching {
-            ensureSessionRuntime(session, provider, events)
+            ensureSessionRuntime(session, provider, events, if (message.readOnly) AgentRunMode.PLAN else session.mode)
         }.onFailure { ex ->
             logger.warn("Failed to initialize runtime for session=$sessionId type=${ex.javaClass.simpleName}")
             events.onAgentException(provider, ex)
@@ -389,7 +392,13 @@ class AgentService(private val project: Project) {
 
     fun removeSession(sessionId: String) {
         cancelCurrentRun(sessionId)
-        sessionJobs.remove(sessionId)
+        val run = sessionJobs.remove(sessionId)
+        fun releaseScope() {
+            if (!project.isDisposed && sessionJobs[sessionId] == null) {
+                ee.carlrobert.codegpt.agent.tools.SessionWriteScope.set(project, sessionId, null)
+            }
+        }
+        if (run == null) releaseScope() else run.invokeOnCompletion { releaseScope() }
         pausedJobs.remove(sessionId)
         pendingMessages.remove(sessionId)
         compactedContexts.remove(sessionId)
@@ -499,17 +508,23 @@ class AgentService(private val project: Project) {
     private fun ensureSessionRuntime(
         session: AgentSession,
         provider: ServiceType,
-        events: AgentEvents
+        events: AgentEvents,
+        mode: AgentRunMode
     ): SessionRuntime {
         val sessionId = session.sessionId
         val selection = resolveModel(session)
         session.serviceType = selection.provider
         session.modelCode = selection.selectionId
+        session.delegation.primary?.let { primary ->
+            val configured = ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver.findConfiguredSubagent(project, primary.title)
+            require(primary == configured && primary.target == null) { "Check the selected profile and model." }
+        }
         val modelSignature = currentModelSignature(selection)
         val existing = sessionRuntimes[sessionId]
         if (existing != null &&
             existing.provider == provider &&
-            existing.modelSignature == modelSignature &&
+            existing.modelSignature == modelSignature && existing.mode == mode &&
+            existing.delegation == session.delegation &&
             existing.events === events
         ) {
             return existing
@@ -526,12 +541,14 @@ class AgentService(private val project: Project) {
                 sessionId = sessionId,
                 pendingMessages = pendingMessages,
                 pendingRunContinuations = pendingRunContinuations,
-                mode = session.mode,
+                mode = mode,
                 modelSelection = selection,
                 ruleSource = session.ruleSource
             ),
             provider = provider,
             modelSignature = modelSignature,
+            mode = mode,
+            delegation = session.delegation,
             events = events
         )
         sessionRuntimes[sessionId] = created

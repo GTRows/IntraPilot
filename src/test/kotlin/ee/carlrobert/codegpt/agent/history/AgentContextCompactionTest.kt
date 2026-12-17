@@ -120,6 +120,34 @@ class AgentContextCompactionTest {
         }
     }
 
+    @Test
+    fun compactRespectsRetainedTokenBudgetWithoutSplittingToolExchanges() {
+        val old = user("history ".repeat(100))
+        val exchange = listOf(user("inspect"),
+            Message.Tool.Call("c", "Read", "{}", ResponseMetaInfo.Empty),
+            Message.Tool.Result("c", "Read", "evidence".repeat(40), RequestMetaInfo.Empty),
+            assistant("done"))
+        val recent = user("latest")
+        val history = listOf(old) + exchange + recent
+        for (continuation in listOf(true, false)) {
+            fun compact(limit: Long) = AgentContextCompaction.plan(history, 2000, continuation, 4, limit) { it.length }
+            val plan = requireNotNull(compact(64))
+            val kept = requireNotNull(plan.withSummary("Checked earlier results."))
+            assertEquals(recent, kept.last())
+            assertTrue(kept.none { it is Message.Tool })
+            assertTrue(plan.createSummaryPrompt().messages.last().content.contains("evidence"))
+            val large = requireNotNull(compact(700)?.withSummary("First task."))
+            assertEquals(exchange + recent, large.drop(1))
+            assertNull(compact(5))
+        }
+        val longReply = history + assistant("many ".repeat(150))
+        val finalPlan = requireNotNull(AgentContextCompaction.plan(longReply, 2000, false, 4, 64) { it.length })
+        assertTrue(finalPlan.createSummaryPrompt().messages.last().content.contains("many "))
+        assertEquals(recent, requireNotNull(finalPlan.withSummary("Previous work.")).last())
+        assertEquals(1000L, AgentContextCompaction.retainedBudget(3000))
+        assertEquals(16000L, AgentContextCompaction.retainedBudget(128000))
+    }
+
     private fun user(text: String) = Message.User(text, RequestMetaInfo.Empty)
     private fun assistant(text: String) = Message.Assistant(text, ResponseMetaInfo.Empty)
     private fun repeat(text: String, count: Int) = text.repeat(count)

@@ -2,7 +2,14 @@
 
 package ee.carlrobert.codegpt.settings.skills
 
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
@@ -38,10 +45,39 @@ class SkillDiscoveryService(private val project: Project) {
 
     fun listSkills(): List<SkillDescriptor> = listProjectSkills(listOf(SKILLS_DIRECTORY))
 
-    fun listAvailableSkills(): List<SkillDescriptor> =
-        (listProjectSkills(projectSkillDirectories) + builtInSkills)
+    fun listAvailableSkills(): List<SkillDescriptor> {
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) ||
+            AgentPreferences(project).choice(AgentOperation.SKILL) == AgentChoice.DENY) return emptyList()
+        return (listProjectSkills(projectSkillDirectories) + builtInSkills)
             .distinctBy { it.name.lowercase(Locale.ROOT) }
+            .filter { approval(it) != null }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    internal data class Approval(val target: String, val decision: Decision, val preference: AgentChoice)
+
+    internal fun approval(skill: SkillDescriptor): Approval? {
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return null
+        val preference = AgentPreferences(project).choice(AgentOperation.SKILL)
+        if (preference == AgentChoice.DENY) return null
+        val settings = project.service<ProxyAISettingsService>()
+        val path = if (skill.relativePath == BUNDLED_SOURCE) skill.relativePath else {
+            val root = Path.of(project.basePath ?: return null)
+            val file = root.resolve(skill.relativePath)
+            if (file.normalize() != file || !file.startsWith(root) ||
+                projectSkillDirectories.none { file.startsWith(root.resolve(it)) } ||
+                !runCatching { ModelFileAccess.requireAllowed(file.toString()) }.isSuccess ||
+                !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ||
+                settings.isWritePathIgnored(file, root)) return null
+            file.toString().replace('\\', '/')
+        }
+        val tool = AgentOperation.SKILL.tool
+        val decision = settings.permissionFor(tool, skill.name, path)
+        if (decision == Decision.DENY || settings.hasAllowRulesForTool(tool) && decision != Decision.ALLOW)
+            return null
+        val target = if (decision == Decision.ASK && settings.permissionFor(tool, path) == Decision.ASK) path else skill.name
+        return Approval(target, decision, preference)
+    }
 
     internal fun slashCommands(prefix: String): List<SkillDescriptor> = listAvailableSkills().filter {
         it.name.matches(Regex("[A-Za-z0-9_-]+")) && it.name.startsWith(prefix, ignoreCase = true)
@@ -80,14 +116,15 @@ class SkillDiscoveryService(private val project: Project) {
                 it.readNBytes(ProjectFileAccess.MAX_BYTES + 1)
             }
             require(bytes.size <= ProjectFileAccess.MAX_BYTES) { "Skill file is too large" }
+            ModelFileAccess.requireAllowed(skillFile.toString())
             val raw = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
             val (frontmatter, body) = extractFrontmatter(raw)
             val name = frontmatter["name"]?.takeIf { it.isNotBlank() } ?: run {
-                logger.warn("Skipping skill without required 'name' in: $skillFile")
+                logger.warn("Skipping skill without required name")
                 return null
             }
             val description = frontmatter["description"]?.takeIf { it.isNotBlank() } ?: run {
-                logger.warn("Skipping skill without required 'description' in: $skillFile")
+                logger.warn("Skipping skill without required description")
                 return null
             }
             val title = frontmatter["title"]?.takeIf { it.isNotBlank() }
@@ -99,7 +136,9 @@ class SkillDiscoveryService(private val project: Project) {
                 title = title,
                 description = description,
                 content = body.trim(),
-                relativePath = relativePath
+                relativePath = relativePath,
+                manualOnly = frontmatter["manual-only"]?.equals("false", true) == false ||
+                    frontmatter["disable-model-invocation"]?.equals("false", true) == false
             )
         } catch (e: Exception) {
             logger.warn("Failed to parse skill file: ${e.javaClass.simpleName}")
@@ -140,6 +179,13 @@ class SkillDiscoveryService(private val project: Project) {
 
             val (key, rawValue) = parsed
 
+            if (key == "manual-only" || key == "disable-model-invocation") {
+                val flag = rawValue.trim('"', '\'').lowercase(Locale.ROOT)
+                require(key !in metadata && flag in setOf("true", "false"))
+                metadata[key] = flag
+                index++
+                continue
+            }
             if (rawValue == "|" || rawValue == ">") {
                 val (value, consumed) = parseMultilineValue(lines, index + 1, folded = rawValue == ">")
                 if (value.isNotBlank()) {
@@ -162,7 +208,7 @@ class SkillDiscoveryService(private val project: Project) {
         val colonIndex = line.indexOf(':')
         if (colonIndex <= 0) return null
 
-        val key = line.substring(0, colonIndex).trim().lowercase(Locale.getDefault())
+        val key = line.substring(0, colonIndex).trim().lowercase(Locale.ROOT)
         if (key.isBlank()) return null
 
         val value = line.substring(colonIndex + 1).trim()

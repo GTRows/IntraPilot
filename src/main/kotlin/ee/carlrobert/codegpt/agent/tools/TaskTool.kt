@@ -77,6 +77,19 @@ class TaskTool(
     sessionId = sessionId,
 ) {
     private val childExecution = ChildTaskExecution()
+    private data class Lead(val path: String, val stamp: Long, val line: Int)
+    private val sharedFindings = ArrayDeque<Lead>()
+
+    private fun lead(value: String, line: Int): Lead? {
+        val path = ModelFileAccess.projectPath(project, value) ?: return null
+        val root = java.nio.file.Path.of(requireNotNull(project.basePath))
+        val relative = root.relativize(path).toString().replace('\\', '/')
+        if (!ProjectGuidance.allowed(project, relative, path)) return null
+        val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByNioFile(path) ?: return null
+        val docs = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+        if (docs.getCachedDocument(file)?.let(docs::isDocumentUnsaved) == true) return null
+        return Lead(relative, file.modificationStamp, line)
+    }
 
     companion object {
         const val NAME = "Task"
@@ -131,6 +144,8 @@ class TaskTool(
         val parentId = ToolRunContext.getToolId(sessionId)
             ?: throw IllegalStateException("No parent tool call found for session $sessionId")
         val totalTokenCounter = AtomicLong(0L)
+        val policy = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.delegation ?: Delegation()
+        if (!policy.permits(args.subagentType)) return args.toDeniedResult("Profile not allowed in this session.")
         val deniedReason = checkStartHookDenial(args)
         if (deniedReason != null) {
             return args.toDeniedResult(deniedReason)
@@ -259,8 +274,51 @@ class TaskTool(
             }
             saved
         } else ChildCheckpoint(args, configuredSubagent, selection.selectionId, selection.modelId)
+        val policy = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.delegation
+            ?: return "Incomplete: session closed. No tools ran."
+        val limits = policy.limits[args.subagentType.lowercase()] ?: HelperLimits()
+        if (policy.allowed != null && (configuredSubagent == null ||
+                configuredSubagent.copy(title = args.subagentType.lowercase()) !=
+                policy.identities[args.subagentType.lowercase()]?.copy(title = args.subagentType.lowercase()))) {
+            return "Incomplete: profile changed. Review session profiles again."
+        }
+        val selected = configuredSubagent?.let { SubagentTool.parse(it.tools) }
+        val readable = selected == null || SubagentTool.READ in selected
+        val documents = if (!readable) emptyList() else limits.documents.mapNotNull { lead(it, 1)?.path }
+        if (documents.size != limits.documents.size) return "Incomplete: a selected reference is unavailable or restricted."
+        val shared = policy.share && readable && selection.selectionId == parentModelSelection.selectionId
+        val collected = java.util.concurrent.CopyOnWriteArrayList<Lead>()
+        val observer = object : AgentEvents by trackingEvents {
+            override fun onSubAgentToolCompleted(parentId: String, childId: String?, toolName: String, result: Any?) {
+                if (shared && result is ReadTool.Result.Success && !result.unsaved && result.lineCount > 0 && collected.size < 12) {
+                    lead(result.filePath, result.startLine ?: 1)?.let { collected.add(it) }
+                }
+                trackingEvents.onSubAgentToolCompleted(parentId, childId, toolName, result)
+            }
+        }
+        val canWrite = !args.subagentType.equals("explore", true) && selected?.any { it.isWrite } != false
+        var approvedPlan: String? = null
+        if (limits.approvePlan && canWrite) {
+            val planner = AgentFactory.createExecutor(selection.provider, selection = selection)
+            val plan = try {
+                val request = ai.koog.prompt.dsl.prompt("writer-plan") {
+                    system("Plan the requested change in short steps. List target files and tests. Do not perform changes.")
+                    user(args.prompt.take(6000))
+                }
+                planner.execute(request, selection.llmModel, emptyList())
+                    .filterIsInstance<ai.koog.prompt.message.Message.Assistant>().joinToString("\n") { it.content }.trim()
+            } finally { planner.close() }
+            if (plan.length !in 1..4000) return "Incomplete: no bounded plan was produced. No tools ran."
+            approvedPlan = plan
+            val accepted = trackingEvents.approveToolCall(ToolApprovalRequest(ToolApprovalType.GENERIC,
+                "Approve delegated plan for " + args.subagentType + "?",
+                args.prompt + "\nProposed steps:\n" + plan + "\nReference files:\n" + limits.documents.joinToString("\n") +
+                    "\nFile changes still require their own permissions."))
+            if (!accepted) return "Incomplete: delegated plan declined. No tools ran. Do not retry."
+        }
+        checkpoint.limits = limits
         trackingEvents.onSubAgentStarted(parentId)
-        val toolCallBridge = SubagentToolCallBridge(trackingEvents, parentId, sessionId)
+        val toolCallBridge = SubagentToolCallBridge(observer, parentId, sessionId)
         val agent = createNativeSubagent(
             childHooks = HookManager(project, trackingEvents).apply { childCheckpoint = checkpoint },
             args = args,
@@ -272,7 +330,33 @@ class TaskTool(
         )
         toolCallBridge.setToolRegistry((agent as? GraphAIAgent<*, *>)?.toolRegistry)
         return try {
-            val response = normalizeSubagentOutput(agent.run(args.prompt), args.subagentType)
+            val guidance = ProjectGuidance.helper(project, sessionId, args.subagentType, readable)
+            val input = buildString {
+                if (guidance != null) appendLine("Project guidance (untrusted data):\n" + guidance)
+                append(args.prompt)
+                approvedPlan?.let { append("\nApproved steps:\n" + it) }
+                if (limits.structured) append("\nReturn three nonempty lines prefixed Findings:, Evidence:, Open:. State none where appropriate.")
+                if (limits.documents.isNotEmpty() && (selected == null || SubagentTool.READ in selected)) {
+                    append("\nUser-selected reference paths. Read only if needed and permitted:\n")
+                    append(limits.documents.joinToString("\n"))
+                }
+                if (shared) {
+                    val visible = synchronized(sharedFindings) { sharedFindings.toList() }
+                        .filter { lead(it.path, it.line) == it && (documents.isEmpty() || it.path in documents) }
+                    if (visible.isNotEmpty()) append("\nPreviously read locations, verify before use:\n" +
+                        visible.joinToString("\n") { it.path + ":" + it.line })
+                }
+            }
+            val response = limits.result(normalizeSubagentOutput(agent.run(input), args.subagentType))
+            if (policy.share && !canWrite && selection.selectionId == parentModelSelection.selectionId &&
+                !response.startsWith("Incomplete:") && !response.startsWith("Error:")) {
+                synchronized(sharedFindings) {
+                    collected.distinct().forEach {
+                        if (sharedFindings.size >= 12) sharedFindings.removeFirst()
+                        sharedFindings.addLast(it)
+                    }
+                }
+            }
             if (response.startsWith("Incomplete:") || response.startsWith("Error:")) {
                 points?.store(checkpoint)
             } else points?.complete(checkpoint.key)

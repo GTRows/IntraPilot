@@ -28,6 +28,9 @@ class MessageWithContext(
     @Transient
     internal var resumeChild: UUID? = null
 
+    @Transient internal var readOnly = false
+    @Transient internal var delegateTo: String? = null
+
     @Transient
     internal var submittedLinks: List<ee.carlrobert.codegpt.integrations.IntegrationLink> = emptyList()
 }

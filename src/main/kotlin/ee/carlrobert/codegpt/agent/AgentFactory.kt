@@ -445,9 +445,13 @@ object AgentFactory {
     ) = strategy<String, String>("subagent_single_run_sequential") {
         val explore = if (selectedTools.isReadOnly()) ExploreBudget() else null
         var progress: ToolRunProgress? = null
+        var rounds = 0
+        var initial = emptyList<Message>()
+        val limits = checkpoint?.limits ?: HelperLimits()
         val nodeCallLLM by node<String, List<Message.Response>> { input ->
             if (explore == null) progress = ToolRunProgress(checkpoint?.mutations ?: linkedMapOf())
             llm.writeSession {
+                rounds = 0
                 val history = checkpoint?.history().orEmpty()
                 appendPrompt {
                     user(input)
@@ -456,35 +460,65 @@ object AgentFactory {
                         user(checkNotNull(checkpoint).reminder())
                     }
                 }
-                val responses =
-                    requestResponses(
-                        executor,
-                        config,
-                        { appendPrompt { message(it) } },
-                        { tokenizer().tokenCountFor(it).toLong() },
-                        tokenCounter,
-                        explore,
-                        progress
-                    )
-                responses
+                initial = prompt.messages.takeWhile { it !is Message.Tool.Call }
+                requestResponses(executor, config, { appendPrompt { message(it) } },
+                    { tokenizer().tokenCountFor(it).toLong() }, tokenCounter, explore, progress)
             }
         }
         val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-            progress?.execute(environment, calls) ?: environment.executeCheckedTools(calls)
+            val reads = calls.count { it.tool == ReadTool.NAME }
+            val remaining = if (reads == 0) null else llm.writeSession {
+                ReadAllowance.perRead(model.contextLength, model.maxOutputTokens, tokenizer().tokenCountFor(prompt).toLong(), reads)
+            }
+            kotlinx.coroutines.withContext(ReadAllowance(remaining)) {
+                progress?.execute(environment, calls) ?: environment.executeCheckedTools(calls)
+            }
         }
         val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>> { results ->
             currentCoroutineContext().ensureActive()
-            val stop = progress?.finish(this, results.size)
+            rounds++
+            val stop = progress?.finish(this, results.size) ?: if (limits.rounds > 0 && rounds >= limits.rounds)
+                Message.Assistant("Incomplete: configured helper round limit reached. Do not replay file changes.",
+                    ai.koog.prompt.message.ResponseMetaInfo.Empty) else null
             llm.writeSession {
                 val bounded = explore?.collect(results) ?: results
                 appendPrompt {
                     bounded.forEach { tool { result(it) } }
                 }
                 checkpoint?.record(prompt.messages, bounded.size)
+                if (limits.compactAt > 0 && checkpoint != null && rounds > 1) {
+                    val capacity = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
+                    if (tokenizer().tokenCountFor(prompt) > capacity * limits.compactAt / 100) {
+                        val retained = checkpoint.history()
+                        val summary = Message.User(checkpoint.reminder(), ai.koog.prompt.message.RequestMetaInfo.Empty)
+                        val shorter = initial + summary + retained
+                        if (retained.isNotEmpty() && shorter.size < prompt.messages.size) {
+                            rewritePrompt { it.copy(messages = shorter) }
+                        }
+                    }
+                }
                 if (stop != null) {
                     currentCoroutineContext().ensureActive()
-                    appendPrompt { message(stop) }
-                    return@writeSession listOf(stop)
+                    val final = if (limits.rounds > 0 && rounds >= limits.rounds) {
+                        val request = prompt.copy(messages = prompt.messages + Message.User(
+                            "No tools. Summarize verified findings and open items only. No raw tool output.",
+                            ai.koog.prompt.message.RequestMetaInfo.Empty))
+                        val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
+                        val input = tokenizer().tokenCountFor(request).toLong()
+                        val summary = if (input + 512 >= available || input > 24_000) null else try {
+                            kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                                tokenCounter?.addAndGet(input)
+                                val answer = executor.execute(request, model, emptyList())
+                                tokenCounter?.addAndGet(countResponseTokens(answer))
+                                answer.filterIsInstance<Message.Assistant>()
+                                    .joinToString("\n") { it.content }.take(2000)
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                          catch (_: Exception) { null }
+                        Message.Assistant(stop.content + "\n" + summary.orEmpty(), stop.metaInfo)
+                    } else stop
+                    appendPrompt { message(final) }
+                    return@writeSession listOf(final)
                 }
                 val responses =
                     requestResponses(
@@ -600,13 +634,16 @@ object AgentFactory {
         hookManager: HookManager
     ): ToolRegistry {
         return ToolRegistry.Companion {
-            if (SubagentTool.READ in selected) tool(ReadTool(project, sessionId, hookManager))
+            if (SubagentTool.READ in selected) tool(ReadTool(project, sessionId, hookManager) { ReadAllowance.current() })
             if (SubagentTool.EDIT in selected) {
-                tool(
-                    ConfirmingEditTool(EditTool(project, sessionId, hookManager)) { name, details ->
-                        approveToolCall?.invoke(name, details) ?: false
-                    }
-                )
+                val editor = ConfirmingEditTool(EditTool(project, sessionId, hookManager)) { name, details ->
+                    approveToolCall?.invoke(name, details) ?: false
+                }
+                tool(editor)
+                if (SubagentTool.READ in selected) {
+                    tool(EditSymbolTool(editor))
+                    tool(MultiEditTool(editor))
+                }
             }
             if (SubagentTool.WRITE in selected) {
                 tool(

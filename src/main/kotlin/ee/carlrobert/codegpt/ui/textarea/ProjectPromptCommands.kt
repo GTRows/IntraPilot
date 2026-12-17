@@ -93,24 +93,37 @@ internal class ProjectPromptCommands(root: Path, private val checkPath: (Path) -
         }
     }
 
-    class Command(private val template: String) : LoadResult {
-        private val argumentSlots = argumentMarker.findAll(template).count()
-        val requiresArguments = argumentSlots != 0
+    class Command(internal val template: String) : LoadResult {
+        val parameters = argumentMarker.findAll(template).map { it.groupValues[1] }.distinct().take(9).toList()
+        val requiresArguments get() = parameters.isNotEmpty()
 
-        fun expand(arguments: String): String? {
+        fun expand(arguments: String): String? = expandNamed(mapOf("arguments" to arguments))
+
+        fun expandNamed(values: Map<String, String>): String? {
+            if (parameters.size > 8) return null
             if (!requiresArguments) return template
-            val value = arguments.trim()
-            if (value.isEmpty() || value.length > 2048 || value.any(Char::isISOControl)) return null
-            if (template.length + argumentSlots * (value.length - ARGUMENTS.length) > MAX_BYTES) return null
-            return template.replace(ARGUMENTS, value)
+            val checked = parameters.associateWith { parameter ->
+                val value = values[parameter]?.trim() ?: return null
+                if (!validArgument(value)) return null
+                value
+            }
+            var length = template.length
+            for (marker in argumentMarker.findAll(template)) {
+                length += checked.getValue(marker.groupValues[1]).length - marker.value.length
+                if (length > MAX_BYTES) return null
+            }
+            val expanded = argumentMarker.replace(template) { checked.getValue(it.groupValues[1]) }
+            return expanded.takeIf { it.toByteArray().size <= MAX_BYTES }
         }
+
+        fun validArgument(value: String) = value.isNotBlank() && value.length <= 2048 && value.none(Char::isISOControl)
     }
 
     private companion object {
         const val MAX_BYTES = 32 * 1024
-        const val ARGUMENTS = "{{arguments}}"
-        val argumentMarker = Regex.fromLiteral(ARGUMENTS)
+        val argumentMarker = Regex("""\{\{([a-z][a-z0-9_-]{0,31})}}""")
         val validName = Regex("[a-z0-9][a-z0-9_-]{0,63}")
         val commandFile = Regex("(${validName.pattern})\\.md")
     }
 }
+

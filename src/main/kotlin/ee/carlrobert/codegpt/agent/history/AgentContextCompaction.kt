@@ -63,11 +63,19 @@ internal class AgentContextCompaction private constructor(
             }
         }
 
+        internal fun retainedBudget(available: Long): Long = (available / 3).coerceIn(0L, 16_000L)
+
         internal fun plan(
             history: List<Message>,
             maxInputChars: Int,
             forContinuation: Boolean = false,
             keepRecent: Int = if (forContinuation) 1 else 2,
+            retainedTokenLimit: Long = 16_000L,
+            countTokens: (String) -> Int = { text ->
+                com.intellij.openapi.application.ApplicationManager.getApplication()
+                    ?.getService(ee.carlrobert.codegpt.EncodingManager::class.java)?.countTokens(text)
+                    ?.takeIf { it > 0 } ?: text.toByteArray().size
+            },
         ): AgentContextCompaction? {
             val safe = AgentMessageHistorySanitizer.sanitizeForNewUserTurn(history)
                 .filterNot { it is Message.Reasoning }
@@ -78,9 +86,36 @@ internal class AgentContextCompaction private constructor(
             val requiredTurns = if (forContinuation) 1 else 2
             if (turnStarts.size < requiredTurns || maxInputChars < 256) return null
             val lastUser = turnStarts.last()
-            val split = turnStarts[(turnStarts.size - keepRecent.coerceIn(1, 10)).coerceIn(minOf(1, turnStarts.lastIndex), turnStarts.lastIndex)]
-            val older = if (forContinuation) safe.take(split) + safe.drop(lastUser + 1) else safe.take(split)
-            val retained = if (forContinuation) safe.subList(split, lastUser + 1) else safe.drop(split)
+            // Keep the current request intact. Move older turns as complete units, including tool batches.
+            var end = if (forContinuation) lastUser + 1 else safe.size
+            var split = lastUser
+            var remaining = retainedTokenLimit
+            val earliest = (turnStarts.size - keepRecent.coerceIn(1, 10))
+                .coerceIn(minOf(1, turnStarts.lastIndex), turnStarts.lastIndex)
+            for (index in turnStarts.lastIndex downTo earliest) {
+                val start = turnStarts[index]
+                val until = if (index == turnStarts.lastIndex) end else split
+                val cost = safe.subList(start, until).sumOf { message ->
+                    val tool = when (message) {
+                        is Message.Tool.Call -> message.tool
+                        is Message.Tool.Result -> message.tool
+                        else -> ""
+                    }
+                    8L + countTokens(message.content) + tool.length
+                }
+                if (cost > remaining) {
+                    if (index == turnStarts.lastIndex) {
+                        if (countTokens(safe[lastUser].content) + 8L > remaining) return null
+                        // Summarize the oversized final response, with its entire tool exchange.
+                        end = lastUser + 1
+                    }
+                    break
+                }
+                remaining -= cost
+                split = start
+            }
+            val older = safe.take(split) + safe.drop(end)
+            val retained = safe.subList(split, end)
             fun preserve(message: Message): Boolean = message is Message.System ||
                 (message is Message.User && shouldHideInAgentToolWindow(message) &&
                     !isCompactedContextSummary(message))

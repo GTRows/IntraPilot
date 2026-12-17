@@ -5,8 +5,9 @@ package ee.carlrobert.codegpt.settings.skills
 object SkillPromptFormatter {
 
     fun formatForSystemPrompt(skills: List<SkillDescriptor>): String {
-        if (skills.isEmpty()) return ""
-        val items = skills.joinToString("\n") { skill ->
+        val automatic = skills.filterNot { it.manualOnly }
+        if (automatic.isEmpty()) return ""
+        val items = automatic.joinToString("\n") { skill ->
             val normalizedDescription = normalizeDescription(skill.description)
             "- ${skill.name}: $normalizedDescription"
         }

@@ -762,10 +762,14 @@ class PromptTextField(
         hideLookupIfShown()
         slashLookupJob = coroutineScope.launch(Dispatchers.EDT) {
             val entries = withContext(Dispatchers.IO) {
-                val commands = projectCommands()?.names("").orEmpty().map { SlashCommandMenu.Entry(it) }
+                val catalog = projectCommands()
+                val commands = catalog?.names("").orEmpty().mapIndexed { index, name ->
+                    val command = if (index < 24) catalog?.load(name) as? ProjectPromptCommands.Command else null
+                    SlashCommandMenu.Entry(name, parameters = command?.parameters.orEmpty())
+                }
                 val skills = if (chat) emptyList() else {
                     project.service<SkillDiscoveryService>().slashCommands("").map {
-                        SlashCommandMenu.Entry(it.name, it.description.take(160))
+                        SlashCommandMenu.Entry(it.name, it.description.take(160), manualOnly = it.manualOnly)
                     }
                 }
                 if (chat) commands else (commands + skills).filterNot { it.name in setOf("review-pr", "re-review") } + listOf(
@@ -786,8 +790,8 @@ class PromptTextField(
         val text = ReadAction.compute<String, RuntimeException> { document.text }
         if (!SLASH_COMMAND.matches(text) || !entry.name.startsWith(text.drop(1), ignoreCase = true)) return
         dismissSlashCommands()
-        if (entry.skillDescription == null) {
-            expandProjectCommand(activeEditor, entry.name, document.modificationStamp)
+        if (entry.skillDescription == null || entry.manualOnly) {
+            expandProjectCommand(activeEditor, entry.name, document.modificationStamp, entry.manualOnly)
         } else {
             val command = "/" + entry.name + " "
             runUndoTransparentWriteAction {
@@ -797,14 +801,18 @@ class PromptTextField(
         }
     }
 
-    private fun expandProjectCommand(activeEditor: Editor, name: String, stamp: Long) {
+    private fun expandProjectCommand(activeEditor: Editor, name: String, stamp: Long, manualOnly: Boolean) {
         val document = activeEditor.document
         fun canReplace() = !project.isDisposed && !isFieldDisposed && !activeEditor.isDisposed &&
             ReadAction.compute<Boolean, RuntimeException> { document.modificationStamp == stamp }
 
         commandExpansionJob?.cancel()
         commandExpansionJob = coroutineScope.launch(Dispatchers.EDT) {
-            val result = withContext(Dispatchers.IO) {
+            val result = if (manualOnly) {
+                val draft = ee.carlrobert.codegpt.agent.ProjectGuidance.manualDraft(project, name, ::canReplace)
+                    ?: return@launch
+                ProjectPromptCommands.Command(draft)
+            } else withContext(Dispatchers.IO) {
                 projectCommands()?.load(name) ?: ProjectPromptCommands.Failure.NO_PROJECT
             }
             if (!canReplace()) return@launch
@@ -815,18 +823,25 @@ class PromptTextField(
                     return@launch
                 }
             }
-            val arguments = if (command.requiresArguments) {
-                Messages.showInputDialog(
-                    project, CodeGPTBundle.get("ui.command.arguments"), "/$name",
-                    Messages.getQuestionIcon(), "", object : InputValidator {
-                        override fun checkInput(inputString: String?): Boolean =
-                            inputString?.let(command::expand) != null
-
-                        override fun canClose(inputString: String?): Boolean = checkInput(inputString)
+            if (!manualOnly && command.parameters.size > 8) {
+                Messages.showWarningDialog(project, "Use at most eight named parameters.", "/$name")
+                return@launch
+            }
+            val values = linkedMapOf<String, String>()
+            if (!manualOnly) for (key in command.parameters) {
+                if (!canReplace()) return@launch
+                val label = if (key == "arguments") CodeGPTBundle.get("ui.command.arguments") else "Enter $key"
+                values[key] = Messages.showInputDialog(
+                    project, label, "/$name", Messages.getQuestionIcon(), "", object : InputValidator {
+                        override fun checkInput(inputString: String?) = inputString?.let(command::validArgument) == true
+                        override fun canClose(inputString: String?) = checkInput(inputString)
                     }
                 ) ?: return@launch
-            } else ""
-            val draft = command.expand(arguments) ?: return@launch
+            }
+            val draft = if (manualOnly) command.template else command.expandNamed(values) ?: run {
+                Messages.showWarningDialog(project, "The draft exceeds 32 KiB. Use shorter values.", "/$name")
+                return@launch
+            }
             if (canReplace()) runUndoTransparentWriteAction {
                 insertingProjectCommandDraft = true
                 try {

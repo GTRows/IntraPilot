@@ -9,6 +9,8 @@ import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import java.util.UUID
 
 interface AgentEvents {
+    suspend fun projectGuidance(): String? = null
+    fun cacheSample(input: Int?, cached: Int?) {}
     fun currentTaskGoal(): String? = null
     fun onTextReceived(text: String) {}
     fun onThinkingReceived(text: String) {}
@@ -44,7 +46,7 @@ interface AgentEvents {
     fun onAgentException(provider: ServiceType, throwable: Throwable) {}
     fun onHistoryCompressionStateChanged(isCompressing: Boolean) {}
 
-    suspend fun approveFileSet(files: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>): Boolean = false
+    suspend fun approveFileSet(files: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>): Set<Int> = emptySet()
 
     suspend fun approveToolCall(request: ToolApprovalRequest): Boolean = false
 

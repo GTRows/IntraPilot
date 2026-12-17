@@ -85,7 +85,9 @@ object ProxyAIAgent {
         val hookManager = HookManager(project, events)
         val agentModel = modelSelection.llmModel
         val executor = AgentFactory.createExecutor(provider, events, selection = modelSelection)
-        val linkReader = if (ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
+        val primary = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+            .getSession(sessionId)?.delegation?.primary
+        val linkReader = if (primary == null && ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
             ReadInternalLinksTool(project, sessionId, hookManager) else null
         val toolRegistry = createToolRegistry(
             linkReader = linkReader,
@@ -125,6 +127,7 @@ object ProxyAIAgent {
                             "needed. Return an implementation plan with verification steps. Do not implement it."
                     } else defaultPrompt)
 
+                    if (primary != null) user("Selected specialist instructions. Respect tool permissions.\n" + primary.objective.take(6000))
                     projectInstructions?.let {
                         message(
                             Message.User(
@@ -327,29 +330,40 @@ object ProxyAIAgent {
         val standardApproval = approvalHandler(events)
         val writeApproval = writeApprovalHandler(events)
         val genericApproval = genericApprovalHandler(events)
+        val policy = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+            .getSession(sessionId)?.delegation ?: Delegation()
+        val permitted = policy.tools()
+        fun enabled(tool: SubagentTool) = permitted == null || tool in permitted
         return ToolRegistry {
             if (linkReader != null) tool(linkReader)
             val sources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
-            if (sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources))
-            tool(ReadTool(project, sessionId, hookManager))
+            if (permitted == null && sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources))
+            if (enabled(SubagentTool.READ)) tool(ReadTool(project, sessionId, hookManager) { ReadAllowance.current() })
             if (mode == AgentRunMode.BUILD) {
-                tool(ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval))
-                tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager, events::approveFileSet), writeApproval))
-                tool(TodoWriteTool(project, sessionId, hookManager))
-                if (ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()) {
+                if (enabled(SubagentTool.EDIT)) {
+                    val editor = ConfirmingEditTool(EditTool(project, sessionId, hookManager), standardApproval)
+                    tool(editor)
+                    if (enabled(SubagentTool.READ)) {
+                        tool(EditSymbolTool(editor))
+                        tool(MultiEditTool(editor))
+                    }
+                }
+                if (enabled(SubagentTool.WRITE)) tool(ConfirmingWriteTool(WriteTool(project, sessionId, hookManager, events::approveFileSet), writeApproval))
+                if (enabled(SubagentTool.TODO_WRITE)) tool(TodoWriteTool(project, sessionId, hookManager))
+                if (permitted == null && ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()) {
                     tool(ee.carlrobert.codegpt.agent.tools.PullRequestTool(project, sessionId, hookManager) { title, details ->
                         events.approveToolCall(ToolApprovalRequest(ToolApprovalType.GENERIC, title, details,
                             operation = ee.carlrobert.codegpt.settings.agents.AgentOperation.REVIEW))
                     })
                 }
             }
-            tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))
+            if (permitted == null) tool(AskUserQuestionTool(workingDirectory, sessionId, hookManager, events))
             tool(ExitTool)
-            tool(IntelliJSearchTool(project, sessionId, hookManager))
-            tool(DiagnosticsTool(project, sessionId, hookManager))
+            if (enabled(SubagentTool.INTELLIJ_SEARCH)) tool(IntelliJSearchTool(project, sessionId, hookManager))
+            if (enabled(SubagentTool.DIAGNOSTICS)) tool(DiagnosticsTool(project, sessionId, hookManager))
             if (mode == AgentRunMode.BUILD) {
-                tool(LoadSkillTool(project, sessionId, hookManager, approve = genericApproval))
-                tool(TaskTool(project, sessionId, parentModelSelection, events, hookManager))
+                if (enabled(SubagentTool.LOAD_SKILL)) tool(LoadSkillTool(project, sessionId, hookManager, approve = genericApproval))
+                if (permitted == null && policy.allowed?.isEmpty() != true) tool(TaskTool(project, sessionId, parentModelSelection, events, hookManager))
             }
         }
     }

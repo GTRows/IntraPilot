@@ -379,37 +379,61 @@ class AgentEventHandler(
 
     override suspend fun checkToolAccess(request: ToolApprovalRequest) = approveToolCall(request)
 
-    override suspend fun approveFileSet(files: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>): Boolean {
-        if (files.size !in 2..5) return false
-        val decision = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
+    override suspend fun approveFileSet(files: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>): Set<Int> {
+        if (files.size !in 2..5) return emptySet()
+        val decision = CompletableDeferred<Set<Int>>(currentCoroutineContext()[Job])
         try {
             runInEdt {
                 if (closed || project.isDisposed || !decision.isActive ||
                     currentApproval != null || currentQuestion != null) {
-                    decision.complete(false)
+                    decision.complete(emptySet())
                     return@runInEdt
                 }
                 try {
                     val review = object : com.intellij.openapi.ui.DialogWrapper(project) {
+                        private val boxes = files.mapIndexed { i, file ->
+                            com.intellij.ui.components.JBCheckBox("Apply " + (i + 1) + ". " + file.path, false)
+                        }
+                        private val warning = com.intellij.ui.components.JBLabel(" ")
+
                         init {
                             title = "Review file replacements"
-                            setOKButtonText("Apply all " + files.size + " files")
                             init()
+                            boxes.forEach { it.addActionListener { updateSelection() } }
+                            updateSelection()
                         }
 
-                        override fun createCenterPanel() = javax.swing.JTabbedPane().apply {
+                        fun selected(): Set<Int> = boxes.indices.filterTo(linkedSetOf()) { boxes[it].isSelected }
+
+                        private fun updateSelection() {
+                            val count = selected().size
+                            setOKActionEnabled(count > 0)
+                            setOKButtonText("Apply $count of " + files.size)
+                            warning.text = if (count in 1 until files.size)
+                                "Some files are excluded. Check dependencies and references before applying."
+                            else " "
+                        }
+
+                        override fun createCenterPanel() = JPanel(java.awt.BorderLayout()).apply {
+                            val tabs = javax.swing.JTabbedPane()
                             files.forEachIndexed { index, file ->
                                 val diff = com.intellij.diff.DiffManager.getInstance()
                                     .createRequestPanel(project, disposable, null)
                                 diff.setRequest(DiffViewAction.snapshotRequest(project, file.path,
                                     file.beforeText, file.afterText, file.path, "Current", "Proposed"))
                                 val name = java.nio.file.Path.of(file.path).fileName.toString()
-                                addTab(" " + (index + 1) + ". " + name, JPanel(java.awt.BorderLayout()).apply {
-                                    add(javax.swing.JLabel("File: " + file.path), java.awt.BorderLayout.NORTH)
-                                    add(diff.component, java.awt.BorderLayout.CENTER)
-                                })
+                                tabs.addTab(" " + (index + 1) + ". " + name, diff.component)
                             }
-                            preferredSize = com.intellij.util.ui.JBUI.size(860, 520)
+                            val controls = JPanel(java.awt.GridLayout(0, 1))
+                            boxes.forEachIndexed { i, box ->
+                                box.toolTipText = files[i].path
+                                box.addActionListener { tabs.selectedIndex = i }
+                                controls.add(box)
+                            }
+                            controls.add(warning)
+                            add(controls, java.awt.BorderLayout.NORTH)
+                            add(tabs, java.awt.BorderLayout.CENTER)
+                            preferredSize = com.intellij.util.ui.JBUI.size(860, 560)
                         }
                     }
                     decision.invokeOnCompletion {
@@ -418,9 +442,10 @@ class AgentEventHandler(
                         }
                     }
                     PromptSound.APPROVAL.notifyUser()
-                    decision.complete(decision.isActive && review.showAndGet() && !closed && !project.isDisposed)
+                    val accepted = decision.isActive && review.showAndGet() && !closed && !project.isDisposed
+                    decision.complete(if (accepted) review.selected() else emptySet())
                 } finally {
-                    decision.complete(false)
+                    decision.complete(emptySet())
                 }
             }
             return decision.await()
@@ -770,6 +795,17 @@ class AgentEventHandler(
 
     override fun currentTaskGoal(): String? =
         project.service<AgentToolWindowContentManager>().getSession(sessionId)?.taskGoal
+
+    override suspend fun projectGuidance() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        ee.carlrobert.codegpt.agent.ProjectGuidance.agent(project, sessionId)
+    }
+
+    internal val cacheStats = ee.carlrobert.codegpt.agent.CacheCoverage()
+
+    override fun cacheSample(input: Int?, cached: Int?) {
+        if (ee.carlrobert.codegpt.settings.usage.UsageHistory.getInstance()?.preferences()?.tracking == true)
+            cacheStats.add(input, cached)
+    }
 
     override fun onTokenUsageAvailable(tokenUsage: Long) {
         onUsageAvailable(AgentUsageEvent(usedTokens = tokenUsage))

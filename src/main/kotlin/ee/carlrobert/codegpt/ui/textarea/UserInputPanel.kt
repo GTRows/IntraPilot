@@ -624,6 +624,7 @@ class UserInputPanel @JvmOverloads constructor(
         val selected = dialog.selectedSymbol ?: return
         lookupToken?.let(promptTextField::removeContextToken)
         selected.execute(project, this)
+        dialog.attachSelectedFiles(project, this)
     }
 
     private fun showContextPreview() {

@@ -27,6 +27,7 @@ internal class ChildCheckpoint(
     val model: String,
     val key: UUID = UUID.randomUUID()
 ) {
+    var limits = HelperLimits()
     private val exchanges = ArrayDeque<List<Message>>()
     val mutations = linkedMapOf<String, String>()
     private var size = 0
@@ -59,6 +60,7 @@ internal class ChildCheckpoint(
     fun history(): List<Message> = exchanges.flatten()
 
     fun fork(): ChildCheckpoint = ChildCheckpoint(args, profile, selection, model, key).also {
+        it.limits = limits
         it.mutations.putAll(mutations)
         it.exchanges.addAll(exchanges)
         it.size = size

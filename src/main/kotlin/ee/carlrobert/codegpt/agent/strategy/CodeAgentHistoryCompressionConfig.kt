@@ -37,7 +37,8 @@ internal fun codeAgentCompression(
             val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
             val inputChars = (available - 512L).coerceIn(0L, 24_000L).toInt()
             val history = llmSession.prompt.messages
-            val plan = AgentContextCompaction.plan(history, inputChars, forContinuation = true, keepRecent = keepRecent())
+            val plan = AgentContextCompaction.plan(history, inputChars, forContinuation = true,
+                keepRecent = keepRecent(), retainedTokenLimit = AgentContextCompaction.retainedBudget(available))
                 ?: return
             val summary = withTimeoutOrNull(45_000) {
                 executor.execute(plan.createSummaryPrompt(), model, emptyList())

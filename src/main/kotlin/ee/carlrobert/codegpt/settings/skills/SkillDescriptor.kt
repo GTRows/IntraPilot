@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.settings.skills
 
 data class SkillDescriptor(
@@ -5,5 +7,6 @@ data class SkillDescriptor(
     val title: String,
     val description: String,
     val content: String,
-    val relativePath: String
+    val relativePath: String,
+    val manualOnly: Boolean = false
 )
