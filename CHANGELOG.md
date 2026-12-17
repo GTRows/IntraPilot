@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Agent reliability
+
+- Resume long lines by column. Search for a scoped identifier after a timeout and prioritize direct Java callees in large project maps.
+- Trace literal JSP and JavaScript links to candidate Spring routes and resolved Java calls. Dynamic routing still requires review.
+- Edit JavaScript and TypeScript block bodies with EditSymbol. Preview up to 20 edits across five existing files and choose which files to apply in Build.
+- Request a bounded fresh read after a text mismatch. Reduce duplicate context and limit memory use when preparing long conversations for compaction.
+
 ## [0.2.0] - 2026-12-17
 
 ### IntelliJ workflows

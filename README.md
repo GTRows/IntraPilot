@@ -41,10 +41,13 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## IntelliJ workflows in 0.2.0
+## IntelliJ workflows in 0.2.1
 
 - **Read** pages local text files up to 16 MiB. It shares the estimated remaining input budget across concurrent reads and returns at most 500 lines per page. Without context information it defaults to 250 lines. Writes remain limited to 1 MiB.
-- **Edit** requires a unique match unless you explicitly replace all. In Build with Read and Edit enabled, **EditSymbol** targets the body of a Java method by qualified class and method name (use the declaration line for overloads). **MultiEdit** checks 2 to 20 non-overlapping replacements against the same original file. Both require a fresh full preview. Rejecting a batch leaves the file untouched.
+- **Edit** requires a unique match unless you explicitly replace all. In Build with Read and Edit enabled, **EditSymbol** targets the body of a Java method by qualified class and method name (use the declaration line for overloads). For JavaScript and TypeScript, use #function or Class#method for block bodies. A mismatch in Edit can trigger a small permission-checked Read near a unique anchor. It never applies a correction automatically.
+- **MultiEdit** checks 2 to 20 non-overlapping replacements against original text. In the main Build agent each edit can override file_path for a total of up to five saved files (512,000 preview characters). The default file must be included. Select files in the grouped preview. A stale set is rejected before execution. A later failure stops the batch and keeps previous saves available for review.
+- **Read** can continue a clipped line with offset set to the line, limit=1 and a one-based UTF-16 column. For a timeout on a simple identifier, search can return scoped indexed leads without claiming a complete count.
+- **IntelliJSearch** accepts mode=impact and pattern=web:src/main/webapp/view.jsp or a local JS path. Script sources and Spring URL matches are static hints. Two levels of resolved Java calls can follow. Dynamic routing, runtime injection and generated URLs require manual verification. No HTTP requests are made by this search.
 - The project map distinguishes PSI-resolved Java calls from name hints and checks up to 64 call sites per request. Java Rename, Extract Method and Change Signature collect native IDE options for a reviewed Build draft. Review each proposed file change separately.
 
 - **Agent → Workspace** shows the local project map and Java impact, configures alternative terms and lets you save groups of attached files. The map samples a bounded part of indexed project content. Inferred calls are leads. For a resolved impact lookup, enter the qualified class and method, such as `example.OrderService#save`. A timeout is incomplete even if the IDE suggests a filename.
