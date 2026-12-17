@@ -83,7 +83,7 @@ class UsageHistory : PersistentStateComponent<UsageHistoryState> {
     }
 
     private fun category(tool: String) = when (tool) {
-        "Read", "IntelliJSearch", "Edit", "Write", "Task", "Diagnostics", "TodoWrite" -> tool
+        "Read", "IntelliJSearch", "Edit", "EditSymbol", "MultiEdit", "Write", "Task", "Diagnostics", "TodoWrite" -> tool
         else -> ""
     }
 

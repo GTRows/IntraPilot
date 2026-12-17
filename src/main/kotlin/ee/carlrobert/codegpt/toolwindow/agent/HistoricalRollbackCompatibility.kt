@@ -16,6 +16,7 @@ internal object HistoricalRollbackCompatibility {
         if (normalized.isEmpty()) return null
 
         val resolved = ToolSpecs.find(normalized)?.name ?: return null
+        if (resolved == ToolName.EDIT_SYMBOL || resolved == ToolName.MULTI_EDIT) return ToolName.EDIT
         return resolved.takeIf { it in supportedTools }
     }
 

@@ -12,6 +12,8 @@ import ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress
 import ee.carlrobert.codegpt.agent.strategy.searchKey
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ee.carlrobert.codegpt.agent.tools.EditTool
+import ee.carlrobert.codegpt.agent.tools.EditSymbolTool
+import ee.carlrobert.codegpt.agent.tools.MultiEditTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
 import ee.carlrobert.codegpt.agent.tools.WriteTool
 import kotlinx.coroutines.currentCoroutineContext
@@ -73,7 +75,7 @@ internal class ExploreBudget {
             val key = when (response.tool) {
                 "Read" -> JsonObject(mapOf(
                     "offset" to JsonPrimitive(1),
-                    "limit" to JsonPrimitive(ReadTool.MAX_PAGE_LINES)
+                    "limit" to JsonPrimitive(ReadTool.MAX_READ_LINES)
                 ) + args)
                 "Diagnostics" -> JsonObject(mapOf("filter" to JsonPrimitive("errors_only")) + args)
                 else -> searchKey(response)?.let {
@@ -157,7 +159,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
     private val skippedEdits = mutableSetOf<Pair<String, String>>()
     private var repeatedEdit: EditTool.Issue? = null
     private val failedWrites = mutableSetOf<Pair<String, String>>()
-    private val readsAfterFailure = mutableSetOf<String>()
+    private val readsAfterFailure = mutableMapOf<String, Int>()
     private var writeIssue: String? = null
     private var staleRounds = 0
     private var resultsReceived = 0
@@ -180,18 +182,23 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
     )
 
-    private fun readKey(call: Message.Tool.Call): String? {
-        if (writeIssue == null || call.tool != ReadTool.NAME) return null
-        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args ?: return null
-        return digest(Json.encodeToString(ReadTool.Args.serializer(), args.copy(
-            offset = (args.offset ?: 1).coerceAtLeast(1),
-            limit = (args.limit ?: ReadTool.MAX_PAGE_LINES).coerceIn(1, ReadTool.MAX_PAGE_LINES)
-        )))
+    private fun repeatedReadAfterFailure(call: Message.Tool.Call): Boolean {
+        if (writeIssue == null || call.tool != ReadTool.NAME) return false
+        val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args ?: return false
+        val requested = args.limit ?: ReadTool.MAX_READ_LINES
+        if (requested !in 1..ReadTool.MAX_READ_LINES || (args.offset ?: 1) < 1) return false
+        val key = digest(Json.encodeToString(ReadTool.Args.serializer(), args.copy(offset = args.offset ?: 1, limit = null)))
+        // A smaller request at the same start cannot advance a failed write. The next page has its own offset.
+        if (requested <= (readsAfterFailure[key] ?: 0)) return true
+        readsAfterFailure[key] = requested
+        return false
     }
 
     private fun mutation(call: Message.Tool.Call): Pair<String, String>? {
-        if (call.tool != EditTool.NAME && call.tool != WriteTool.NAME) return null
+        if (call.tool !in setOf(EditTool.NAME, EditSymbolTool.NAME, MultiEditTool.NAME, WriteTool.NAME)) return null
         return when (val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content)) {
+            is EditSymbolTool.Args -> digest(args.filePath) to digest(Json.encodeToString(EditSymbolTool.Args.serializer(), args.copy(shortDescription = "")))
+            is MultiEditTool.Args -> digest(args.filePath) to digest(Json.encodeToString(MultiEditTool.Args.serializer(), args.copy(shortDescription = "")))
             is EditTool.Args -> digest(args.filePath) to digest(Json.encodeToString(EditTool.Args.serializer(), args.copy(shortDescription = "")))
             is WriteTool.Args -> digest(args.filePath) to digest("Write:" + args.content)
             else -> null
@@ -209,7 +216,6 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
         val batch = mutableSetOf<Pair<String, String>>()
         var repeatedMismatch = false
         val skipped = mutations.mapIndexed { index, key ->
-            val read = readKey(calls[index])
             when {
                 key != null && key in mismatches -> {
                     val issue = mismatches.getValue(key)
@@ -222,7 +228,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                 key != null && key in failedWrites -> "Skipped unchanged failed Write. $writeIssue"
                 key != null && (applied[key.first] == key.second || !batch.add(key)) ->
                     "Skipped duplicate file change. Check the existing result and do not repeat it."
-                read != null && !readsAfterFailure.add(read) ->
+                repeatedReadAfterFailure(calls[index]) ->
                     "Skipped repeated Read after Write failed. $writeIssue Use prior results or report the blocker."
                 else -> null
             }
@@ -250,6 +256,11 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                                 issue == EditTool.Issue.NUMBERED) mismatches[key] = issue
                         }
                         is WriteTool.Result.Error -> {
+                            if (outcome.confirmedFiles > 0) {
+                                confirmedChanges += outcome.confirmedFiles
+                                newInput()
+                                progress = true
+                            }
                             if (writeIssue == null) staleRounds = 0
                             writeIssue = outcome.error
                             if (outcome.error != WriteTool.NOT_APPROVED) failedWrites.add(key)
@@ -257,7 +268,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                         is EditTool.Result.Success, is WriteTool.Result.Success -> {
                             applied[key.first] = key.second
                             if (applied.size > 512) applied.remove(applied.keys.first())
-                            confirmedChanges++
+                            confirmedChanges += (outcome as? WriteTool.Result.Success)?.appliedIndices?.size?.coerceAtLeast(1) ?: 1
                             newInput()
                             progress = true
                         }

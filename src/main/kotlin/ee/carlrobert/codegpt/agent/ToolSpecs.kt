@@ -14,6 +14,8 @@ enum class ToolName(val id: String, val aliases: Set<String> = emptySet()) {
     READ(ReadTool.NAME, setOf("ReadFile")),
     WRITE(WriteTool.NAME, setOf("WriteFile")),
     EDIT(EditTool.NAME, setOf("Replace", "ReplaceText")),
+    EDIT_SYMBOL(EditSymbolTool.NAME),
+    MULTI_EDIT(MultiEditTool.NAME),
     BASH(BashTool.NAME, setOf("Execute", "Terminal", "RunShellCommand")),
     BASH_OUTPUT(BashOutputTool.NAME),
     KILL_SHELL(KillShellTool.NAME),
@@ -70,6 +72,16 @@ object ToolSpecs {
                 typeToken<EditTool.Args>(),
                 typeToken<EditTool.Result>(),
                 ToolApprovalType.EDIT
+            )
+        )
+        register(
+            ToolSpec<EditSymbolTool.Args, EditTool.Result>(
+                ToolName.EDIT_SYMBOL, typeToken<EditSymbolTool.Args>(), typeToken<EditTool.Result>(), ToolApprovalType.EDIT
+            )
+        )
+        register(
+            ToolSpec<MultiEditTool.Args, EditTool.Result>(
+                ToolName.MULTI_EDIT, typeToken<MultiEditTool.Args>(), typeToken<EditTool.Result>(), ToolApprovalType.EDIT
             )
         )
         register(

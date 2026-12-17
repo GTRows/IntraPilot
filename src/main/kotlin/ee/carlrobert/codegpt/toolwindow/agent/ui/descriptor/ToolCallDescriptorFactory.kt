@@ -77,7 +77,8 @@ object ToolCallDescriptorFactory {
             toolName == ToolName.INTELLIJ_SEARCH || args is IntelliJSearchTool.Args -> ToolKind.SEARCH
             toolName == ToolName.READ || args is ReadTool.Args -> ToolKind.READ
             toolName == ToolName.WRITE || args is WriteTool.Args -> ToolKind.WRITE
-            toolName == ToolName.EDIT || args is EditTool.Args -> ToolKind.EDIT
+            toolName == ToolName.EDIT || args is EditTool.Args || args is MultiEditTool.Args ||
+                    args is EditSymbolTool.Args -> ToolKind.EDIT
             toolName == ToolName.BASH || args is BashTool.Args -> ToolKind.BASH
             toolName == ToolName.BASH_OUTPUT || args is BashOutputTool.Args -> ToolKind.BASH_OUTPUT
             toolName == ToolName.KILL_SHELL || args is KillShellTool.Args -> ToolKind.KILL_SHELL
@@ -235,6 +236,7 @@ object ToolCallDescriptorFactory {
                 Badge(label, action = { showTextDialog(result.content, "File Content: $fileName") })
             }
 
+            is ReadTool.Result.Error -> Badge("Read blocked", JBColor.RED, result.error)
             else -> null
         }
 
@@ -243,7 +245,13 @@ object ToolCallDescriptorFactory {
             icon = AllIcons.FileTypes.Text,
             titlePrefix = "Read:",
             titleMain = fileName,
-            tooltip = "Read file: $filePath",
+            tooltip = when (result) {
+                is ReadTool.Result.Error -> result.error
+                is ReadTool.Result.Success -> listOfNotNull("Read file: $filePath", result.encoding,
+                    "Unsaved editor text".takeIf { result.unsaved }, "Long line clipped".takeIf { result.clipped })
+                    .joinToString(" | ")
+                else -> "Read file: $filePath"
+            },
             fileLink = FileLink(
                 path = linkPath,
                 displayName = fileName,
@@ -264,7 +272,8 @@ object ToolCallDescriptorFactory {
         projectId: String?
     ): ToolCallDescriptor {
         val writeArgs = args as? WriteTool.Args
-        val fileName = extractBaseName(writeArgs?.filePath ?: "")
+        val success = result as? WriteTool.Result.Success
+        val fileName = extractBaseName(success?.filePath ?: writeArgs?.filePath.orEmpty())
 
         val badges = mutableListOf<Badge>()
         val actions = mutableListOf<ToolAction>()
@@ -272,7 +281,11 @@ object ToolCallDescriptorFactory {
         if (result is WriteTool.Result && writeArgs != null) {
             when (result) {
                 is WriteTool.Result.Success -> {
-                    badges.add(Badge("[${writeArgs.content.lines().size} lines]", JBColor.GREEN))
+                    if (result.appliedIndices.isNotEmpty()) {
+                        val count = result.appliedIndices.size
+                        val total = writeArgs.additionalFiles.size + 1
+                        badges.add(Badge("[$count of $total files]", JBColor.GREEN, result.message))
+                    } else badges.add(Badge("[${writeArgs.content.lines().size} lines]", JBColor.GREEN))
                     if (result.isNewFile) {
                         actions.add(ToolAction("View Written Text", AllIcons.Actions.Diff) {
                             DiffViewAction.showDiff(writeArgs.filePath, "", writeArgs.content, "New file: $fileName", project)
@@ -292,7 +305,7 @@ object ToolCallDescriptorFactory {
             icon = AllIcons.FileTypes.Text,
             titlePrefix = "Write:",
             titleMain = fileName,
-            tooltip = (result as? WriteTool.Result.Error)?.error ?: "Write file: ${writeArgs?.filePath ?: ""}",
+            tooltip = (result as? WriteTool.Result.Error)?.error ?: success?.message ?: "Write file: ${writeArgs?.filePath ?: ""}",
             secondaryBadges = badges,
             fileLink = FileLink(
                 path = projectLink(project, (result as? WriteTool.Result.Success)?.filePath ?: writeArgs?.filePath.orEmpty()),
@@ -312,6 +325,25 @@ object ToolCallDescriptorFactory {
         result: Any?,
         projectId: String?
     ): ToolCallDescriptor {
+        val structured = when (args) {
+            is MultiEditTool.Args -> MultiEditTool.NAME to args.filePath
+            is EditSymbolTool.Args -> EditSymbolTool.NAME to args.filePath
+            else -> null
+        }
+        if (structured != null) {
+            val file = extractBaseName(structured.second)
+            val error = (result as? EditTool.Result.Error)?.error
+            return ToolCallDescriptor(
+                kind = ToolKind.EDIT,
+                icon = if (error == null) AllIcons.Actions.Edit else AllIcons.General.Warning,
+                titlePrefix = structured.first + ":",
+                titleMain = file,
+                tooltip = error ?: (result as? EditTool.Result.Success)?.message ?: structured.first,
+                fileLink = FileLink(path = projectLink(project, structured.second), displayName = file,
+                    enabled = result is EditTool.Result.Success),
+                args = args, result = result, projectId = projectId
+            )
+        }
         val editArgs = args as? EditTool.Args ?: return ToolCallDescriptor(
             kind = ToolKind.EDIT,
             icon = AllIcons.General.Warning,
@@ -352,7 +384,7 @@ object ToolCallDescriptorFactory {
 
             is EditTool.Result.Error -> {
                 val issue = EditTool.issue(result.error)
-                badges.add(Badge(issue.badge, JBColor.RED, issue.hint))
+                badges.add(Badge(issue.badge, JBColor.RED, result.error))
             }
         }
 
@@ -367,7 +399,7 @@ object ToolCallDescriptorFactory {
             icon = AllIcons.Actions.Edit,
             titlePrefix = "Edit:",
             titleMain = displayName,
-            tooltip = if (result is EditTool.Result.Error) EditTool.issue(result.error).hint else "Edit file: ${editArgs.filePath}",
+            tooltip = if (result is EditTool.Result.Error) result.error else "Edit file: ${editArgs.filePath}",
             secondaryBadges = badges,
             fileLink = FileLink(
                 path = projectLink(project, (result as? EditTool.Result.Success)?.filePath ?: editArgs.filePath),

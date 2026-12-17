@@ -64,12 +64,31 @@ class ConfirmingEditTool(
         } catch (error: Exception) {
             return EditTool.Result.Error(args.filePath, EditTool.failure(error))
         }
+        return confirm(args, plan, false)
+    }
+
+    internal suspend fun structured(
+        path: String, description: String, count: Int,
+        resolve: (com.intellij.openapi.project.Project, com.intellij.openapi.editor.Document, String) -> EditTool.Match
+    ): EditTool.Result {
+        val prepared = try {
+            delegate.prepareStructured(path, description, count, resolve)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return EditTool.Result.Error(path, EditTool.failure(error))
+        }
+        return confirm(prepared.first, prepared.second, true)
+    }
+
+    private suspend fun confirm(args: EditTool.Args, plan: EditTool.Plan, structured: Boolean): EditTool.Result {
+        currentCoroutineContext().ensureActive()
         val mutation = plan.mutation
         val match = plan.match
         val details = fileApprovalDetails(ToolApprovalType.EDIT, mutation.path.toString(),
             mutation.before, mutation.after,
             if (match.adjusted) "Review matched lines and indentation. " + args.shortDescription else args.shortDescription,
-            match.old, match.replacement, args.replaceAll, adjustedEdit = match.adjusted)
+            match.old, match.replacement, args.replaceAll, adjustedEdit = match.adjusted || structured)
         val ok = approve("Edit", details)
         if (!ok) {
             return EditTool.Result.Error(

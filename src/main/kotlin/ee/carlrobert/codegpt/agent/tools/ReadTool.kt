@@ -40,16 +40,17 @@ class ReadTool(
     private val project: Project,
     private val sessionId: String,
     private val hookManager: HookManager,
+    private val remainingContext: suspend () -> Int? = { null },
 ) : BaseTool<ReadTool.Args, ReadTool.Result>(
     workingDirectory = project.basePath ?: System.getProperty("user.dir"),
     name = NAME,
     description = """
-        Reads a text file using its IntelliJ encoding inside the local project root, up to 1 MiB.
+        Reads a text file using its IntelliJ encoding inside the local project root, up to 16 MiB.
         Prefer the project-relative path when the file is identified relative to the project.
         Linked, network, binary, and protected metadata paths are denied.
         Unsaved editor content is included. Results use line numbers starting at 1.
         Prefer the selected code or a search hit. Set offset to its first line and limit to the number of lines needed.
-        Each page has at most 250 lines. Do not start at line 1 to inspect a known method further down.
+        Pages adapt to available context, up to 500 lines. Do not start at line 1 to inspect a known method further down.
         Use the next offset shown in a truncated result to continue. Lines longer than 2000 characters are truncated.
     """.trimIndent(),
     argsClass = Args::class,
@@ -61,8 +62,24 @@ class ReadTool(
     companion object {
         const val NAME = "Read"
         internal const val MAX_PAGE_LINES = 250
-        private const val MAX_PAGE_TOKENS = 2_000
+        internal const val MAX_READ_LINES = 500
+        private const val MAX_PAGE_TOKENS = 8_192
+        private const val HEADER_TOKENS = 96
+        private const val MAX_LINE_CHARS = 2_000
+
+        internal fun pageBudget(remaining: Int?, targeted: Boolean = false): PageBudget? {
+            if (remaining == null) return PageBudget(MAX_PAGE_LINES, 2_000)
+            // Leave room for the next model turn and concurrent tool results.
+            val share = remaining.coerceAtLeast(0)
+            // Small explicit ranges should still fit when several reads share a small model window.
+            val allowance = if (targeted) maxOf(share / 8, minOf(share / 2, 1_120)) else share / 8
+            val tokens = minOf(MAX_PAGE_TOKENS, allowance - HEADER_TOKENS)
+            if (tokens < 64) return null
+            return PageBudget(minOf(MAX_READ_LINES, tokens / 8), tokens)
+        }
     }
+
+    internal data class PageBudget(val lines: Int, val tokens: Int)
 
     @Serializable
     data class Args(
@@ -76,7 +93,7 @@ class ReadTool(
         )
         val offset: Int? = null,
         @property:LLMDescription(
-            "The number of lines to read from offset, up to 250. This is a line count."
+            "The number of lines to read from offset, up to 500. The actual page may be smaller depending on remaining context."
         )
         val limit: Int? = null
     )
@@ -91,7 +108,10 @@ class ReadTool(
             val truncated: Boolean,
             val fileType: String?,
             val startLine: Int? = null,
-            val endLine: Int? = null
+            val endLine: Int? = null,
+            val unsaved: Boolean = false,
+            val encoding: String? = null,
+            val clipped: Boolean = false
         ) : Result()
 
         @Serializable
@@ -128,70 +148,69 @@ class ReadTool(
                 )
             }
 
+            val budget = pageBudget(remainingContext(), args.limit != null) ?: return Result.Error(args.filePath,
+                "Too little context remains for a Read page. Summarize or compact before requesting more.")
             val result = withContext(Dispatchers.IO) {
                 val context = currentCoroutineContext()
-                runReadAction {
-                    if (settingsService.isPathIgnored(args.filePath) || settingsService.isPathIgnored(resolvedPath)) {
-                        return@runReadAction Result.Error(
-                            filePath = args.filePath,
-                            error = "File not found: ${args.filePath}"
-                        )
-                    }
-
-                    val fileSystemPath = path.toString().replace('\\', '/')
-                    val virtualFile = LocalFileSystem.getInstance().findFileByPath(fileSystemPath)
-
-                    val fileType = when {
-                        virtualFile != null -> FileTypeManager.getInstance()
-                            .getFileTypeByFile(virtualFile)
-
-                        else -> FileTypeManager.getInstance()
-                            .getFileTypeByFileName(path.fileName.toString())
-                    }
-
-                    when {
-                        fileType.isBinary -> {
-                            Result.Error(
-                                filePath = args.filePath,
-                                error = "Binary files are not supported by IntraPilot."
-                            )
-                        }
-
-                        else -> {
-                            readPage(access, path, virtualFile, fileType.name, args) { context.ensureActive() }
-                        }
-                    }
+                val root = Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+                require(!settingsService.isPathIgnored(args.filePath) &&
+                    !settingsService.isWritePathIgnored(path, root)) { "File is ignored" }
+                val (virtualFile, fileType) = runReadAction {
+                    val file = LocalFileSystem.getInstance().findFileByNioFile(path)
+                    val types = FileTypeManager.getInstance()
+                    val type = if (file != null) types.getFileTypeByFile(file)
+                        else types.getFileTypeByFileName(path.fileName.toString())
+                    require(!type.isBinary) { "Binary files are not supported" }
+                    file to type.name
                 }
+                val page = readPage(access, path, virtualFile, fileType, args, budget) { context.ensureActive() }
+                context.ensureActive()
+                require(!settingsService.isPathIgnored(args.filePath) &&
+                    !settingsService.isWritePathIgnored(path, root)) { "File is ignored" }
+                val current = settingsService.evaluateToolPermission(this@ReadTool, args.filePath, resolvedPath)
+                require(current != ToolPermissionPolicy.Decision.DENY &&
+                    (!settingsService.hasAllowRulesForTool(NAME) || current == ToolPermissionPolicy.Decision.ALLOW)) {
+                    "Read permission changed"
+                }
+                page
             }
 
-            if (result is Result.Success) {
-                val payload = mapOf(
-                    "file_path" to args.filePath,
-                    "content" to result.content,
-                    "attachments" to emptyList<Any>()
+            val payload = mapOf(
+                "file_path" to args.filePath,
+                "content" to result.content,
+                "attachments" to emptyList<Any>()
+            )
+            val deniedReason = hookManager.checkHooksForDenial(
+                HookEventType.BEFORE_READ_FILE,
+                payload,
+                name,
+                sessionId
+            )
+            if (deniedReason != null) {
+                return Result.Error(
+                    filePath = args.filePath,
+                    error = deniedReason
                 )
-                val deniedReason = hookManager.checkHooksForDenial(
-                    HookEventType.BEFORE_READ_FILE,
-                    payload,
-                    name,
-                    sessionId
-                )
-                if (deniedReason != null) {
-                    return Result.Error(
-                        filePath = args.filePath,
-                        error = deniedReason
-                    )
-                }
             }
 
             result
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
         } catch (e: Exception) {
-            Result.Error(
-                filePath = args.filePath,
-                error = "Failed to read file: ${e.message}"
-            )
+            val message = e.message.orEmpty()
+            val reason = ProjectFileAccess.exclusion(message) ?: when {
+                message.startsWith("Cannot decode file as ") -> message
+                message == "File is too large" ->
+                    "Read supports text files up to 16 MiB. Ask for a selected excerpt instead of retrying."
+                message == "Read permission changed" -> "Read permission changed. Do not retry."
+                message.startsWith("File changed") -> "File changed while reading. Verify the editor and request the range again."
+                message == "Parent directory must exist" || e is java.nio.file.NoSuchFileException ->
+                    "File not found. Check the project-relative name with a file search."
+                else -> "Cannot read this file. Check the local project path, encoding and access permissions."
+            }
+            Result.Error(args.filePath, reason)
         }
     }
 
@@ -209,6 +228,9 @@ class ReadTool(
         when (result) {
             is Result.Success -> {
                 val raw = buildString {
+                    if (result.unsaved) appendLine("Unsaved editor text. Ask the user to save before editing.")
+                    if (result.clipped) appendLine("Long line clipped. Do not use it for exact replacement.")
+                    if (result.lineCount == 0) appendLine("No lines in this range. Check the offset before retrying.")
                     if (result.truncated) {
                         val nextOffset = result.endLine?.plus(1)
                         appendLine(
@@ -218,8 +240,8 @@ class ReadTool(
                         appendLine()
                     }
                     append(result.content)
-                }.trimEnd()
-                raw.truncateTokens(MAX_PAGE_TOKENS + 50)
+                }
+                raw.truncateTokens(MAX_PAGE_TOKENS + HEADER_TOKENS)
             }
 
             is Result.Error -> {
@@ -230,7 +252,10 @@ class ReadTool(
     private data class RecentPage(
         val document: java.lang.ref.WeakReference<com.intellij.openapi.editor.Document>,
         val stamp: Long,
+        val modified: java.nio.file.attribute.FileTime,
+        val size: Long,
         val args: Args,
+        val budget: PageBudget,
         val result: java.lang.ref.WeakReference<Result.Success>
     )
 
@@ -242,65 +267,141 @@ class ReadTool(
         file: VirtualFile?,
         fileType: String,
         args: Args,
+        budget: PageBudget,
         checkCancelled: () -> Unit
-    ): Result.Success = access.readChecked(path) { size ->
+    ): Result.Success = access.readPageChecked(path) { size ->
         val start = (args.offset ?: 1).coerceAtLeast(1) - 1
-        val document = file?.let { FileDocumentManager.getInstance().getCachedDocument(it) }
-        if (document != null) {
-            require(document.textLength <= ProjectFileAccess.MAX_BYTES) { "File is too large" }
-            checkCancelled()
-            recentPage?.takeIf { it.args == args && it.document.get() === document &&
-                it.stamp == document.modificationStamp }?.result?.get()?.takeIf { it.fileType == fileType }
-                ?.let { return@readChecked it }
-            val lines = (start until document.lineCount).asSequence().map { index ->
-                val from = document.getLineStartOffset(index)
-                val to = minOf(from + 2000, document.getLineEndOffset(index))
-                document.getText(TextRange(from, to))
-            }
-            return@readChecked formatPage(args, fileType, start, lines.iterator(), checkCancelled).also {
-                recentPage = RecentPage(java.lang.ref.WeakReference(document), document.modificationStamp,
-                    args, java.lang.ref.WeakReference(it))
-            }
+        val modified = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS)
+        val manager = FileDocumentManager.getInstance()
+        val (document, stamp, charset) = runReadAction {
+            val doc = file?.let { manager.getCachedDocument(it) }
+            Triple(doc, doc?.modificationStamp, ProjectFileAccess.fileCharset(project, file))
         }
+        val dirty = runReadAction { document != null && manager.isDocumentUnsaved(document) }
+        fun verify() = runReadAction {
+            checkCancelled()
+            require(file == null || file.isValid && file.toNioPath() == path &&
+                manager.getCachedDocument(file) === document &&
+                (document == null || document.modificationStamp == stamp && manager.isDocumentUnsaved(document) == dirty) &&
+                ProjectFileAccess.fileCharset(project, file) == charset) { "File changed while reading" }
+        }
+        if (document != null) {
+            verify()
+            recentPage?.takeIf { it.args == args && it.budget == budget && it.document.get() === document && it.stamp == stamp &&
+                it.modified == modified && it.size == size }?.result?.get()?.takeIf {
+                it.fileType == fileType && it.unsaved == dirty && it.encoding == charset.name()
+            }?.let { return@readPageChecked it }
+        }
+        // Take only a bounded immutable range under the IDEA read lock. Disk I/O and tokenization stay outside it.
+        val lines = runReadAction {
+            // A large clean IDEA document may be only a preview of the file.
+            if (document == null || file == null || !dirty &&
+                (size > ProjectFileAccess.MAX_BYTES || file.timeStamp != modified.toMillis() || file.length != size))
+                return@runReadAction null
+            verify()
+            require(document.textLength <= ProjectFileAccess.MAX_READ_BYTES) { "File is too large" }
+            val count = (args.limit ?: budget.lines).coerceIn(1, budget.lines)
+            (start until document.lineCount).asSequence().take(count + 1).map { index ->
+                checkCancelled()
+                val from = document.getLineStartOffset(index)
+                val to = minOf(from + MAX_LINE_CHARS + 1, document.getLineEndOffset(index))
+                document.getText(TextRange(from, to))
+            }.toList()
+        }
+        val page = (if (lines != null) {
+            formatPage(args, fileType, start, lines.iterator(), budget, checkCancelled)
+        } else {
+            diskPage(path, size, charset, args, fileType, start, budget, checkCancelled)
+        }).copy(unsaved = dirty, encoding = charset.name())
+        verify()
+        if (document != null && lines != null) recentPage = RecentPage(java.lang.ref.WeakReference(document), requireNotNull(stamp),
+            modified, size, args, budget, java.lang.ref.WeakReference(page))
+        page
+    }
 
-        val charset = ProjectFileAccess.fileCharset(project, file)
+    private fun diskPage(
+        path: Path, size: Long, charset: java.nio.charset.Charset, args: Args, fileType: String,
+        start: Int, budget: PageBudget, checkCancelled: () -> Unit
+    ): Result.Success {
         try {
             Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
-                val reader = InputStreamReader(ByteStreams.limit(input, size), charset.newDecoder()).buffered()
-                val lines = reader.lineSequence().mapIndexed { index, line ->
-                    if (index % 256 == 0) checkCancelled()
-                    require('\u0000' !in line) { "Binary files are not supported" }
-                    if (index == 0) line.removePrefix("\uFEFF") else line
-                }
-                formatPage(args, fileType, start, lines.drop(start).iterator(), checkCancelled)
+                val reader = InputStreamReader(ByteStreams.limit(input, size), charset.newDecoder())
+                val lines = boundedLines(reader, start, checkCancelled)
+                return formatPage(args, fileType, start, lines, budget, checkCancelled)
             }
         } catch (_: CharacterCodingException) {
             throw IllegalArgumentException("Cannot decode file as $charset. Check the file encoding in IntelliJ before retrying.")
         }
     }
 
+    // readLine() would allocate the whole physical line, including lines skipped before offset.
+    internal fun boundedLines(reader: java.io.Reader, start: Int, checkCancelled: () -> Unit): Iterator<String> =
+        iterator {
+            val chunk = CharArray(4096)
+            val prefix = StringBuilder(MAX_LINE_CHARS + 1)
+            var skip = start
+            var afterCr = false
+            var first = true
+            while (true) {
+                checkCancelled()
+                val length = reader.read(chunk)
+                if (length < 0) break
+                for (i in 0 until length) {
+                    val ch = chunk[i]
+                    if (first) {
+                        first = false
+                        if (ch == '\uFEFF') continue
+                    }
+                    if (afterCr) {
+                        afterCr = false
+                        if (ch == '\n') continue
+                    }
+                    when (ch) {
+                        '\u0000' -> throw IllegalArgumentException("Binary files are not supported")
+                        '\r', '\n' -> {
+                            afterCr = ch == '\r'
+                            if (skip > 0) skip-- else {
+                                yield(prefix.toString())
+                                prefix.setLength(0)
+                            }
+                        }
+                        else -> if (skip == 0 && prefix.length <= MAX_LINE_CHARS) prefix.append(ch)
+                    }
+                }
+            }
+            if (prefix.isNotEmpty()) yield(prefix.toString())
+        }
+
     private fun formatPage(
         args: Args,
         fileType: String,
         start: Int,
         lines: Iterator<String>,
+        budget: PageBudget,
         checkCancelled: () -> Unit
     ): Result.Success {
-        val limit = (args.limit ?: MAX_PAGE_LINES).coerceIn(1, MAX_PAGE_LINES)
+        val limit = (args.limit ?: budget.lines).coerceIn(1, budget.lines)
         val page = StringBuilder()
         var count = 0
-        var remaining = MAX_PAGE_TOKENS
+        var remaining = budget.tokens
         var more = false
+        var clipped = false
         while (count < limit && remaining > 0 && lines.hasNext()) {
             checkCancelled()
             val text = lines.next()
             require('\u0000' !in text) { "Binary files are not supported" }
-            val line = "${start + count + 1}\t${text.take(2000)}\n"
-            val tokens = line.countTokens()
+            val end = if (text.length > MAX_LINE_CHARS && text[MAX_LINE_CHARS - 1].isHighSurrogate())
+                MAX_LINE_CHARS - 1 else MAX_LINE_CHARS
+            val line = "${start + count + 1}\t${text.take(end)}\n"
+            // The local estimator can omit angle brackets or return zero for unsupported text.
+            val estimated = line.countTokens()
+            val tokens = if (estimated > 0) estimated + line.count { it == '<' || it == '>' }
+                else line.toByteArray(Charsets.UTF_8).size
             if (tokens > remaining && count > 0) {
                 more = true
                 break
             }
+            if (text.length > MAX_LINE_CHARS || tokens > remaining) clipped = true
             page.append(if (tokens > remaining) line.truncateTokens(remaining) else line)
             remaining -= tokens
             count++
@@ -309,7 +410,8 @@ class ReadTool(
         more = !complete && (more || lines.hasNext())
         return Result.Success(
             filePath = args.filePath,
-            content = page.toString().trimEnd(),
+            content = page.toString().removeSuffix("\n"),
+            clipped = clipped,
             lineCount = count,
             truncated = more,
             fileType = fileType,

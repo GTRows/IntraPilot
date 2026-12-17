@@ -4,6 +4,7 @@ package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -35,7 +36,7 @@ class WriteTool(
     private val project: Project,
     private val sessionId: String,
     private val hookManager: HookManager,
-    private val reviewSet: (suspend (List<RollbackDiffData>) -> Boolean)? = null,
+    private val reviewSet: (suspend (List<RollbackDiffData>) -> Set<Int>)? = null,
     private val trackingId: String = sessionId,
 ) : BaseTool<WriteTool.Args, WriteTool.Result>(
     workingDirectory = project.basePath ?: System.getProperty("user.dir"),
@@ -51,7 +52,8 @@ class WriteTool(
         - content: The content to write to the file (required, cannot be empty)
 
         - additional_files: optional list of 1 to 4 other {file_path, content} replacements.
-          Use only in main Build for related existing files, with one exact preview. Never retry a failed set automatically.
+          Use only in main Build for related existing files, with one exact preview.
+          The user may accept only a subset. Do not retry omitted or failed changes automatically.
 
         Important notes:
         - Always use absolute paths
@@ -69,10 +71,12 @@ class WriteTool(
 
     companion object {
         const val NAME = "Write"
+        internal const val UNTRUSTED = "Project trust is required to change files. Do not retry automatically."
         internal const val NOT_APPROVED = "Write was not approved. Do not retry without user direction."
 
         internal fun failure(error: Exception): String {
             val message = error.message.orEmpty()
+            ProjectFileAccess.exclusion(message)?.let { return it }
             return when {
                 error is java.nio.file.FileAlreadyExistsException || message.startsWith("Folder changed") ||
                     message.startsWith("File changed") || message.startsWith("File encoding changed") ->
@@ -82,7 +86,8 @@ class WriteTool(
                 error is java.nio.file.NotDirectoryException || (error as? java.nio.file.FileSystemException)?.reason == "Not a directory" ||
                     message in setOf("Unsupported project path", "A parent is not a local directory") ->
                     "A parent is not a directory. Choose a different project path."
-                message == "File is ignored" -> "The file or a parent folder is ignored. Choose a non-ignored project path."
+                message == UNTRUSTED -> UNTRUSTED
+                message == "Build run changed" -> "Build run changed. Review the remaining files in a new turn."
                 message == "Write denied" -> "Project permissions deny this write. Do not retry."
                 message == "Too many new folders" -> "At most 32 new folders can be created per write. Use a shallower path."
                 message == "Directory identity is unavailable" -> "Cannot verify folder identity. Use a supported local file system."
@@ -124,13 +129,15 @@ class WriteTool(
             val filePath: String,
             val bytesWritten: Int,
             val isNewFile: Boolean,
-            val message: String
+            val message: String,
+            val appliedIndices: List<Int> = emptyList()
         ) : Result()
 
         @Serializable
         data class Error(
             val filePath: String,
-            val error: String
+            val error: String,
+            val confirmedFiles: Int = 0
         ) : Result()
     }
 
@@ -138,74 +145,85 @@ class WriteTool(
         fun failed(reason: String) = Result.Error(args.filePath, reason)
         val review = reviewSet ?: return@withContext failed("Grouped writes require the main Build agent.")
         if (args.additionalFiles.size !in 1..4) return@withContext failed("Select two to five existing files.")
+        val ledger = project.service<RollbackService>()
+        val run = ledger.activeRunId(sessionId)
+            ?: return@withContext failed("No active Build history. Start a new turn before editing files.")
         val preferences = AgentPreferences(project)
         fun permitted() = !project.isDisposed && preferences.choice(AgentOperation.WRITE) != AgentChoice.DENY
         if (!permitted()) return@withContext failed(NOT_APPROVED)
         val inputs = listOf(args.copy(additionalFiles = emptyList())) +
             args.additionalFiles.map { Args(it.filePath, it.content) }
-        val batch = try {
+        val proposed = try {
             inputs.map { it to prepareApproval(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return@withContext failed(failure(e))
         }
-        val plans = batch.map { it.second }
+        val plans = proposed.map { it.second }
         if (plans.any { !it.disk.exists || it.before == it.after || it.document == null } ||
             plans.distinctBy { it.path }.size != plans.size ||
             plans.distinctBy { it.document }.size != plans.size ||
             plans.sumOf { it.before.length + it.after.length } > 512_000
         ) return@withContext failed("Use distinct existing files with changed text and at most 512000 preview characters.")
         val access = ProjectFileAccess(project.basePath)
-        if (plans.any { plan ->
-                val saved = try {
-                    access.decode(plan.disk.bytes, plan.disk.charset)
-                } catch (_: java.nio.charset.CharacterCodingException) {
-                    return@withContext failed("Could not read a saved target. Check its encoding.")
-                } catch (_: IllegalArgumentException) {
-                    return@withContext failed("Could not read a saved target. Check its encoding.")
-                }
-                ProjectFileAccess.normalizeText(saved).removePrefix("\uFEFF") != plan.before.removePrefix("\uFEFF")
-            }) return@withContext failed("Save or reload the changed documents before requesting a new set.")
         val diffs = plans.map { RollbackDiffData(it.path.toString(), it.before, it.after) }
-        if (!review(diffs)) return@withContext failed(NOT_APPROVED)
+        val accepted = review(diffs).toSet()
+        if (accepted.isEmpty() || accepted.any { it !in proposed.indices }) return@withContext failed(NOT_APPROVED)
+        val indices = accepted.sorted()
         currentCoroutineContext().ensureActive()
-        if (!permitted() || plans.any { !access.unchanged(it) }) {
+        if (!permitted()) return@withContext failed(NOT_APPROVED)
+        if (!TrustedProjects.isProjectTrusted(project)) return@withContext failed(UNTRUSTED)
+        if (plans.any { !access.unchanged(it) }) {
             return@withContext failed("The set changed. Review all files again.")
         }
-        val ledger = project.service<RollbackService>()
-        val token = java.util.UUID.randomUUID().toString()
-        val writer = WriteTool(project, sessionId, hookManager, trackingId = token)
-        val run = ledger.startSession(token)
-        var done = false
-        try {
-            for ((input, mutation) in batch) {
-                currentCoroutineContext().ensureActive()
-                if (!permitted() || writer.executeApproved(input, mutation) !is Result.Success) {
-                    return@withContext failed("Write set interrupted. Check the selected files. Do not retry automatically.")
-                }
-            }
+        val writer = WriteTool(project, sessionId, hookManager)
+        writer.expectedRun = run
+        val saved = mutableListOf<Int>()
+        var written = 0
+        fun positions() = saved.joinToString { (it + 1).toString() }
+        for (index in indices) {
             currentCoroutineContext().ensureActive()
-            if (!ledger.confirmedSet(token, batch.size)) {
-                return@withContext failed("Could not confirm every saved file. Inspect the changes before proceeding.")
+            val (input, mutation) = proposed[index]
+            val result = try {
+                if (!permitted()) Result.Error(input.filePath, NOT_APPROVED)
+                else writer.executeApproved(input, mutation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.Error(input.filePath, failure(error))
             }
-            plans.forEach { ledger.recordAppliedMutation(sessionId, access, it) }
-            done = true
-            Result.Success(args.filePath, plans.sumOf { it.after.toByteArray().size }, false,
-                "Approved set of " + batch.size + " files written successfully")
-        } finally {
-            val snapshot = ledger.finishRun(run)
-            try {
-                if (!done && snapshot != null) withContext(kotlinx.coroutines.NonCancellable) {
-                    ledger.rollbackRun(run)
+            when (result) {
+                is Result.Error -> {
+                    val prefix = if (saved.isEmpty()) "No saves confirmed" else
+                        "Partial write: ${saved.size} of ${proposed.size} saves confirmed (positions ${positions()})"
+                    return@withContext Result.Error(input.filePath,
+                        "$prefix. Stopped at file ${index + 1} in request order. ${result.error} " +
+                            "Inspect that file before proceeding. Later files were not attempted. Do not retry automatically.", saved.size)
                 }
-            } finally { ledger.releaseSession(token) }
+                is Result.Success -> {
+                    saved.add(index)
+                    written += result.bytesWritten
+                }
+            }
         }
+        currentCoroutineContext().ensureActive()
+        val note = if (saved.size == proposed.size) "" else
+            " Omitted files were not approved. Check dependencies and do not retry them."
+        Result.Success(proposed[saved.first()].first.filePath, written, false,
+            "Applied files ${positions()} in request order (${saved.size} of ${proposed.size}).$note", saved.toList())
     }
 
+    private var expectedRun: String? = null
     private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
 
     private fun checkTarget(path: java.nio.file.Path) {
+        require(!project.isDisposed && TrustedProjects.isProjectTrusted(project)) { UNTRUSTED }
+        expectedRun?.let { run ->
+            require(project.service<RollbackService>().activeRunId(sessionId) == run) { "Build run changed" }
+        }
+        SessionWriteScope.check(project, sessionId, path)
+        require(AgentPreferences(project).choice(AgentOperation.WRITE) != AgentChoice.DENY) { "Write denied" }
         val settings = project.service<ProxyAISettingsService>()
         val target = path.toString()
         val base = java.nio.file.Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
@@ -239,17 +257,19 @@ class WriteTool(
             val mutation = requireNotNull(approved.remove(args)) { "Fresh approval is required" }
             require(mutation.claim(args)) { "Approval already consumed" }
             val access = ProjectFileAccess(project.basePath)
-            if (mutation.disk.exists) {
+            val bytes = if (mutation.disk.exists) {
                 checkTarget(mutation.path)
                 ProjectFileAccess.onEdt {
                     com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
                         require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
+                        checkTarget(mutation.path)
                         val document = requireNotNull(mutation.document)
                         job.ensureActive()
                         document.setText(mutation.after)
                         FileDocumentManager.getInstance().saveDocument(document)
                         project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     }
+                    access.confirmSaved(mutation)
                 }
             } else {
                 withContext(Dispatchers.IO) {
@@ -257,12 +277,15 @@ class WriteTool(
                     access.createApprovedFile(mutation) {
                         job.ensureActive()
                         check(!project.isDisposed) { "Project closed" }
+                        checkTarget(mutation.path)
+                        job.ensureActive()
                     }
                     project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     LocalFileSystem.getInstance().refreshAndFindFileByNioFile(mutation.path)
+                    access.confirmSaved(mutation)
                 }
             }
-            Result.Success(mutation.path.toString(), mutation.after.toByteArray(Charsets.UTF_8).size,
+            Result.Success(mutation.path.toString(), bytes,
                 !mutation.disk.exists, "File written successfully")
         } catch (cancelled: CancellationException) {
             throw cancelled

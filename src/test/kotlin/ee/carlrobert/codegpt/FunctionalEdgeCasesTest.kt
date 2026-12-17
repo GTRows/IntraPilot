@@ -69,6 +69,7 @@ import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload
 import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
 import ee.carlrobert.codegpt.agent.tools.WriteTool
+import ee.carlrobert.codegpt.agent.tools.SessionWriteScope
 import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
 import ee.carlrobert.codegpt.toolwindow.chat.editor.ResponseEditorPanel
 import ee.carlrobert.codegpt.toolwindow.chat.editor.factory.EditorFactory as ChatEditorFactory
@@ -705,7 +706,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val panel = AgentToolWindowTabPanel(project, AgentSession("agent-context-controls-fixture", Conversation()))
         try {
             val links = settingsComponents(panel).filterIsInstance<ActionLink>().toList()
-            assertThat(links.map { it.text }).contains("Compact", "Branch")
+            assertThat(links.map { it.text }).contains("Compact", "Branch", "Workspace", "Feedback", "Tasks")
+            for (name in listOf("Workspace", "Branch")) {
+                val row = links.single { it.text == name }.parent
+                row.setSize(290, 1)
+                row.setSize(290, row.preferredSize.height)
+                row.doLayout()
+                assertTrue(row.components.filter { it.isVisible }.all { it.y + it.height <= row.height })
+            }
             links.single { it.text == "Compact" }.doClick(0)
             assertThat(settingsComponents(panel).filterIsInstance<javax.swing.JLabel>().map { it.text }.toList())
                 .contains("There is no earlier context to compact.")
@@ -971,6 +979,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
             val manager = project.service<AgentToolWindowContentManager>()
             session.modelChoice.selectionId = fixtureModel.id
+            session.delegation = ee.carlrobert.codegpt.agent.Delegation(allowed = setOf("explore"))
+            SessionWriteScope.set(project, session.sessionId, emptyList())
             buttons("BRANCH_PROMPT").first().click()
             val branched = awaitPromptBranch(manager, session.sessionId)
             assertThat(manager.getSession(branched.getSessionId())?.seededMessageHistory)
@@ -978,6 +988,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertEquals(fixtureModel.id, branched.getAgentSession().modelChoice.selectionId)
             assertEquals("Fixture pin", branched.getAgentSession().pinnedContext)
             val branchedId = branched.getSessionId()
+            assertEquals(session.delegation, branched.getAgentSession().delegation)
+            assertEquals(emptySet<String>(), SessionWriteScope.get(project, branchedId))
 
             input.clearText()
             buttons("EDIT_PROMPT").last().click()
@@ -3953,6 +3965,221 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally { Disposer.dispose(parent) }
     }
 
+    fun testGroupedWriteKeepsConfirmedFilesWhenScopeShrinksDuringApply() {
+        val root = useSearchContentRoot()
+        val first = addSearchFile(root, "group/first.md", "before one")
+        val second = addSearchFile(root, "group/second.md", "before two")
+        val third = addSearchFile(root, "group/third.md", "before three")
+        val session = "group-scope-change"
+        val ledger = project.service<RollbackService>()
+        val run = ledger.startSession(session)
+        val owner = Disposer.newDisposable()
+        try {
+            val doc = requireNotNull(FileDocumentManager.getInstance().getDocument(first))
+            doc.addDocumentListener(object : com.intellij.openapi.editor.event.DocumentListener {
+                override fun documentChanged(event: com.intellij.openapi.editor.event.DocumentEvent) {
+                    SessionWriteScope.set(project, session, listOf(first.path, third.path))
+                }
+            }, owner)
+            val input = WriteTool.Args(first.path, "saved", listOf(
+                WriteTool.Replacement(second.path, "denied"),
+                WriteTool.Replacement(third.path, "not reached")
+            ))
+            val writer = WriteTool(project, session, HookManager(project), { it.indices.toSet() })
+            val result = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { writer.reviewFileSet(input) }
+            }) as WriteTool.Result.Error
+            assertEquals(1, result.confirmedFiles)
+            assertEquals(second.path, result.filePath)
+            assertThat(result.error).contains("1 of 3", "positions 1", "file 2", SessionWriteScope.DENIED)
+            assertEquals("saved", Files.readString(first.toNioPath()))
+            assertEquals("before two", Files.readString(second.toNioPath()))
+            assertEquals("before three", Files.readString(third.toNioPath()))
+            ledger.finishRun(run)
+            val diff = ledger.getRunDiffs(run).single()
+            assertEquals(first.path, diff.path)
+            assertEquals("before one", diff.beforeText)
+            assertEquals("saved", diff.afterText)
+        } finally {
+            Disposer.dispose(owner)
+            SessionWriteScope.set(project, session, null)
+            ledger.releaseSession(session)
+        }
+    }
+
+    fun testGroupedWriteRefusesReplacementRunAfterApproval() {
+        val root = useSearchContentRoot()
+        val a = addSearchFile(root, "changed-run/first.md", "one")
+        val b = addSearchFile(root, "changed-run/second.md", "two")
+        val session = "group-replaced-run"
+        val ledger = project.service<RollbackService>()
+        val run = ledger.startSession(session)
+        try {
+            val writer = WriteTool(project, session, HookManager(project), { files ->
+                ledger.finishRun(run)
+                ledger.startSession(session)
+                files.indices.toSet()
+            })
+            val args = WriteTool.Args(a.path, "A", listOf(WriteTool.Replacement(b.path, "B")))
+            val result = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { writer.reviewFileSet(args) }
+            })
+            assertTrue(result is WriteTool.Result.Error)
+            assertEquals("one", Files.readString(a.toNioPath()))
+            assertEquals("two", Files.readString(b.toNioPath()))
+            assertNull(ledger.finishSession(session))
+        } finally {
+            ledger.releaseSession(session)
+        }
+    }
+
+    fun testGroupedWriteSelectOnlySecondAndUndo() {
+        val root = useSearchContentRoot()
+        val a = addSearchFile(root, "partial/first.md", "first")
+        val b = addSearchFile(root, "partial/second.md", "second")
+        val session = "partial-write"
+        val ledger = project.service<RollbackService>()
+        val run = ledger.startSession(session)
+        val args = WriteTool.Args(a.path, "omit", listOf(WriteTool.Replacement(b.path, "approved")))
+        fun apply(selected: Set<Int>): WriteTool.Result {
+            val tool = WriteTool(project, session, HookManager(project), { previews ->
+                assertEquals(listOf("first", "second"), previews.map { it.beforeText })
+                selected
+            })
+            return PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { tool.reviewFileSet(args) }
+            })
+        }
+        try {
+            assertTrue(apply(setOf(0, 2)) is WriteTool.Result.Error)
+            assertTrue(apply(emptySet()) is WriteTool.Result.Error)
+            val result = apply(setOf(1)) as WriteTool.Result.Success
+            assertEquals(listOf(1), result.appliedIndices)
+            assertEquals(b.path, result.filePath)
+            assertEquals("first", Files.readString(a.toNioPath()))
+            assertEquals("approved", Files.readString(b.toNioPath()))
+            assertThat(result.message).contains("1 of 2", "not approved")
+            val card = ToolCallDescriptorFactory.create(project, WriteTool.NAME, args, result)
+            assertEquals(b.name, card.titleMain)
+            assertEquals("[1 of 2 files]", card.secondaryBadges.single().text)
+            ledger.finishRun(run)
+            assertEquals(b.path, ledger.getRunDiffs(run).single().path)
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { ledger.rollbackRun(run) } })
+            assertEquals("second", Files.readString(b.toNioPath()))
+        } finally {
+            ledger.releaseSession(session)
+        }
+    }
+
+    fun testFileScopeAppliesToChildToolsAndRechecksAfterPreview() {
+        val root = useSearchContentRoot()
+        val a = addSearchFile(root, "scope/allowed.md", "old")
+        val b = addSearchFile(root, "scope/other.md", "other")
+        val session = "scoped-build"
+        val hooks = HookManager(project)
+        val original = mutableListOf("scope/allowed.md")
+        SessionWriteScope.set(project, session, original)
+        original.add(b.path)
+        var approvals = 0
+        val writer = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(WriteTool(project, session, hooks)) { _, _ ->
+            approvals++
+            SessionWriteScope.set(project, session, emptyList())
+            true
+        }
+        val editor = ee.carlrobert.codegpt.agent.tools.ConfirmingEditTool(EditTool(project, session, hooks)) { _, _ ->
+            approvals++
+            true
+        }
+        fun <T> background(block: suspend () -> T) =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { block() } })
+        try {
+            assertNull(SessionWriteScope.get(project, "another-tab"))
+            assertEquals(setOf(a.toNioPath().toString()), SessionWriteScope.get(project, session))
+            val read = background { ReadTool(project, session, hooks).execute(ReadTool.Args(b.path)) }
+            assertTrue(read is ReadTool.Result.Success)
+            val denied = background { writer.execute(WriteTool.Args(b.path, "blocked")) } as WriteTool.Result.Error
+            assertEquals(SessionWriteScope.DENIED, denied.error)
+            val edit = background { editor.execute(EditTool.Args(b.path, "other", "blocked", "Update")) }
+            assertEquals(SessionWriteScope.DENIED, (edit as EditTool.Result.Error).error)
+            assertEquals(0, approvals)
+            assertTrue(background { writer.execute(WriteTool.Args(a.path, "blocked")) } is WriteTool.Result.Error)
+            assertEquals(1, approvals)
+            assertEquals("old", Files.readString(a.toNioPath()))
+            assertEquals("other", Files.readString(b.toNioPath()))
+            SessionWriteScope.set(project, session, listOf(a.path))
+            assertTrue(background { editor.execute(EditTool.Args("scope/allowed.md", "old", "new", "Update")) }
+                is EditTool.Result.Success)
+            assertEquals("new", Files.readString(a.toNioPath()))
+            assertEquals(2, approvals)
+        } finally {
+            SessionWriteScope.set(project, session, null)
+        }
+    }
+
+    fun testDirtyDocumentReadAndRefusalToSaveUnrelatedUserChanges() {
+        val file = addSearchFile(useSearchContentRoot(), "dirty/draft.md", "original")
+        myFixture.openFileInEditor(file)
+        val doc = myFixture.editor.document
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { doc.setText("unsaved draft") }
+        val reader = ReadTool(project, "dirty", HookManager(project))
+        val page = runBlocking { reader.execute(ReadTool.Args(file.path)) } as ReadTool.Result.Success
+        assertTrue(page.unsaved)
+        assertThat(reader.encodeResultToString(page, koogJsonSerializer)).contains("Unsaved editor", "unsaved draft")
+        val edit = runEditFixture(EditTool.Args(file.path, "draft", "replacement", "Update")) {
+            error("No approval for dirty editor")
+        } as EditTool.Result.Error
+        val write = nestedWrite(file.path) { error("No approval for dirty editor") } as WriteTool.Result.Error
+        assertThat(edit.error).contains("Unsaved editor")
+        assertThat(write.error).contains("Unsaved editor")
+        assertEquals("original", Files.readString(file.toNioPath()))
+        assertEquals("unsaved draft", doc.text)
+    }
+
+    fun testSavedLocalChangesBetweenWritesBlockAgentUndo() {
+        val file = addSearchFile(useSearchContentRoot(), "mixed/sample.md", "first")
+        val ledger = project.service<RollbackService>()
+        val session = "mixed-writes"
+        val run = ledger.startSession(session)
+        fun <T> background(block: suspend () -> T) =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { block() } })
+        val writer = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(
+            WriteTool(project, session, HookManager(project))
+        ) { _, _ -> true }
+        try {
+            assertTrue(background { writer.execute(WriteTool.Args(file.path, "one")) } is WriteTool.Result.Success)
+            val manager = FileDocumentManager.getInstance()
+            val doc = requireNotNull(manager.getDocument(file))
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                doc.setText("one with local work")
+                manager.saveDocument(doc)
+            }
+            assertTrue(background { writer.execute(WriteTool.Args(file.path, "two with local work")) } is WriteTool.Result.Success)
+            assertTrue(requireNotNull(ledger.finishRun(run)).changes.single().interrupted)
+            assertTrue(background { ledger.rollbackRun(run) } is RollbackResult.Failure)
+            assertEquals("two with local work", Files.readString(file.toNioPath()))
+        } finally {
+            ledger.releaseSession(session)
+        }
+    }
+
+    fun testReadHandlesStaleEditorCacheClipAndExclusions() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "snapshot/range.txt", "old")
+        myFixture.openFileInEditor(file)
+        val reader = ReadTool(project, "snapshots", HookManager(project))
+        fun read(path: String) = runBlocking { reader.execute(ReadTool.Args(path, 1, 1)) }
+        assertEquals("1\told", (read(file.path) as ReadTool.Result.Success).content)
+        Files.writeString(file.toNioPath(), "new " + "z".repeat(3000))
+        val result = read(file.path) as ReadTool.Result.Success
+        assertTrue(result.clipped)
+        assertThat(result.content).startsWith("1\tnew ").doesNotContain("old")
+        assertThat(reader.encodeResultToString(result, koogJsonSerializer)).contains("Long line clipped")
+        val large = Files.write(root.resolve("over-limit.txt"), ByteArray(16 * 1024 * 1024 + 1) { 65 })
+        assertThat((read(large.toString()) as ReadTool.Result.Error).error).contains("16 MiB", "excerpt")
+        val denied = read(".idea/PRIVATE.xml") as ReadTool.Result.Error
+        assertThat(denied.error).contains("Protected metadata").doesNotContain("PRIVATE", root.toString())
+    }
+
     fun testGroupedWriteApprovalAndRace() {
         val root = useSearchContentRoot()
         val left = addSearchFile(root, "one/a.md", "first")
@@ -3968,7 +4195,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 count++
                 assertEquals(listOf("first", "second"), files.map { it.beforeText })
                 assertEquals(listOf("changed left", "changed right"), files.map { it.afterText })
-                accept()
+                if (accept()) files.indices.toSet() else emptySet()
             })
             val guarded = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(tool) { _, _ ->
                 error("No single file fallback")

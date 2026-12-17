@@ -85,6 +85,10 @@ class RollbackPanel(
             addToLeft(headerPanel)
             actionLinksPanel.apply {
                 isOpaque = false
+                if (onAttach != null) {
+                    add(ActionLink("Review notes") { attachNotes() })
+                    add(Box.createHorizontalStrut(12))
+                }
                 add(keepAllLink)
                 add(Box.createHorizontalStrut(16))
                 add(rollbackAllLink)
@@ -236,6 +240,15 @@ class RollbackPanel(
             gbc.gridx = 1
             gbc.insets = Insets(0, 0, 0, 0)
             leftFixed.add(fileNameComponent(change), gbc)
+            if (change.localChanges || change.interrupted) {
+                gbc.gridx = 2
+                gbc.insets = Insets(0, 6, 0, 0)
+                leftFixed.add(JBLabel(if (change.interrupted) "Mixed changes" else "Prior changes").apply {
+                    toolTipText = if (change.interrupted)
+                        "The file changed between Agent edits. Automatic undo is blocked."
+                    else "IntelliJ reported local changes before the first Agent edit. Undo preserves that starting text."
+                }, gbc)
+            }
         }
 
         val actions = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
@@ -477,6 +490,57 @@ class RollbackPanel(
                         Messages.showErrorDialog(project, result.message, "Rollback Failed")
                     }
                 }
+            }
+        }
+    }
+
+    private fun attachNotes() {
+        val attach = onAttach ?: return
+        val id = lastSnapshotRunId ?: return
+        val base = project.basePath?.replace('\\', '/')?.trimEnd('/') ?: return
+        fun active() = !project.isDisposed && id == lastSnapshotRunId &&
+            com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)
+        if (!active() || excerptJob?.isActive == true) return
+        excerptJob = backgroundScope.launch {
+            val snapshot = rollbackService.getSnapshot(sessionId)?.takeIf { it.runId == id } ?: return@launch
+            val originals = linkedMapOf<String, RollbackDiffData>()
+            val rows = mutableListOf<ReviewNote>()
+            var size = 0
+            for (file in snapshot.changes.take(16)) {
+                ensureActive()
+                if (file.interrupted || !file.path.startsWith("$base/")) continue
+                val diff = rollbackService.currentForPrompt(sessionId, id, file.path) ?: continue
+                if (size + diff.beforeText.length + diff.afterText.length > 1_000_000) break
+                val relative = file.path.removePrefix("$base/")
+                originals[relative] = diff
+                size += diff.beforeText.length + diff.afterText.length
+                try {
+                    for (part in ChangeExcerpt.split(diff)) {
+                        if (rows.size >= 100) break
+                        rows += ReviewNote(relative, part)
+                    }
+                } catch (_: com.intellij.diff.comparison.DiffTooBigException) {
+                    continue
+                }
+            }
+            val selected = withContext(Dispatchers.EDT) {
+                if (!active()) return@withContext null
+                if (rows.isEmpty()) {
+                    Messages.showInfoMessage(project, "No current, readable changes available.", "Review notes")
+                    return@withContext null
+                }
+                val dialog = ReviewNotesDialog(project, rows)
+                if (dialog.showAndGet()) dialog.selected() else null
+            } ?: return@launch
+            val draft = reviewDraft(selected) ?: return@launch
+            val valid = selected.map { it.path }.distinct().all {
+                val diff = originals.getValue(it)
+                rollbackService.currentForPrompt(sessionId, id, diff.path) == diff
+            }
+            withContext(Dispatchers.EDT) {
+                if (!active()) return@withContext
+                if (valid) attach(draft)
+                else Messages.showWarningDialog(project, "A selected file changed or is no longer readable. Nothing added.", "Review notes")
             }
         }
     }

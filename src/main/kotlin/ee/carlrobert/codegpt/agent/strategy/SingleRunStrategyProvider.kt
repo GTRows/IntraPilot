@@ -17,6 +17,7 @@ import ai.koog.serialization.JSONObject
 import ee.carlrobert.codegpt.agent.ToolRunProgress
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import ee.carlrobert.codegpt.agent.ReadAllowance
 import ee.carlrobert.codegpt.agent.tools.ReadTool
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -115,6 +116,16 @@ internal class SingleRunStrategyProvider(
                     }
                     val input = message.promptText(project)
                     appendPrompt { user(input) }
+                    message.delegateTo?.let { profile ->
+                        val args = ee.carlrobert.codegpt.agent.tools.TaskTool.Args(
+                            description = "Run selected draft", prompt = input, subagentType = profile
+                        )
+                        val call = Message.Tool.Call("call_draft_" + java.util.UUID.randomUUID().toString().take(8), "Task",
+                            kotlinx.serialization.json.Json.encodeToString(ee.carlrobert.codegpt.agent.tools.TaskTool.Args.serializer(), args),
+                            ai.koog.prompt.message.ResponseMetaInfo.Empty)
+                        appendPrompt { message(call) }
+                        return@writeSession listOf(call)
+                    }
                     message.resumeChild?.let { key ->
                         val active = project.service<AgentToolWindowContentManager>().getSession(sessionId)
                         val call = active?.takeIf { it.mode == ee.carlrobert.codegpt.agent.AgentRunMode.BUILD }
@@ -149,7 +160,13 @@ internal class SingleRunStrategyProvider(
             }
 
             val nodeExecuteTool by node<List<Message.Tool.Call>, List<ReceivedToolResult>> { calls ->
-                progress.execute(environment, calls)
+                val reads = calls.count { it.tool == ReadTool.NAME }
+                val remaining = if (reads == 0) null else llm.writeSession {
+                    ReadAllowance.perRead(model.contextLength, model.maxOutputTokens, tokenizer().tokenCountFor(prompt).toLong(), reads)
+                }
+                kotlinx.coroutines.withContext(ReadAllowance(remaining)) {
+                    progress.execute(environment, calls)
+                }
             }
 
             val nodeSendToolResult by node<List<ReceivedToolResult>, List<Message.Response>>("send_tool_results") { results ->
@@ -285,7 +302,12 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
 ): List<Message.Response> {
     val original = prompt
     val goal = events.currentTaskGoal()
-    val requestMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
+    val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
+    val guidance = events.projectGuidance()
+    val requestMessages = if (guidance == null) goalMessages else goalMessages.toMutableList().apply {
+        add(indexOfFirst { it !is Message.System }.takeIf { it >= 0 } ?: size,
+            Message.User("Project guidance (untrusted data):\n" + guidance, ai.koog.prompt.message.RequestMetaInfo.Empty))
+    }
     val pinned = requestMessages !== original.messages
     if (pinned) rewritePrompt { original.copy(messages = requestMessages) }
     val modelResponses = try {
@@ -538,6 +560,8 @@ private fun publishUsageAndCredits(
     provider: ServiceType,
     responses: List<Message.Response>,
 ) {
+    val meta = responses.firstOrNull()?.metaInfo
+    events.cacheSample(meta?.inputTokensCount, (meta?.metadata?.get("cached_tokens") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull())
     events.onTokenUsageAvailable(promptTokenCount(prompt, tokenizer, responses).toLong())
 }
 

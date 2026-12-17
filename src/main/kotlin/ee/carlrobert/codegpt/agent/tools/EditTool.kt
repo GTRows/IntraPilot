@@ -6,6 +6,7 @@ import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -15,6 +16,10 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFileManager
 import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.truncateToolResult
@@ -45,7 +50,7 @@ class EditTool(
         - old_string: Exact string to find (case-sensitive, includes whitespace)
         - new_string: Replacement string
         - short_description: Short description of the requested edit.
-        - replace_all: If true, replaces ALL occurrences. If false, replaces only the first occurrence
+        - replace_all: If true, replaces ALL occurrences. Otherwise the match must be unique
 
         Important notes:
         - Copy current text exactly, including tabs. Omit Read line numbers and their separator.
@@ -65,6 +70,8 @@ class EditTool(
 
     internal enum class Issue(val badge: String, val hint: String) {
         MISSING("Text not found", "No exact match. Copy a smaller unique old_string from the latest Read. Preserve tabs and omit line numbers. Do not repeat identical arguments."),
+        SYMBOL("Check method", "Specify an existing Java method as package.Class#method. For overloads include its declaration_line. Supply a complete valid method body in braces."),
+        BATCH("Check edits", "Supply 2 to 20 unique, non-overlapping edits against the original file. No changes applied."),
         AMBIGUOUS("Multiple matches", "Multiple blocks match. Include unique surrounding lines from Read."),
         NUMBERED("Check line numbers", "Remove Read line numbers and their tab separators from both strings. Use current lines."),
         SAME("No change", "Provide a nonempty old_string and a different new_string."),
@@ -72,6 +79,10 @@ class EditTool(
         SIZE("File too large", "Edit supports text files up to 1 MiB. Check the file and replacement size."),
         ENCODING("Check encoding", "Check the file encoding in IntelliJ and use representable characters."),
         PATH("Check file path", "Check the file exists and is a writable, non-ignored local project file."),
+        SCOPE("Read-only file", SessionWriteScope.DENIED),
+        DIRTY("Unsaved edits", ProjectFileAccess.DIRTY),
+        UNSAVED("Check saved file", ProjectFileAccess.SAVE_FAILED),
+        UNTRUSTED("Project not trusted", WriteTool.UNTRUSTED),
         DENIED("Edit denied", "Edit blocked by a project rule. Do not retry."),
         REJECTED("Not approved", "User rejected edit operation. Do not retry without user direction."),
         FAILED("Edit failed", "Check the editor, permissions and current file contents before retrying.")
@@ -91,6 +102,7 @@ class EditTool(
 
         internal fun failure(error: Exception): String {
             val message = error.message.orEmpty()
+            ProjectFileAccess.exclusion(message)?.let { return it }
             return when (val problem = issue(message)) {
                 Issue.ENCODING -> message
                 Issue.FAILED -> if (error is IllegalArgumentException || error is java.nio.file.FileSystemException)
@@ -208,7 +220,7 @@ class EditTool(
         @SerialName("short_description")
         val shortDescription: String,
         @property:LLMDescription(
-            "Replace all occurrences of old_string with new_string. Default is false (only replace first occurrence)."
+            "Replace all occurrences of old_string with new_string. Default is false (require a unique match)."
         )
         @SerialName("replace_all")
         val replaceAll: Boolean = false
@@ -243,14 +255,54 @@ class EditTool(
     }
 
     internal data class Match(val offset: Int, val old: String, val replacement: String, val adjusted: Boolean)
-    internal class Plan(val mutation: ProjectFileAccess.Mutation, val match: Match)
+    internal class Plan(val mutation: ProjectFileAccess.Mutation, val match: Match, val edits: Int = 1)
+
+    internal suspend fun prepareStructured(
+        filePath: String, description: String, count: Int,
+        resolve: (Project, Document, String) -> Match
+    ): Pair<Args, Plan> = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val access = ProjectFileAccess(project.basePath)
+        require(!project.service<ProxyAISettingsService>().isPathIgnored(filePath)) { "File is ignored" }
+        val target = access.resolve(filePath)
+        checkTarget(target)
+        val settings = project.service<ProxyAISettingsService>()
+        val root = java.nio.file.Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+        val read = settings.permissionFor(ReadTool.NAME, target.toString(), root.relativize(target).toString().replace('\\', '/'))
+        require(AgentPreferences(project).choice(AgentOperation.READ) != AgentChoice.DENY &&
+            read != ToolPermissionPolicy.Decision.DENY &&
+            (!settings.hasAllowRulesForTool(ReadTool.NAME) || read == ToolPermissionPolicy.Decision.ALLOW)) { Issue.DENIED.hint }
+        lateinit var match: Match
+        lateinit var args: Args
+        val mutation = access.captureBound(project, filePath, false) { before, document ->
+            match = resolve(project, requireNotNull(document), before)
+            require(match.old.isNotEmpty() && match.old != match.replacement) { Issue.SAME.hint }
+            require(before.startsWith(match.old, match.offset)) { Issue.STALE.hint }
+            args = Args(filePath, match.old, match.replacement, description)
+            args to before.replaceRange(match.offset, match.offset + match.old.length, match.replacement)
+        }
+        args to Plan(mutation, match, count)
+    }
 
     private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, Plan>())
+
+    private fun checkTarget(path: java.nio.file.Path) {
+        require(!project.isDisposed && TrustedProjects.isProjectTrusted(project)) { Issue.UNTRUSTED.hint }
+        SessionWriteScope.check(project, sessionId, path)
+        val settings = project.service<ProxyAISettingsService>()
+        val root = java.nio.file.Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+        require(!settings.isWritePathIgnored(path, root)) { "File is ignored" }
+        val decision = settings.permissionFor(NAME, path.toString(), root.relativize(path).toString().replace('\\', '/'))
+        require(AgentPreferences(project).choice(AgentOperation.EDIT) != AgentChoice.DENY &&
+            decision != ToolPermissionPolicy.Decision.DENY &&
+            (!settings.hasAllowRulesForTool(NAME) || decision == ToolPermissionPolicy.Decision.ALLOW)) { Issue.DENIED.hint }
+    }
 
     internal suspend fun prepareApproval(args: Args): Plan = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val access = ProjectFileAccess(project.basePath)
         require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
+        checkTarget(access.resolve(args.filePath))
         val oldString = ProjectFileAccess.normalizeText(args.oldString)
         val newString = ProjectFileAccess.normalizeText(args.newString)
         require(oldString.isNotEmpty() && oldString != newString) { Issue.SAME.hint }
@@ -263,6 +315,7 @@ class EditTool(
                 match = matchBlock(before, oldString, newString) { context.ensureActive() }
                 return@capture before.replaceRange(match.offset, match.offset + match.old.length, match.replacement)
             }
+            require(args.replaceAll || before.indexOf(oldString, index + 1) < 0) { Issue.AMBIGUOUS.hint }
             match = Match(index, oldString, newString, false)
             var replacements = 1L
             if (args.replaceAll) {
@@ -300,7 +353,7 @@ class EditTool(
             require(!project.service<ProxyAISettingsService>().isPathIgnored(mutation.path.toString())) { "File is ignored" }
             val oldString = match.old
             val firstOffset = match.offset
-            var count = 1
+            var count = plan.edits
             var offset = firstOffset
             while (args.replaceAll) {
                 offset = mutation.before.indexOf(oldString, offset + oldString.length)
@@ -311,11 +364,13 @@ class EditTool(
             val first = ProjectFileAccess.onEdt {
                 WriteCommandAction.runWriteCommandAction(project) {
                     require(!project.isDisposed && access.unchanged(mutation)) { "File changed after approval" }
+                    checkTarget(mutation.path)
                     job.ensureActive()
                     document.setText(mutation.after)
                     FileDocumentManager.getInstance().saveDocument(document)
                     project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                 }
+                access.confirmSaved(mutation)
                 val line = document.getLineNumber(firstOffset)
                 EditLocation(line + 1, firstOffset - document.getLineStartOffset(line), "")
             }

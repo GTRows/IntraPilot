@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.core.environment.AIAgentEnvironment
@@ -7,6 +9,8 @@ import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.prompt.message.Message
 import ai.koog.serialization.JSONObject
 import ee.carlrobert.codegpt.agent.tools.EditTool
+import ee.carlrobert.codegpt.agent.tools.EditSymbolTool
+import ee.carlrobert.codegpt.agent.tools.MultiEditTool
 import ee.carlrobert.codegpt.agent.tools.DiagnosticsTool
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ee.carlrobert.codegpt.agent.tools.ReadTool
@@ -65,7 +69,7 @@ private fun normalizedRead(args: JsonObject): JsonObject? {
         val raw = (field as? JsonPrimitive)?.content?.trim() ?: return null
         if (raw.length > 64 || !wholeNumber.matches(raw)) return null
         val value = raw.substringBefore('.').toIntOrNull() ?: return null
-        if (value < 1 || name == "limit" && value > ReadTool.MAX_PAGE_LINES) return null
+        if (value < 1 || name == "limit" && value > ReadTool.MAX_READ_LINES) return null
         fields[name] = JsonPrimitive(value)
     }
     return JsonObject(fields)
@@ -87,8 +91,10 @@ private fun validEdit(json: String, edit: EditTool.Args): Boolean {
 
 private fun validationHint(tool: String): String? = when (tool) {
     EditTool.NAME -> INVALID_EDIT_HINT
+    EditSymbolTool.NAME -> EditTool.Issue.SYMBOL.hint
+    MultiEditTool.NAME -> EditTool.Issue.BATCH.hint
     DiagnosticsTool.NAME -> "Diagnostics requires file_path and an optional filter of errors_only or all."
-    ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 250 lines)."
+    ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 500 lines)."
     TodoWriteTool.NAME -> "Each todo needs content, activeForm and status (PENDING, IN_PROGRESS or COMPLETED). No tasks changed."
     IntelliJSearchTool.NAME -> "Use a pattern and scope project, module, directory or file. Directory and file require a path."
     else -> null
@@ -105,6 +111,12 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
         when (decoded) {
             null -> false
             is EditTool.Args -> validEdit(it, decoded)
+            is EditSymbolTool.Args -> runCatching {
+                kotlinx.serialization.json.Json.decodeFromString(EditSymbolTool.Args.serializer(), it) == decoded
+            }.getOrDefault(false)
+            is MultiEditTool.Args -> runCatching {
+                kotlinx.serialization.json.Json.decodeFromString(MultiEditTool.Args.serializer(), it) == decoded
+            }.getOrDefault(false)
             is IntelliJSearchTool.Args -> decoded.validationError() == null
             else -> true
         }
@@ -128,7 +140,11 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.
             ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", reason, "")), empty)
     }
     val valid = prepared.filterIndexed { index, _ -> errors[index] == null }
-    val executed = if (valid.isEmpty()) emptyList() else executeTools(valid)
+    val executed = mutableListOf<ReceivedToolResult>()
+    for (batch in scheduleTools(valid)) {
+        currentCoroutineContext().ensureActive()
+        executed += executeTools(batch)
+    }
     val remaining = executed.iterator()
     return errors.map { it ?: remaining.next() }
 }

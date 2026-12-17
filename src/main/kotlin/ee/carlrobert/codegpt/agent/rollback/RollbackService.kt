@@ -63,15 +63,14 @@ class RollbackService(private val project: Project) {
             Change(
                 beforeText = if (older != null) older.beforeText else mutation.before.takeIf { mutation.disk.exists },
                 afterText = mutation.after,
-                applied = current.takeIf { continuous }
+                applied = current.takeIf { continuous },
+                localChanges = older?.localChanges ?: mutation.localChanges,
+                interrupted = !continuous
             )
         }
     }
 
-    internal fun confirmedSet(sessionId: String, size: Int): Boolean {
-        val changes = activeRunsBySession[sessionId]?.changes ?: return false
-        return changes.size == size && changes.values.all { it.applied != null }
-    }
+    internal fun activeRunId(sessionId: String): String? = activeRunsBySession[sessionId]?.id
 
     fun finishSession(sessionId: String): RollbackSnapshot? =
         activeRunsBySession[sessionId]?.let { finishRun(it.id) } ?: getSnapshot(sessionId)
@@ -179,7 +178,7 @@ class RollbackService(private val project: Project) {
                 AgentPreferences(project).choice(AgentOperation.EDIT) == AgentChoice.DENY
             ) return@withContext noSnapshot()
             val token = UUID.randomUUID().toString()
-            val writer = WriteTool(project, token, HookManager(project))
+            val writer = WriteTool(project, sessionId, HookManager(project), trackingId = token)
             val batch = try {
                 selected.map { diff ->
                     val args = WriteTool.Args(diff.path, diff.afterText)
@@ -228,6 +227,21 @@ class RollbackService(private val project: Project) {
         paths: List<String>,
         expected: Map<String, RollbackDiffData>? = null
     ): RollbackResult = withContext(Dispatchers.IO) {
+        fun permitted(value: String): Boolean = runCatching {
+            if (!com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) return@runCatching false
+            val prefs = ee.carlrobert.codegpt.settings.agents.AgentPreferences(project)
+            if (ee.carlrobert.codegpt.settings.agents.AgentOperation.entries.any {
+                    it.mutates && prefs.choice(it) == ee.carlrobert.codegpt.settings.agents.AgentChoice.DENY
+                }) return@runCatching false
+            val path = java.nio.file.Path.of(value)
+            val base = java.nio.file.Path.of(requireNotNull(project.basePath))
+            ee.carlrobert.codegpt.agent.tools.SessionWriteScope.check(project, run.sessionId, path)
+            val settings = project.service<ProxyAISettingsService>()
+            !settings.isWritePathIgnored(path, base) && listOf("Write", "Edit").all {
+                val result = settings.permissionFor(it, value, base.relativize(path).toString().replace('\\', '/'))
+                result.name != "DENY" && (!settings.hasAllowRulesForTool(it) || result.name == "ALLOW")
+            }
+        }.getOrDefault(false)
         val changes = paths.associateWith { run.changes[it] ?: return@withContext noSnapshot() }
         if (changes.isEmpty()) return@withContext noSnapshot()
         if (expected != null && changes.any { (path, change) -> change.diff(path) != expected[path] }) {
@@ -247,7 +261,7 @@ class RollbackService(private val project: Project) {
             var result: RollbackResult = RollbackResult.Success("Rollback completed")
             WriteCommandAction.runWriteCommandAction(project) {
                 val invalid = paths.firstOrNull { path ->
-                    run.changes[path] !== changes.getValue(path) ||
+                    !permitted(path) || run.changes[path] !== changes.getValue(path) ||
                         !matches(access, files.getValue(path), changes.getValue(path))
                 }
                 if (invalid != null) {
@@ -256,7 +270,7 @@ class RollbackService(private val project: Project) {
                 }
                 for ((path, change) in changes) {
                     val file = files.getValue(path)
-                    if (!matches(access, file, change)) {
+                    if (!permitted(path) || !matches(access, file, change)) {
                         result = conflict(path)
                         break
                     }
@@ -314,7 +328,8 @@ class RollbackService(private val project: Project) {
 
         fun snapshot(): RollbackSnapshot? {
             val files = changes.map { (path, change) ->
-                FileChange(path, if (change.beforeText == null) ChangeKind.ADDED else ChangeKind.MODIFIED, null)
+                FileChange(path, if (change.beforeText == null) ChangeKind.ADDED else ChangeKind.MODIFIED,
+                    null, change.localChanges, change.interrupted)
             }.sortedBy { it.path }
             if (files.isEmpty()) return null
             return RollbackSnapshot(id, sessionId, "IntraPilot Agent run", startedAt, completedAt, files)
@@ -324,7 +339,9 @@ class RollbackService(private val project: Project) {
     private data class Change(
         val beforeText: String?,
         val afterText: String,
-        val applied: ProjectFileAccess.Revision?
+        val applied: ProjectFileAccess.Revision?,
+        val localChanges: Boolean,
+        val interrupted: Boolean
     ) {
         fun diff(path: String) = RollbackDiffData(path, beforeText.orEmpty(), afterText)
     }
@@ -346,7 +363,9 @@ data class RollbackSnapshot(
 data class FileChange(
     val path: String,
     val kind: ChangeKind,
-    val originalPath: String?
+    val originalPath: String?,
+    val localChanges: Boolean = false,
+    val interrupted: Boolean = false
 )
 
 data class RollbackDiffData(

@@ -5,6 +5,7 @@ import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.encoding.EncodingProjectManager
@@ -89,10 +90,16 @@ internal class ProjectFileAccess(basePath: String?) {
         if (attrs.isRegularFile) ModelFileAccess.requireSingleLink(path)
     }
 
-    fun <T> readChecked(path: Path, read: (Long) -> T): T {
+    fun <T> readChecked(path: Path, read: (Long) -> T): T = checked(path, MAX_BYTES, read)
+
+    internal fun <T> readPageChecked(path: Path, read: (Long) -> T): T = checked(path, MAX_READ_BYTES, read)
+
+    private fun <T> checked(path: Path, maxBytes: Int, read: (Long) -> T): T {
         resolve(path.toString())
         val before = requireNotNull(attributes(path)) { "File does not exist" }
-        require(before.isRegularFile && before.size() <= MAX_BYTES) { "Only text files up to 1 MiB are supported" }
+        require(before.isRegularFile && before.size() <= maxBytes) {
+            if (maxBytes == MAX_READ_BYTES) "File is too large" else "Only text files up to 1 MiB are supported"
+        }
         val result = read(before.size())
         resolve(path.toString())
         checkUnchanged(path, before)
@@ -201,11 +208,16 @@ internal class ProjectFileAccess(basePath: String?) {
         }
     }
 
-    fun capture(project: Project, requested: String, args: Any, creating: Boolean, replacement: (String) -> String): Mutation {
+    fun capture(project: Project, requested: String, args: Any, creating: Boolean, replacement: (String) -> String): Mutation =
+        captureBound(project, requested, creating) { before, _ -> args to replacement(before) }
+
+    internal fun captureBound(project: Project, requested: String, creating: Boolean,
+                              replacement: (String, Document?) -> Pair<Any, String>): Mutation {
         val path = resolve(requested, creating, allowMissingParents = creating)
         val parents = if (creating) parentPlan(path) else null
         if (parents != null && parents.missing.isNotEmpty()) {
-            val after = normalizeText(replacement(""))
+            val (args, text) = replacement("", null)
+            val after = normalizeText(text)
             encode(after)
             checkParents(path, parents)
             return Mutation(path, args, Revision(false, null, null, ByteArray(0), Charsets.UTF_8),
@@ -217,16 +229,27 @@ internal class ProjectFileAccess(basePath: String?) {
         require(disk.exists == (vf != null)) { "File changed while preparing approval" }
         val document = vf?.let { runReadAction { FileDocumentManager.getInstance().getDocument(it) } }
         require(!disk.exists || document != null) { "File cannot be edited as text" }
-        val (before, stamp) = runReadAction { (document?.text ?: "") to document?.modificationStamp }
+        val (before, stamp, localChanges) = runReadAction {
+            require(document == null || !FileDocumentManager.getInstance().isDocumentUnsaved(document)) { DIRTY }
+            require(document == null || document.textLength <= MAX_BYTES) { "File is too large" }
+            Triple(document?.text.orEmpty(), document?.modificationStamp,
+                vf != null && ChangeListManager.getInstance(project).getChange(vf) != null)
+        }
+        require(!disk.exists ||
+            normalizeText(decode(disk.bytes, disk.charset)).removePrefix("\uFEFF") == before.removePrefix("\uFEFF")) {
+            "File changed while preparing approval"
+        }
         require(vf == null || vf.charset == disk.charset) { "File encoding changed while loading. Read the file again." }
         encode(before, disk.charset)
-        val after = normalizeText(replacement(before))
+        val (args, text) = replacement(before, document)
+        val after = normalizeText(text)
         encode(after, disk.charset)
         require(matches(path, disk)) { "File changed while preparing approval" }
-        return Mutation(path, args, disk, document, stamp, before, after, parents)
+        if (document != null) ee.carlrobert.codegpt.toolwindow.agent.EditDiagnostics.capture(project, path, document, before)
+        return Mutation(path, args, disk, document, stamp, before, after, parents, localChanges)
     }
 
-    internal class Mutation(val path: Path, private val args: Any, val disk: Revision, val document: Document?, val stamp: Long?, val before: String, val after: String, val parents: ParentPlan? = null) {
+    internal class Mutation(val path: Path, private val args: Any, val disk: Revision, val document: Document?, val stamp: Long?, val before: String, val after: String, val parents: ParentPlan? = null, val localChanges: Boolean = false) {
         private val consumed = AtomicBoolean()
         fun claim(actual: Any): Boolean = actual === args && consumed.compareAndSet(false, true)
     }
@@ -235,10 +258,25 @@ internal class ProjectFileAccess(basePath: String?) {
         (mutation.parents == null || runCatching { checkParents(mutation.path, mutation.parents) }.isSuccess) &&
             matches(mutation.path, mutation.disk) && runReadAction {
                 mutation.document?.let {
-                    FileDocumentManager.getInstance().getFile(it)?.charset == mutation.disk.charset &&
+                    val manager = FileDocumentManager.getInstance()
+                    val file = manager.getFile(it)
+                    file != null && file.isValid && file.toNioPath() == mutation.path &&
+                        !manager.isDocumentUnsaved(it) && file.charset == mutation.disk.charset &&
                         it.modificationStamp == mutation.stamp && it.text == mutation.before
                 } ?: !mutation.disk.exists
             }
+
+    fun confirmSaved(mutation: Mutation): Int {
+        val saved = revision(mutation.path, mutation.disk.charset)
+        require(saved.exists &&
+            normalizeText(decode(saved.bytes, saved.charset)).removePrefix("\uFEFF") == mutation.after.removePrefix("\uFEFF") &&
+            mutation.document?.let { document ->
+                val manager = FileDocumentManager.getInstance()
+                !manager.isDocumentUnsaved(document) && document.text == mutation.after &&
+                    manager.getFile(document)?.charset == mutation.disk.charset
+            } != false) { SAVE_FAILED }
+        return saved.bytes.size
+    }
 
     private fun attributes(path: Path): BasicFileAttributes? = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: NoSuchFileException) { null }
     fun encode(text: String, charset: Charset = Charsets.UTF_8): ByteArray {
@@ -265,6 +303,26 @@ internal class ProjectFileAccess(basePath: String?) {
 
     companion object {
         const val MAX_BYTES = 1024 * 1024
+        const val MAX_READ_BYTES = 16 * MAX_BYTES
+        const val DIRTY = "Unsaved editor changes. Ask the user to save or resolve them before requesting a fresh preview."
+        const val SAVE_FAILED = "The saved file could not be verified. Check the editor and disk before continuing. Do not retry automatically."
+
+        fun exclusion(message: String): String? = when (message) {
+            DIRTY, SAVE_FAILED, SessionWriteScope.DENIED -> message
+            "File is ignored" -> "The project ignore rules exclude this file or a parent folder. Use a non-ignored project file."
+            "Protected or invalid project path" -> "Protected metadata or invalid file name. Choose a regular project file."
+            "IDE-owned configuration and state cannot enter model operations" ->
+                "IDE configuration and state are excluded from model access."
+            "Path is outside the project", "Traversal is not allowed" ->
+                "Outside the project boundary. Use a project-relative path without traversal."
+            "Linked model file paths are not permitted", "Reparse model file paths are not permitted",
+            "Linked project paths are not supported", "Linked project path denied",
+            "Hard-linked project files are not supported", "Hard-linked model files are not supported" ->
+                "Linked paths are excluded. Select an unlinked file inside the project."
+            "Binary files are not supported", "File cannot be edited as text" ->
+                "This file is not supported as text. Choose a local text file."
+            else -> null
+        }
 
         fun fileCharset(project: Project, file: VirtualFile?): Charset {
             if (file == null) return Charsets.UTF_8
