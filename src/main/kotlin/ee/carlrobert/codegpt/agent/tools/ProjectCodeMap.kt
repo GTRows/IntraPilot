@@ -253,6 +253,21 @@ internal class ProjectCodeMap(private val project: Project) {
                 candidate(it.containingFile?.virtualFile)
             })
             for (file in exact) if (!visit(file)) break
+            // Reserve room for direct callees before unrelated files fill the bounded map.
+            val called = nodes.values.asSequence().flatten().filter { it.name == query }
+                .flatMap { it.sites.asSequence() }.map { it.name }.distinct().take(8).toList()
+            for (name in called) {
+                check()
+                var remaining = 4
+                val candidates = linkedSetOf<VirtualFile>()
+                names.processMethodsWithName(name, scope, Processor<PsiMethod> {
+                    check()
+                    it.containingFile?.virtualFile?.let(candidates::add)
+                    remaining -= 1
+                    remaining > 0
+                })
+                for (file in candidates) if (!visit(file)) break
+            }
         }
         when {
             target == null -> index.iterateContent(::visit)

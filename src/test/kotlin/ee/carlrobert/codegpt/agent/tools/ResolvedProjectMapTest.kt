@@ -18,12 +18,12 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 
 class ResolvedProjectMapTest : BasePlatformTestCase() {
-    private fun fixtureRoot(): Path {
+    private fun fixtureRoot(name: String = "map-src"): Path {
         val root = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
         val fs = LocalFileSystem.getInstance()
         val folder = requireNotNull(fs.refreshAndFindFileByNioFile(root))
         if (!ProjectFileIndex.getInstance(project).isInContent(folder)) PsiTestUtil.addContentRoot(myFixture.module, folder)
-        val source = Files.createDirectories(root.resolve("map-src"))
+        val source = Files.createDirectories(root.resolve(name))
         PsiTestUtil.addSourceRoot(myFixture.module, requireNotNull(fs.refreshAndFindFileByNioFile(source)))
         return source
     }
@@ -123,4 +123,83 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
         assertTrue(result.output, "64 resolved Java edges" in result.output)
         assertEquals(5, result.matches.size)
     }
+
+    fun testLargeIndexedProjectRepeatedSearchAndMap() {
+        val root = fixtureRoot("large-map-src")
+        val filler = "// fixture\n".repeat(100)
+        for (i in 0 until 1000) {
+            val group = "pkg" + i / 50
+            val dir = Files.createDirectories(root.resolve(group))
+            Files.writeString(dir.resolve("Example$i.java"),
+                "package $group;\n" + filler + "class Example$i { int uniqueField$i; }\n")
+        }
+        val folder = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(root))
+        folder.refresh(false, true)
+        com.intellij.testFramework.IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val search = Args("uniqueField997", mode = "text", path = "large-map-src", fileType = "java", limit = 1)
+        add(root, "zz/End.java", "package zz; class End { void lastTarget() {} }")
+        add(root, "zz/Start.java", "package zz; class Start { void firstCaller() { new End().lastTarget(); } }")
+        val graph = run(Args("firstCaller", mode = "map", path = "large-map-src"))
+        assertTrue(graph.output, "resolved L1 -> large-map-src/zz/End.java" in graph.output)
+        val timings = (0 until 21).map {
+            val start = System.nanoTime()
+            val result = run(search)
+            assertTrue(result.output, result.matches.singleOrNull()?.file?.endsWith("/Example997.java") == true)
+            (System.nanoTime() - start) / 1000
+        }
+        val map = search.copy(pattern = "Example997", mode = "map", path = "large-map-src/pkg19")
+        val maps = (0 until 6).map {
+            val start = System.nanoTime()
+            val result = run(map)
+            assertTrue(result.output, "Example997" in result.output)
+            (System.nanoTime() - start) / 1000
+        }
+        println("LargeProject files=1002 lines=102002 searchUs=$timings mapUs=$maps")
+    }
+
+    fun testWebImpactFollowsScriptsAndResolvedCallsWithinScope() {
+        val root = fixtureRoot("web-src")
+        add(root, "webapp/view.jsp", """<script src="/js/widget.js?v=2"></script>""")
+        add(root, "webapp/js/widget.js", """fetch('/cart/load?key=private');""")
+        add(root, "sample/CartController.java", """
+            package sample;
+            @RequestMapping("/cart") class CartController {
+                @GetMapping(path="/load") void load() { new CartService().find(); }
+            }
+        """.trimIndent())
+        add(root, "sample/CartService.java", "package sample; class CartService { void find() { new CartDao().read(1); } }")
+        add(root, "sample/CartDao.java", "package sample; class CartDao { void read(int i) {} void read(boolean i) {} }")
+        val args = Args("web:web-src/webapp/view.jsp", mode = "impact", path = "web-src")
+        val output = run(args).output
+        for (expected in listOf("widget.js", "CartController#load", "CartService#find", "CartDao#read(int)", "Inferred", "resolved"))
+            assertTrue(output, expected in output)
+        assertFalse(output, "read(boolean)" in output || "key=private" in output || requireNotNull(project.basePath) in output)
+        val narrow = run(args.copy(path = "web-src/webapp")).output
+        assertFalse(narrow, "CartController" in narrow || "CartDao" in narrow)
+        assertTrue(run(args.copy(path = "web-src/sample")).matches.isEmpty())
+        assertTrue(run(args.copy(pattern = "web:../view.jsp")).matches.isEmpty())
+        assertEquals(1, run(args.copy(limit = 1)).matches.size)
+        val settings = Files.createDirectories(root.parent.resolve(".intrapilot")).resolve("settings.json")
+        val backup = if (Files.exists(settings)) Files.readAllBytes(settings) else null
+        try {
+            Files.writeString(settings, """{"ignore":["web-src/webapp/js/widget.js"]}""")
+            val restricted = run(args).output
+            assertFalse(restricted, "widget.js" in restricted || "CartDao" in restricted)
+        } finally {
+            if (backup != null) Files.write(settings, backup) else Files.deleteIfExists(settings)
+        }
+    }
+
+    fun testTimeoutRecoversScopedLiteralWithoutClaimingComplete() {
+        val root = fixtureRoot("web-src")
+        val file = add(root, "in/Entry.java", "class Entry { int lookupTarget; }")
+        add(root, "out/Other.java", "class Other { int lookupTarget; }")
+        val args = Args("lookupTarget", scope = "directory", path = "web-src/in", mode = "text")
+        val result = run(args, recover = true)
+        assertNull(result.totalMatches)
+        assertEquals(result.output, listOf(file.path), result.matches.map { it.file })
+        assertTrue(result.output, "literal match" in result.output && "int lookupTarget" !in result.output)
+        assertTrue(run(args.copy(fileType = "txt"), recover = true).matches.isEmpty())
+    }
+
 }

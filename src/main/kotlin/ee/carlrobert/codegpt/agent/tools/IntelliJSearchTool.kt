@@ -63,6 +63,8 @@ class IntelliJSearchTool(
         Use mode 'text' for literal text in project documents, such as routes and error messages.
         Use mode 'callers' with an exact Java method name to find IntelliJ-resolved references and their enclosing methods.
         Use 'map' with * or a keyword for a bounded local module, file and Java symbol map with inferred calls.
+        Use 'impact' with web:project/relative/page.jsp or web:project/relative/app.js to follow local scripts,
+        static Spring routes and resolved Java calls. Omit fileType, and use a scope containing both client and server.
         Use 'impact' with package.Class#method or package.Class#method:declarationLine for resolved Java references up to three hops.
         Empty text searches may try up to two user dictionary alternatives, reported separately.
         Text search returns at most one match per line. Provide a path to narrow the search.
@@ -117,7 +119,7 @@ class IntelliJSearchTool(
         val limit: Int? = null,
 
         @property:LLMDescription(
-            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java references, impact for Java reference chains, map for a ranked project overview"
+            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java references, impact for Java reference chains or web:relative/page.jsp flows, map for a ranked project overview"
         )
         val mode: String = "names",
         @property:LLMDescription("Skip this many entries in list mode, starting at zero")
@@ -228,8 +230,10 @@ class IntelliJSearchTool(
         } else emptyList()
         currentCoroutineContext().ensureActive()
         val output = if (leads.isEmpty()) TIMEOUT_MESSAGE else TIMEOUT_MESSAGE +
-            "\nExact filename leads in the same scope only. Original lookup unresolved. Continue independent work.\n" +
-            leads.joinToString("\n") { relativeLocation(it.file) }
+            "\nPartial leads in the same scope only. Original lookup unresolved. Continue independent work.\n" +
+            leads.joinToString("\n") {
+                relativeLocation(it.file) + (it.line?.let { n -> ":$n (literal match)" } ?: " (exact filename)")
+            }
         return Result(args.pattern, args.scope ?: "project", null, leads, output, Status.TIMED_OUT)
     }
 
@@ -249,11 +253,17 @@ class IntelliJSearchTool(
             val (matches, note) = when (mode) {
                 "map" -> project.service<ProjectCodeMap>().collect(args, target, scope, limit, check)
                 "impact" -> try {
-                    javaImpact(project, args, scope, limit, check)
+                    if (args.pattern.startsWith("web:")) webImpact(project, args, target, scope, limit, check)
+                    else javaImpact(project, args, scope, limit, check)
                 } catch (problem: ImpactProblem) {
                     return@nonBlocking failedSearch(problem.reason)
                 }
-                "exactFilename" -> exactFilename(args, scope, limit, check) to ""
+                "exactFilename" -> {
+                    val files = exactFilename(args, scope, limit, check)
+                    val symbol = args.pattern.matches(Regex("[a-zA-Z_][a-zA-Z_0-9]{2,99}"))
+                    if (files.isEmpty() && symbol) searchText(args, target, scope, limit, check, indexedOnly = true) to ""
+                    else files to ""
+                }
                 "list" -> listItems(args, target, limit, check) to ""
                 "glob", "regex", "text" -> searchText(args, target, scope, limit, check) to ""
                 "callers" -> findMethodCallers(args, scope, limit, check) to ""
@@ -343,8 +353,8 @@ class IntelliJSearchTool(
             .map { SearchMatch(it.path, null, null, it.name, if (it.isDirectory) "directory" else "file") }.toList()
     }
 
-    private class GuardedLine(private val text: String, val check: () -> Unit) : CharSequence by text {
-        private var remaining = 100_000
+    internal class GuardedLine(private val text: String, val check: () -> Unit,
+                               private var remaining: Int = 100_000) : CharSequence by text {
         override fun get(index: Int): Char {
             require(--remaining > 0) { "Pattern too expensive" }
             if (remaining % 1024 == 0) check()
@@ -358,7 +368,8 @@ class IntelliJSearchTool(
         target: VirtualFile?,
         scope: GlobalSearchScope,
         limit: Int,
-        checkCancelled: () -> Unit
+        checkCancelled: () -> Unit,
+        indexedOnly: Boolean = false
     ): List<SearchMatch> {
         val access = ProjectFileAccess(project.basePath)
         val visible = project.service<ProxyAISettingsService>().searchVisibility()
@@ -434,8 +445,13 @@ class IntelliJSearchTool(
                     it.virtualFile?.let(priority::add)
                     priority.size < 64
                 }, args.caseSensitive == true)
-                for (file in priority) if (!visit(file)) return matches
+                for (file in priority) if (!visit(file)) break
+                if (!indexedOnly && matches.size == limit) return matches
             }
+        }
+        if (indexedOnly) {
+            if (target?.isDirectory == false) visit(target)
+            return matches.map { it.copy(context = null) }
         }
         fun remaining(file: VirtualFile): Boolean = file in priority || visit(file)
         when {
