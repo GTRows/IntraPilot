@@ -65,6 +65,11 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
                 system(systemPrompt)
             }
 
+            ee.carlrobert.codegpt.agent.ProjectGuidance.optional(
+                callParameters.project, callParameters.featureType,
+                callParameters.referencedFiles?.singleOrNull()?.filePath
+            )?.let { user(it) }
+
             val messages = callParameters.conversation.messages.asSequence()
             val history = if (callParameters.retry) {
                 messages.takeWhile { it.id != currentMessage.id }
@@ -363,6 +368,10 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
             if (systemPrompt.isNotBlank()) {
                 system(systemPrompt)
             }
+
+            params.project?.let {
+                ee.carlrobert.codegpt.agent.ProjectGuidance.optional(it, FeatureType.INLINE_EDIT, params.filePath)
+            }?.let { user(it) }
 
             params.conversation?.messages?.forEach { message ->
                 appendUserPrompt(message.prompt)

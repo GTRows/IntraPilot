@@ -184,7 +184,8 @@ data class InlineEditCompletionParameters(
     val conversation: Conversation? = null,
     val conversationHistory: List<Conversation>? = null,
     val diagnosticsInfo: String? = null,
-    val cursorOffset: Int? = null
+    val cursorOffset: Int? = null,
+    val project: Project? = null
 ) : CompletionParameters
 
 data class NextEditParameters(

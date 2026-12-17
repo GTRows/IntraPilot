@@ -228,6 +228,9 @@ class CustomOpenAILLMClient private constructor(
                 withParams(params.toCustomOpenAIParams(state))
 
             else -> this
+        }.let { prepared ->
+            val projected = projectRepeatedReads(prepared.messages)
+            if (projected === prepared.messages) prepared else prepared.copy(messages = projected)
         }
     }
 
@@ -547,18 +550,25 @@ internal fun safeModelFailure(failure: Throwable): Throwable {
 internal class AgentToolSchemaGenerator : OpenAICompatibleToolDescriptorSchemaGenerator() {
     override fun generate(toolDescriptor: ToolDescriptor): JsonObject {
         val schema = super.generate(toolDescriptor)
-        if (toolDescriptor.name == "Edit") {
-            val fields = listOf("file_path", "old_string", "new_string", "short_description")
-            return JsonObject(schema + ("required" to JsonArray(fields.map { JsonPrimitive(it) })))
+        fun JsonObject.required(vararg fields: String) =
+            JsonObject(this + ("required" to JsonArray(fields.map { JsonPrimitive(it) })))
+
+        fun JsonObject.items(key: String, vararg fields: String): JsonObject {
+            val properties = getValue("properties").jsonObject
+            val array = properties.getValue(key).jsonObject
+            val item = array.getValue("items").jsonObject.required(*fields)
+            val updated = JsonObject(array + ("items" to item))
+            return JsonObject(this + ("properties" to JsonObject(properties + (key to updated))))
         }
-        if (toolDescriptor.name != "TodoWrite") return schema
-        val properties = schema.getValue("properties").jsonObject
-        val todos = properties.getValue("todos").jsonObject
-        val item = todos.getValue("items").jsonObject
-        val required = JsonArray(listOf("content", "activeForm", "status").map { JsonPrimitive(it) })
-        val updatedItem = JsonObject(item + ("required" to required))
-        val updatedTodos = JsonObject(todos + ("items" to updatedItem))
-        return JsonObject(schema + ("properties" to JsonObject(properties + ("todos" to updatedTodos))))
+
+        return when (toolDescriptor.name) {
+            "Edit" -> schema.required("file_path", "old_string", "new_string", "short_description")
+            "EditSymbol" -> schema.required("file_path", "symbol", "new_body", "short_description")
+            "MultiEdit" -> schema.required("file_path", "edits", "short_description")
+                .items("edits", "old_string", "new_string")
+            "TodoWrite" -> schema.items("todos", "content", "activeForm", "status")
+            else -> schema
+        }
     }
 }
 

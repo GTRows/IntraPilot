@@ -28,6 +28,20 @@ data class ModelSelection(
         get() = serviceId
 
     val fullDisplayName: String = "$provider - $displayName"
+
+    fun menuName(feature: FeatureType): String {
+        val connection = com.intellij.openapi.components.service<ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings>()
+            .state.services.singleOrNull { it.id == serviceId } ?: return displayName
+        val inline = feature == FeatureType.CODE_COMPLETION
+        val endpoint = (if (inline) connection.codeCompletionSettings.url else connection.chatCompletionSettings.url)
+            ?.trim()?.takeIf { it.isNotBlank() } ?: return displayName
+        val checks = ee.carlrobert.codegpt.agent.clients.ModelCapabilityProbe.result(selectionId, endpoint, modelId)
+        val contextSource = if (!inline && connection.detectedContextFor(modelId) != null) "detected" else "configured"
+        val window = llmModel.contextLength ?: return displayName
+        val reserve = llmModel.maxOutputTokens ?: 0L
+        val evidence = checks?.label() ?: "Tools and stream unverified"
+        return "$displayName   |   $window $contextSource, $reserve reserved for output   |   $evidence"
+    }
 }
 
 @Service

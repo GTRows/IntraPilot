@@ -230,7 +230,8 @@ class InlineEditSubmissionHandler(
             sessionConversation,
             conversationHistory,
             diagnosticsInfo,
-            runReadAction { editor.caretModel.offset }
+            runReadAction { editor.caretModel.offset },
+            project = editor.project
         )
 
         val listener = InlineEditSearchReplaceListener(

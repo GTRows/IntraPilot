@@ -47,6 +47,11 @@ class CustomServiceChatCompletionForm internal constructor(
     private val modelField = JBTextField(state.body["model"]?.toString().orEmpty(), 30)
     private val tabbedPane = CustomServiceFormTabbedPane(state.headers, state.body - "model")
     private val connectionTest = ConnectionTestControl()
+    private val checkModel = JButton("Check model skills").apply {
+        toolTipText = "Send three synthetic requests through the saved approved route. No tool runs or project data."
+    }
+    private val modelEvidence = JBLabel()
+    private var probe: Job? = null
     private val loadModels = JButton(CodeGPTBundle.get("ui.connection.loadModels"))
     private val catalogStatus = JBLabel()
     private val availableModels = ComboBox<String>().apply {
@@ -69,6 +74,9 @@ class CustomServiceChatCompletionForm internal constructor(
     internal val modelId: String get() = modelField.text.trim()
 
     init {
+        checkModel.addActionListener {
+            if (probe != null) cancelProbe() else checkCapabilities()
+        }
         connectionTest.button.addActionListener {
             if (!connectionTest.cancel()) testConnection()
         }
@@ -94,10 +102,14 @@ class CustomServiceChatCompletionForm internal constructor(
         modelField.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 connectionTest.clear()
+                cancelProbe()
                 onTargetChanged()
             }
         })
-        tabbedPane.onRequestChanged(connectionTest::clear)
+        tabbedPane.onRequestChanged {
+            connectionTest.clear()
+            cancelProbe()
+        }
     }
 
     var url: String
@@ -147,6 +159,10 @@ class CustomServiceChatCompletionForm internal constructor(
             .addComponentToRightColumn(availableModels)
             .addComponentToRightColumn(catalogStatus)
             .addComponentToRightColumn(connectionTest.status)
+            .addComponentToRightColumn(JBLabel("Test Connection checks the saved configuration and model response."))
+            .addComponentToRightColumn(JBLabel("Network isolation is unverified. It requires independent traffic monitoring."))
+            .addComponentToRightColumn(checkModel)
+            .addComponentToRightColumn(modelEvidence)
             .addComponentToRightColumn(advanced)
             .addComponent(tabbedPane)
             .addComponentFillVertically(JPanel(), 0)
@@ -242,7 +258,47 @@ class CustomServiceChatCompletionForm internal constructor(
         }
     }
 
+    private fun cancelProbe() {
+        probe?.cancel()
+        probe = null
+        modelEvidence.text = ""
+        checkModel.text = "Check model skills"
+    }
+
+    private fun checkCapabilities() {
+        val id = getServiceId()
+        val endpoint = urlField.text.trim()
+        val model = modelId
+        if (id.isNullOrBlank() || model.isBlank() || endpoint.isBlank() ||
+            !isSavedConnection(id, endpoint, model) || !canLoadCatalog(id)) {
+            modelEvidence.text = "Apply the connection first, then use Test Connection."
+            return
+        }
+        checkModel.text = "Cancel model checks"
+        modelEvidence.text = "Checking synthetic tool calls and streamed JSON..."
+        probe = scope.launch(EdtDispatchers.Current, start = CoroutineStart.LAZY) {
+            try {
+                val checks = ee.carlrobert.codegpt.agent.clients.ModelCapabilityProbe.run(id, endpoint, model)
+                ensureActive()
+                if (getServiceId() == id && isSavedConnection(id, endpoint, model) &&
+                    modelId == model && urlField.text.trim() == endpoint) {
+                    modelEvidence.text = checks.passed.toString() + "/4 | " + checks.label() + " | " + checks.recommendation
+                }
+            } catch (_: Exception) {
+                ensureActive()
+                modelEvidence.text = "Checks incomplete. Verify model approval and the saved connection."
+            } finally {
+                if (isActive) {
+                    probe = null
+                    checkModel.text = "Check model skills"
+                }
+            }
+        }
+        probe?.start()
+    }
+
     fun cancelConnectionOperations() {
+        cancelProbe()
         connectionTest.clear()
         clearCatalog()
     }

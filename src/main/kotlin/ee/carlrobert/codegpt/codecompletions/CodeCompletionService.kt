@@ -37,6 +37,17 @@ class CodeCompletionService {
     private val editorJobs = SupervisorJob(scope.coroutineContext[Job])
     private val editorRequestVersion = AtomicLong()
 
+    private val pause = EditorCompletionPause()
+
+    fun pauseEditorCompletions() {
+        pause.start()
+        cancelEditorCompletions()
+    }
+
+    fun endPause() = pause.end()
+
+    fun isPaused() = pause.active()
+
     fun cancelEditorCompletions() {
         editorRequestVersion.incrementAndGet()
         editorJobs.cancelChildren()
@@ -58,7 +69,7 @@ class CodeCompletionService {
     )
 
     fun isCodeCompletionsEnabled(selectedService: ServiceType): Boolean =
-        ModelSettings.getInstance().getModelSelection(FeatureType.CODE_COMPLETION) != null &&
+        !isPaused() && ModelSettings.getInstance().getModelSelection(FeatureType.CODE_COMPLETION) != null &&
             service<CustomServicesSettings>().customServiceStateForFeatureType(FeatureType.CODE_COMPLETION)
                 .codeCompletionSettings.codeCompletionsEnabled
 
@@ -120,8 +131,14 @@ class CodeCompletionService {
         val job = scope.launch(requestContext) {
             var client: CodeCompletionCapable? = null
             try {
-                client = clientProvider()
-                val completion = client.getCodeCompletion(infillRequest)
+                val active = clientProvider()
+                client = active
+                val completion = if (requestContext === editorJobs &&
+                    ConfigurationSettings.getState().codeCompletionSettings.streamCommentCompletions) {
+                    kotlinx.coroutines.withContext(ee.carlrobert.codegpt.agent.clients.EditorCompletionStream) {
+                        active.getCodeCompletion(infillRequest)
+                    }
+                } else active.getCodeCompletion(infillRequest)
                 ensureActive()
                 eventListener.onOpen()
                 if (completion.isNotEmpty()) {
@@ -143,4 +160,11 @@ class CodeCompletionService {
 
         return CancellableRequest { job.cancel() }
     }
+}
+
+internal class EditorCompletionPause(private val now: () -> Long = System::nanoTime) {
+    @Volatile private var started: Long? = null
+    fun start() { started = now() }
+    fun end() { started = null }
+    fun active(): Boolean = started?.let { now() - it in 0L until 900_000_000_000L } ?: false
 }

@@ -64,6 +64,7 @@ enum class InlineHelpTrigger { OFF, SELECTION_TOOLBAR, LINE_COMMENTS }
 class CodeCompletionSettingsState : BaseState() {
     // A new preference requires opt-in even for profiles that previously enabled automatic comments.
     var inlineHelpMode by enum(InlineHelpTrigger.OFF)
+    var streamCommentCompletions by property(false)
     var treeSitterProcessingEnabled by property(true)
     var gitDiffEnabled by property(false)
     var collectDependencyStructure by property(false)

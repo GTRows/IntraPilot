@@ -27,6 +27,9 @@ class CodeCompletionConfigurationForm {
         }
     }
 
+    private val streamComments = JBCheckBox("Stream standalone comment completions",
+        ConfigurationSettings.getState().codeCompletionSettings.streamCommentCompletions)
+
     private val treeSitterProcessingCheckBox = JBCheckBox(
         CodeGPTBundle.get("configurationConfigurable.section.codeCompletion.postProcess.title"),
         service<ConfigurationSettings>().state.codeCompletionSettings.treeSitterProcessingEnabled
@@ -48,6 +51,20 @@ class CodeCompletionConfigurationForm {
             row(CodeGPTBundle.get("configurationConfigurable.inlineHelp.trigger")) {
                 cell(inlineHelpMode)
                     .comment(CodeGPTBundle.get("configurationConfigurable.inlineHelp.description"))
+            }
+            row {
+                cell(streamComments).comment("Use only with a streaming endpoint. Repetition stops the request early.")
+            }
+            row {
+                val completion = service<ee.carlrobert.codegpt.codecompletions.CodeCompletionService>()
+                val status = com.intellij.ui.components.JBLabel()
+                fun updateStatus() {
+                    status.text = if (completion.isPaused()) "Paused temporarily" else "Using saved settings"
+                }
+                updateStatus()
+                button("Pause for 15 minutes") { completion.pauseEditorCompletions(); updateStatus() }
+                button("End pause") { completion.endPause(); updateStatus() }
+                cell(status)
             }
             row {
                 cell(treeSitterProcessingCheckBox)
@@ -73,6 +90,7 @@ class CodeCompletionConfigurationForm {
 
     fun resetForm(prevState: CodeCompletionSettingsState) {
         inlineHelpMode.selectedItem = prevState.inlineHelpMode
+        streamComments.isSelected = prevState.streamCommentCompletions
         treeSitterProcessingCheckBox.isSelected = prevState.treeSitterProcessingEnabled
         gitDiffCheckBox.isSelected = prevState.gitDiffEnabled
         collectDependencyStructureBox.isSelected = prevState.collectDependencyStructure
@@ -82,6 +100,7 @@ class CodeCompletionConfigurationForm {
     fun getFormState(): CodeCompletionSettingsState {
         return CodeCompletionSettingsState().apply {
             this.inlineHelpMode = this@CodeCompletionConfigurationForm.inlineHelpMode.item
+            streamCommentCompletions = streamComments.isSelected
             this.treeSitterProcessingEnabled = treeSitterProcessingCheckBox.isSelected
             this.gitDiffEnabled = gitDiffCheckBox.isSelected
             this.collectDependencyStructure = collectDependencyStructureBox.isSelected

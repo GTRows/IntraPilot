@@ -11,6 +11,11 @@ import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.CoroutineContext
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
@@ -48,17 +53,104 @@ internal suspend fun postCompletionJson(
     headers: Map<String, String>,
     body: String
 ): String {
+    val stream = currentCoroutineContext()[EditorCompletionStream.Key] != null
+    val requestBody = if (stream) EditorCompletionStream.request(body) else body
     return client.preparePost(url) {
         contentType(ContentType.Application.Json)
         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         headers.forEach { (key, value) -> header(key, value) }
-        setBody(body)
+        setBody(requestBody)
     }.execute { response ->
+        if (stream) {
+            val channel = response.bodyAsChannel()
+            try {
+                check(response.status.isSuccess()) { "Streaming completion rejected. Check streaming support." }
+                return@execute EditorCompletionStream.collect { channel.readUTF8Line(16_384) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error("Streaming completion unavailable. Check the approved model's streaming support.")
+            } finally {
+                channel.cancel(null)
+            }
+        }
         val payload = response.bodyAsText()
         if (!response.status.isSuccess()) {
             throw CodeCompletionClientException(response.status.value, payload)
         }
         payload
+    }
+}
+
+internal object EditorCompletionStream : CoroutineContext.Element {
+    object Key : CoroutineContext.Key<EditorCompletionStream>
+    override val key: CoroutineContext.Key<*> get() = Key
+
+    fun request(body: String): String {
+        val model = ConnectionPolicy.requestModel(body.toByteArray())
+        val root = JsonMapper.mapper.readTree(body) as com.fasterxml.jackson.databind.node.ObjectNode
+        require(root.path("model").textValue() == model)
+        root.put("stream", true)
+        val options = root.get("stream_options") ?: root.putObject("stream_options")
+        require(options is com.fasterxml.jackson.databind.node.ObjectNode)
+        options.put("include_usage", true)
+        return root.toString()
+    }
+
+    internal suspend fun collect(next: suspend () -> String?): String {
+        val text = StringBuilder()
+        var usage: JsonNode? = null
+        var bytes = 0
+        fun result(value: String): String {
+            val root = JsonMapper.mapper.createObjectNode()
+            val choice = root.putArray("choices").addObject()
+            choice.put("text", value)
+            choice.putObject("message").put("role", "assistant").put("content", value)
+            usage?.let { root.set<JsonNode>("usage", it) }
+            return root.toString()
+        }
+        repeat(1024) {
+            currentCoroutineContext().ensureActive()
+            val line = next() ?: error("Incomplete completion stream")
+            bytes += line.toByteArray().size
+            require(bytes <= 256 * 1024)
+            if (!line.startsWith("data:")) return@repeat
+            val data = line.removePrefix("data:").trim()
+            if (data == "[DONE]") return result(text.toString())
+            val frame = JsonMapper.mapper.readTree(data)
+            require(!frame.hasNonNull("error"))
+            frame.path("usage").takeIf { it.isObject }?.let { usage = it }
+            val choice = frame.path("choices").path(0)
+            if (choice.path("index").asInt(0) != 0) return@repeat
+            val delta = choice.path("delta").path("content").textValue()
+                ?: choice.path("text").textValue() ?: return@repeat
+            require(text.length + delta.length <= 8192)
+            for (character in delta) {
+                text.append(character)
+                val partial = repeatedPrefix(text)
+                if (partial != null) return result(partial)
+            }
+        }
+        error("Completion stream exceeded its frame limit")
+    }
+
+    // Retain only complete lines preceding the loop. The editor formatter supplies the caret indentation.
+    private fun repeatedPrefix(text: StringBuilder): String? {
+        val end = text.length
+        for (size in 4..minOf(96, end / 3)) {
+            val start = end - 3 * size
+            if (!text.regionMatches(start, text, start + size, size * 2)) continue
+            val block = text.substring(start, start + size)
+            if (block.none { it.isLetterOrDigit() } || block.length < 12 && '\n' !in block) continue
+            val prefix = if (text[start] == '\n') text.substring(0, start).trimEnd()
+                else text.substring(0, start).substringBeforeLast('\n', "").trimEnd()
+            if (prefix.lineSequence().any { line ->
+                    val indent = line.takeWhile { it == ' ' || it == '\t' }
+                    indent.length > 80 || ' ' in indent && '\t' in indent
+                }) return ""
+            return prefix
+        }
+        return null
     }
 }
 

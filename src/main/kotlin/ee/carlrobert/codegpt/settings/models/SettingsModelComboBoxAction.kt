@@ -99,7 +99,7 @@ class SettingsModelComboBoxAction(
     }
 
     private fun createModelAction(model: ModelSelection): AnAction {
-        return object : DumbAwareAction(model.displayName, "", getIconForModel(model)) {
+        return object : DumbAwareAction(model.menuName(featureType), "", getIconForModel(model)) {
             override fun update(e: AnActionEvent) {
                 e.presentation.isEnabled =
                     !(model.provider == selectedModel?.provider && model.selectionId == selectedModel?.selectionId)

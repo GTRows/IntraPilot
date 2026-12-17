@@ -185,7 +185,7 @@ class AgentModelComboBoxAction(
     }
 
     private fun createModelAction(model: ModelSelection): AnAction {
-        return object : DumbAwareAction(model.displayName, "", Icons.DefaultSmall) {
+        return object : DumbAwareAction(model.menuName(FeatureType.AGENT), "", Icons.DefaultSmall) {
             override fun update(event: AnActionEvent) {
                 event.presentation.isEnabled =
                     agentSession.modelChoice.selectionId != model.selectionId

@@ -61,7 +61,7 @@ class CodeCompletionEventListener(
         }
         runInEdt {
             try {
-                if (!isCurrentPosition()) return@runInEdt
+                if (!runReadAction { isCurrentPosition() }) return@runInEdt
                 val file = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(editor.document)
                 if (file != targetFile || file?.path != targetPath || !ModelFileAccess.isAllowed(file)) {
                     cache?.clear()
