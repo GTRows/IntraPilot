@@ -17,6 +17,11 @@ import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.PsiShortNamesCache
 import com.intellij.psi.search.searches.MethodReferencesSearch
+import com.intellij.psi.search.searches.ReferencesSearch
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import com.intellij.util.Processor
 import com.intellij.util.concurrency.AppExecutorUtil
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -103,6 +108,36 @@ internal class ComposerSymbolActionItem(
         userInputPanel.addContextTag(ComposerSymbolTagDetails(signature, relativePath, pointer, includesCallers))
     }
 
+    suspend fun relatedFiles(project: Project): List<RelatedSymbolFile> = withTimeoutOrNull(3_000) {
+        val read = ReadAction.nonBlocking<List<RelatedSymbolFile>> {
+            val element = pointer.element ?: return@nonBlocking emptyList()
+            val file = element.containingFile?.virtualFile ?: return@nonBlocking emptyList()
+            if (visibleSymbolPath(project, file) != relativePath) return@nonBlocking emptyList()
+            val found = linkedMapOf<String, RelatedSymbolFile>()
+            val scope = GlobalSearchScope.projectScope(project)
+            val references = if (element is PsiMethod) MethodReferencesSearch.search(element, scope, true)
+                else ReferencesSearch.search(element, scope)
+            var visited = 0
+            references.forEach(Processor<com.intellij.psi.PsiReference> { reference ->
+                ProgressManager.checkCanceled()
+                if (++visited > 80) return@Processor false
+                val other = reference.element.containingFile?.virtualFile ?: return@Processor true
+                if (other == file || other.isDirectory || other.length !in 1L..131_072L) return@Processor true
+                val path = visibleSymbolPath(project, other) ?: return@Processor true
+                val entry = RelatedSymbolFile(other, path, other.modificationStamp, other.length,
+                    if (element is PsiMethod) "References method" else "References class")
+                if (path !in found && entry.current(project)) found[path] = entry
+                found.size < 5
+            })
+            found.values.toList()
+        }.inSmartMode(project).expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
+        suspendCancellableCoroutine<List<RelatedSymbolFile>> { continuation ->
+            continuation.invokeOnCancellation { read.cancel(true) }
+            read.onSuccess { continuation.resume(it) }
+            read.onError { continuation.resumeWithException(it) }
+        }
+    }.orEmpty()
+
     fun withCallers(): ComposerSymbolActionItem? = if (isMethod) {
         ComposerSymbolActionItem(displayName, signature, relativePath, "$symbolKey:callers", pointer, true, true)
     } else null
@@ -139,6 +174,29 @@ internal fun renderComposerSymbol(project: Project, tag: ComposerSymbolTagDetail
             }
         }
     }
+
+internal class RelatedSymbolFile(
+    val file: VirtualFile,
+    val path: String,
+    private val stamp: Long,
+    val bytes: Long,
+    val reason: String
+) {
+    fun current(project: Project): Boolean {
+        if (project.isDisposed || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project) ||
+            !file.isValid || file.isDirectory || !file.isInLocalFileSystem ||
+            file.modificationStamp != stamp || file.length != bytes || bytes !in 1L..131_072L ||
+            visibleSymbolPath(project, file) != path || file.fileType.isBinary ||
+            com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isFileModified(file)) return false
+        val settings = project.getService(ProxyAISettingsService::class.java)
+        val root = java.nio.file.Path.of(project.basePath ?: return false).toAbsolutePath().normalize()
+        if (settings.isWritePathIgnored(file.toNioPath(), root) ||
+            AgentPreferences(project).choice(AgentOperation.READ) == AgentChoice.DENY) return false
+        val policy = settings.permissionFor("Read", file.path, path)
+        return policy == ToolPermissionPolicy.Decision.ALLOW ||
+            policy == ToolPermissionPolicy.Decision.NONE && !settings.hasAllowRulesForTool("Read")
+    }
+}
 
 private fun visibleSymbolPath(project: Project, file: VirtualFile): String? {
     if (!file.isValid || !file.isInLocalFileSystem || file.length > ee.carlrobert.codegpt.agent.tools.ProjectFileAccess.MAX_BYTES ||

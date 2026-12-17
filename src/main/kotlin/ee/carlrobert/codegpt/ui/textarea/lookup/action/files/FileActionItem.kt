@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.ui.textarea.lookup.action.files
 
 import com.intellij.codeInsight.lookup.LookupElement
@@ -26,7 +28,7 @@ class FileActionItem(
 
         val projectDir = project.guessProjectDir()
         presentation.typeText = if (projectDir != null) {
-            VfsUtil.getRelativePath(file, projectDir) ?: file.path
+            VfsUtil.getRelativePath(file, projectDir)?.let { projectDir.name + "/" + it } ?: file.path
         } else {
             file.path
         }

@@ -4,13 +4,19 @@ package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
-import com.intellij.ide.util.gotoByName.ChooseByNameModel
+import com.intellij.ide.util.gotoByName.ContributorsBasedGotoByModel
+import com.intellij.openapi.progress.EmptyProgressIndicator
+import com.intellij.util.indexing.FindSymbolParameters
 import com.intellij.ide.util.gotoByName.GotoClassModel2
 import com.intellij.ide.util.gotoByName.GotoFileModel
 import com.intellij.ide.util.gotoByName.GotoSymbolModel2
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.psi.search.FilenameIndex
+import com.intellij.psi.search.PsiSearchHelper
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
@@ -54,8 +60,11 @@ class IntelliJSearchTool(
     name = NAME,
     description = """
         Search the current project. Use mode 'names' (default) for file, class, and symbol names.
-        Use mode 'text' for literal text in saved project files, such as routes and error messages.
+        Use mode 'text' for literal text in project documents, such as routes and error messages.
         Use mode 'callers' with an exact Java method name to find IntelliJ-resolved references and their enclosing methods.
+        Use 'map' with * or a keyword for a bounded local module, file and Java symbol map with inferred calls.
+        Use 'impact' with package.Class#method or package.Class#method:declarationLine for resolved Java references up to three hops.
+        Empty text searches may try up to two user dictionary alternatives, reported separately.
         Text search returns at most one match per line. Provide a path to narrow the search.
     """.trimIndent(),
     hookManager = hookManager,
@@ -108,7 +117,7 @@ class IntelliJSearchTool(
         val limit: Int? = null,
 
         @property:LLMDescription(
-            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java method references"
+            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java references, impact for Java reference chains, map for a ranked project overview"
         )
         val mode: String = "names",
         @property:LLMDescription("Skip this many entries in list mode, starting at zero")
@@ -116,7 +125,7 @@ class IntelliJSearchTool(
     ) {
         internal fun validationError(): String? = when {
             pattern.isBlank() || pattern.length > MAX_CONTEXT_CHARS -> "Search pattern must contain 1 to 200 characters."
-            mode.lowercase() !in setOf("names", "text", "callers", "regex", "glob", "list") -> "Use names, text, callers, regex, glob or list."
+            mode.lowercase() !in setOf("names", "text", "callers", "regex", "glob", "list", "map", "impact") -> "Use names, text, callers, regex, glob, list, map or impact."
             offset !in 0..10000 || offset != 0 && !mode.equals("list", true) -> "Use offset 0 to 10000 only for list."
             mode.equals("list", true) && (scope.equals("file", true) || scope.equals("module", true)) ->
                 "Use directory scope or omit scope to list the project root."
@@ -158,70 +167,123 @@ class IntelliJSearchTool(
     )
 
     override suspend fun doExecute(args: Args): Result {
-        try {
-            currentCoroutineContext().ensureActive()
-            args.validationError()?.let { return failedSearch(it) }
-            val mode = args.mode.lowercase()
-            val maxResults = (args.limit ?: 10).coerceIn(1, 50)
-            val matches = withTimeout(5.seconds) {
-                withContext(Dispatchers.IO) {
-                    ProgressManager.checkCanceled()
-                    val target = args.path?.let { resolvePath(it) }
-                    if (args.path != null && target == null) return@withContext null
-                    if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
-                    if (args.scope.equals("directory", true) && target?.isDirectory != true) return@withContext null
-                    val searchContext = currentCoroutineContext()
-                    val checkCancelled = {
-                        searchContext.ensureActive()
-                        ProgressManager.checkCanceled()
-                    }
-                    val promise = ReadAction
-                        .nonBlocking<List<SearchMatch>> {
-                            checkCancelled()
-                            val scope = createSearchScope(args, target)
-                            when (mode) {
-                                "list" -> listItems(args, target, maxResults, checkCancelled)
-                                "glob", "regex", "text" -> searchText(args, target, scope, maxResults, checkCancelled)
-                                "callers" -> findMethodCallers(args, scope, maxResults, checkCancelled)
-                                else -> searchEverywhere(args, scope, maxResults, checkCancelled)
-                            }
-                        }
-                        .inSmartMode(project)
-                        .expireWith(project)
-                        .submit(AppExecutorUtil.getAppExecutorService())
-                    suspendCancellableCoroutine<List<SearchMatch>> { continuation ->
-                        continuation.invokeOnCancellation { promise.cancel(true) }
-                        promise.onSuccess { continuation.resume(it) }
-                        promise.onError { continuation.resumeWithException(it) }
-                    }
-                }
-            }
-            if (matches == null) return failedSearch("Check the project path and the file or directory scope.")
-            val output = formatOutput(matches, args) + if (mode == "list" && matches.size == maxResults &&
-                args.offset + maxResults <= 10000) "\nNext page offset: " + (args.offset + maxResults) else ""
-
-            return Result(
-                pattern = args.pattern,
-                scope = args.scope ?: args.path ?: "project",
-                totalMatches = matches.size,
-                matches = matches,
-                output = output
-            )
+        currentCoroutineContext().ensureActive()
+        args.validationError()?.let { return failedSearch(it) }
+        val mode = args.mode.lowercase()
+        val maxResults = (args.limit ?: 10).coerceIn(1, 50)
+        val first = try {
+            withTimeout(5.seconds) { search(args, mode, maxResults) }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            return Result(
-                pattern = args.pattern,
-                scope = args.scope ?: "project",
-                totalMatches = null,
-                matches = emptyList(),
-                output = TIMEOUT_MESSAGE,
-                status = Status.TIMED_OUT
-            )
+            return recoverTimeout(args)
         } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (cancelled: ProcessCanceledException) {
             throw cancelled
         } catch (_: Exception) {
             return failedSearch("Check the search pattern and project scope.")
+        } ?: return failedSearch("Check the project path and the file or directory scope.")
+
+        if (first.status != Status.COMPLETE || mode != "text" || !expandDictionary || first.matches.isNotEmpty()) return first
+        val terms = searchVariants(project.service<ProjectCodeMap>().dictionary(), args.pattern, args.caseSensitive == true)
+        if (terms.isEmpty()) return first
+        val results = mutableListOf<SearchMatch>()
+        val groups = mutableListOf("Original literal: no matches.")
+        val alternate = IntelliJSearchTool(project, alternateSession, alternateHooks).also { it.expandDictionary = false }
+        for (term in terms) {
+            currentCoroutineContext().ensureActive()
+            if (results.size == maxResults) break
+            // Each distinct term goes through the normal hooks and permission check.
+            val result = alternate.execute(args.copy(pattern = term, limit = maxResults - results.size))
+            if (result.status != Status.COMPLETE) {
+                groups += "Alternative search incomplete (${result.status})."
+                break
+            }
+            groups += "Alternative '$term':\n" + result.output.ifBlank { "No matches." }
+            results += result.matches
         }
+        return first.copy(totalMatches = results.size, matches = results,
+            output = groups.joinToString("\n").truncate(MAX_OUTPUT_CHARS))
+    }
+
+    private val alternateSession = sessionId
+    private val alternateHooks = hookManager
+    private var expandDictionary = true
+
+    internal suspend fun recoverTimeout(args: Args): Result {
+        currentCoroutineContext().ensureActive()
+        val leads = if (args.mode.equals("text", true) && args.validationError() == null) {
+            try {
+                withTimeout(900L) { search(args, "exactFilename", (args.limit ?: 3).coerceIn(1, 3)) }?.matches.orEmpty()
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (cancelled: ProcessCanceledException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else emptyList()
+        currentCoroutineContext().ensureActive()
+        val output = if (leads.isEmpty()) TIMEOUT_MESSAGE else TIMEOUT_MESSAGE +
+            "\nExact filename leads in the same scope only. Original lookup unresolved. Continue independent work.\n" +
+            leads.joinToString("\n") { relativeLocation(it.file) }
+        return Result(args.pattern, args.scope ?: "project", null, leads, output, Status.TIMED_OUT)
+    }
+
+    private suspend fun search(args: Args, mode: String, limit: Int): Result? = withContext(Dispatchers.IO) {
+        val target = args.path?.let { resolvePath(it) }
+        if (args.path != null && target == null) return@withContext null
+        if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
+        if (args.scope.equals("directory", true) && target?.isDirectory != true) return@withContext null
+        val searchContext = currentCoroutineContext()
+        val check = {
+            searchContext.ensureActive()
+            ProgressManager.checkCanceled()
+        }
+        val promise = ReadAction.nonBlocking<Result> {
+            check()
+            val scope = createSearchScope(args, target)
+            val (matches, note) = when (mode) {
+                "map" -> project.service<ProjectCodeMap>().collect(args, target, scope, limit, check)
+                "impact" -> try {
+                    javaImpact(project, args, scope, limit, check)
+                } catch (problem: ImpactProblem) {
+                    return@nonBlocking failedSearch(problem.reason)
+                }
+                "exactFilename" -> exactFilename(args, scope, limit, check) to ""
+                "list" -> listItems(args, target, limit, check) to ""
+                "glob", "regex", "text" -> searchText(args, target, scope, limit, check) to ""
+                "callers" -> findMethodCallers(args, scope, limit, check) to ""
+                else -> searchEverywhere(args, scope, limit, check) to ""
+            }
+            val output = buildString {
+                if (note.isNotEmpty()) appendLine(note)
+                append(formatOutput(matches, args))
+                if (mode == "list" && matches.size == limit && args.offset + limit <= 10000)
+                    append("\nNext page offset: " + (args.offset + limit))
+            }
+            Result(args.pattern, args.scope ?: args.path ?: "project", matches.size, matches, output)
+        }.inSmartMode(project).expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
+        suspendCancellableCoroutine<Result> { continuation ->
+            continuation.invokeOnCancellation { promise.cancel(true) }
+            promise.onSuccess { continuation.resume(it) }
+            promise.onError { continuation.resumeWithException(it) }
+        }
+    }
+
+    private fun exactFilename(args: Args, scope: GlobalSearchScope, limit: Int, check: () -> Unit): List<SearchMatch> {
+        val access = SearchScopeAccess(project, args, scope)
+        val matches = mutableListOf<SearchMatch>()
+        FilenameIndex.processFilesByName(args.pattern, true, scope, Processor<VirtualFile> { file ->
+            check()
+            if (access.accepts(file) && file.name.equals(args.pattern, args.caseSensitive != true))
+                matches += SearchMatch(file.path, null, null, file.name, "Exact filename")
+            matches.size < limit
+        })
+        return matches
     }
 
     private fun failedSearch(reason: String) = Result("", "", null, emptyList(), "Search failed: $reason", Status.FAILED)
@@ -269,13 +331,13 @@ class IntelliJSearchTool(
     private fun listItems(args: Args, target: VirtualFile?, limit: Int, checkCancelled: () -> Unit): List<SearchMatch> {
         val folder = target ?: LocalFileSystem.getInstance().findFileByPath(requireNotNull(project.basePath))
         require(folder != null && folder.isDirectory && folder.isInLocalFileSystem)
-        val settings = project.service<ProxyAISettingsService>()
+        val visible = project.service<ProxyAISettingsService>().searchVisibility()
         val access = ProjectFileAccess(project.basePath)
         val index = ProjectFileIndex.getInstance(project)
         val children = folder.children
         require(children.size <= 20_000)
         return children.asSequence().onEach { checkCancelled() }
-            .filter { index.isInContent(it) && !settings.isPathIgnored(it.path) &&
+            .filter { index.isInContent(it) && visible(it) &&
                 matchesFileType(it, args.fileType) && runCatching { access.resolve(it.path) }.isSuccess }
             .sortedBy { it.name }.drop(args.offset).take(limit)
             .map { SearchMatch(it.path, null, null, it.name, if (it.isDirectory) "directory" else "file") }.toList()
@@ -299,7 +361,8 @@ class IntelliJSearchTool(
         checkCancelled: () -> Unit
     ): List<SearchMatch> {
         val access = ProjectFileAccess(project.basePath)
-        val settings = project.service<ProxyAISettingsService>()
+        val visible = project.service<ProxyAISettingsService>().searchVisibility()
+        val index = ProjectFileIndex.getInstance(project)
         val matches = mutableListOf<SearchMatch>()
 
         val flags = if (args.caseSensitive == true) emptySet() else setOf(RegexOption.IGNORE_CASE)
@@ -314,7 +377,7 @@ class IntelliJSearchTool(
         fun visit(file: VirtualFile): Boolean {
             checkCancelled()
             if (file.isDirectory || !file.isInLocalFileSystem || !scope.contains(file) ||
-                !matchesFileType(file, args.fileType) || settings.isPathIgnored(file.path)
+                !matchesFileType(file, args.fileType) || !visible(file) || !index.isInContent(file)
             ) return true
 
             if (glob != null) {
@@ -325,10 +388,19 @@ class IntelliJSearchTool(
             val content = runCatching {
                 val path = access.resolve(file.path)
                 if (file.fileType.isBinary) return true
-                val revision = access.revision(path, ProjectFileAccess.fileCharset(project, file))
-                if (!revision.exists) return true
-                access.decode(revision.bytes, revision.charset).removePrefix("\uFEFF")
-            }.getOrNull() ?: return true
+                val document = FileDocumentManager.getInstance().getCachedDocument(file)
+                if (document != null) {
+                    access.readChecked(path) {
+                        require(document.textLength <= ProjectFileAccess.MAX_BYTES)
+                        document.text.also { require('\u0000' !in it) }
+                    }
+                } else {
+                    val revision = access.revision(path, ProjectFileAccess.fileCharset(project, file))
+                    if (!revision.exists) return true
+                    access.decode(revision.bytes, revision.charset).removePrefix("\uFEFF")
+                }
+            }.onFailure { if (it is ProcessCanceledException || it is CancellationException || it is Error) throw it }
+                .getOrNull() ?: return true
 
             for ((lineIndex, line) in content.lineSequence().withIndex()) {
                 checkCancelled()
@@ -352,10 +424,23 @@ class IntelliJSearchTool(
             return true
         }
 
-        val index = ProjectFileIndex.getInstance(project)
+        // Word indexes are a priority hint. Substrings and unindexed text still need the scoped scan.
+        val priority = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
+        if (target?.isDirectory != false && args.mode.equals("text", true)) {
+            val word = Regex("[A-Za-z0-9_]{3,}").findAll(args.pattern).maxByOrNull { it.value.length }?.value
+            if (word != null) {
+                PsiSearchHelper.getInstance(project).processAllFilesWithWord(word, scope, Processor<PsiFile> {
+                    checkCancelled()
+                    it.virtualFile?.let(priority::add)
+                    priority.size < 64
+                }, args.caseSensitive == true)
+                for (file in priority) if (!visit(file)) return matches
+            }
+        }
+        fun remaining(file: VirtualFile): Boolean = file in priority || visit(file)
         when {
-            target == null -> index.iterateContent(::visit)
-            target.isDirectory -> index.iterateContentUnderDirectory(target, ::visit)
+            target == null -> index.iterateContent(::remaining)
+            target.isDirectory -> index.iterateContentUnderDirectory(target, ::remaining)
             else -> visit(target)
         }
         return matches
@@ -371,12 +456,14 @@ class IntelliJSearchTool(
         require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "An exact Java method name is required." }
         val locations = linkedMapOf<Triple<String, Int?, Int?>, SearchMatch>()
         val paths = ProjectFileAccess(project.basePath)
-        val settings = project.service<ProxyAISettingsService>()
+        val visible = project.service<ProxyAISettingsService>().searchVisibility()
+        val index = ProjectFileIndex.getInstance(project)
         val methods = PsiShortNamesCache.getInstance(project).getMethodsByName(name, scope)
         for (method in methods) {
             checkCancelled()
             val declaration = method.containingFile?.virtualFile ?: continue
-            if (runCatching { paths.resolve(declaration.path) }.isFailure || settings.isPathIgnored(declaration.path)) continue
+            if (!visible(declaration) || !index.isInContent(declaration) ||
+                runCatching { paths.resolve(declaration.path) }.isFailure) continue
 
             MethodReferencesSearch.search(method, scope, true).forEach(Processor<PsiReference> { reference ->
                 checkCancelled()
@@ -385,8 +472,8 @@ class IntelliJSearchTool(
                 val virtualFile = file?.virtualFile
                 if (virtualFile == null || !virtualFile.isInLocalFileSystem ||
                     !matchesFileType(virtualFile, args.fileType) ||
-                    runCatching { paths.resolve(virtualFile.path) }.isFailure ||
-                    settings.isPathIgnored(virtualFile.path)
+                    !visible(virtualFile) || !index.isInContent(virtualFile) ||
+                    runCatching { paths.resolve(virtualFile.path) }.isFailure
                 ) return@Processor true
 
                 val offset = element.textRange.startOffset + reference.rangeInElement.startOffset
@@ -416,6 +503,7 @@ class IntelliJSearchTool(
         val results = mutableListOf<SearchMatch>()
         val max = (limit ?: 10).coerceAtLeast(1)
         val pattern = args.pattern
+        val access = SearchScopeAccess(project, args, scope)
 
         val tokens = pattern.split(Regex("[^A-Za-z0-9]+")).filter { it.isNotBlank() }
         val tokenMatchers = if (tokens.isEmpty()) {
@@ -430,11 +518,7 @@ class IntelliJSearchTool(
                 val target = psi.navigationElement ?: psi
                 val psiFile = target.containingFile
                 val vf = psiFile?.virtualFile ?: continue
-                if (!vf.isInLocalFileSystem || !scope.contains(vf)) continue
-                if (!matchesFileType(vf, args.fileType)) continue
-                if (runCatching { ProjectFileAccess(project.basePath).resolve(vf.path) }.isFailure) continue
-                val svc = project.service<ProxyAISettingsService>()
-                if (svc.isPathIgnored(vf.path)) continue
+                if (!access.accepts(vf)) continue
 
                 val offset = when (target) {
                     is PsiNameIdentifierOwner -> target.nameIdentifier?.textOffset
@@ -472,30 +556,20 @@ class IntelliJSearchTool(
             }
         }
 
-        fun addFromModel(model: ChooseByNameModel) {
+        fun addFromModel(model: ContributorsBasedGotoByModel) {
             checkCancelled()
-            val names: Array<String> = when (model) {
-                is GotoFileModel -> model.getNames(true)
-                is GotoClassModel2 -> model.getNames(true)
-                is GotoSymbolModel2 -> model.getNames(true)
-                else -> emptyArray()
-            }
-
-            val ranked = names.mapNotNull { name ->
+            val parameters = FindSymbolParameters.wrap(pattern, scope)
+            val ranked = RankedSearchNames((max * 8).coerceIn(64, 400))
+            model.processNames(Processor<String> { name ->
                 checkCancelled()
                 val degree = tokenMatchers.maxOfOrNull { it.matchingDegree(name) } ?: Int.MIN_VALUE
-                if (degree != Int.MIN_VALUE) name to degree else null
-            }.sortedByDescending { checkCancelled(); it.second }
-
-            for ((name, _) in ranked) {
+                if (degree != Int.MIN_VALUE) ranked.offer(name, degree)
+                true
+            }, parameters)
+            val indicator = ProgressManager.getInstance().progressIndicator ?: EmptyProgressIndicator()
+            for (name in ranked.names()) {
                 checkCancelled()
-                val elements = when (model) {
-                    is GotoFileModel -> model.getElementsByName(name, true, name)
-                    is GotoClassModel2 -> model.getElementsByName(name, true, name)
-                    is GotoSymbolModel2 -> model.getElementsByName(name, true, name)
-                    else -> emptyArray()
-                }.filterIsInstance<PsiElement>()
-
+                val elements = model.getElementsByName(name, parameters, indicator).filterIsInstance<PsiElement>()
                 addElements(name, elements)
                 if (results.size >= max) return
             }
@@ -505,10 +579,19 @@ class IntelliJSearchTool(
         if (methodName.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*")) &&
             (args.fileType.isNullOrBlank() || args.fileType.trimStart('.').equals("java", true))
         ) {
-            val methods = PsiShortNamesCache.getInstance(project).getMethodsByName(methodName, scope)
-            addElements(methodName, methods.asIterable())
+            val methods = mutableListOf<PsiMethod>()
+            PsiShortNamesCache.getInstance(project).processMethodsWithName(methodName, scope, Processor { method ->
+                checkCancelled()
+                synchronized(methods) {
+                    if (methods.size < 256) methods.add(method)
+                    methods.size < 256
+                }
+            })
+            addElements(methodName, methods)
             if (results.isNotEmpty()) return results
         }
+        val exact = exactFilename(args, scope, max, checkCancelled)
+        if (exact.isNotEmpty()) return exact
         addFromModel(GotoFileModel(project))
         if (results.size >= max) return results.distinctBy { Triple(it.file, it.line, it.column) }
         addFromModel(GotoClassModel2(project))
@@ -544,23 +627,31 @@ class IntelliJSearchTool(
         return document.getText(TextRange(lineStart, minOf(lineEnd, lineStart + MAX_CONTEXT_CHARS))).trim()
     }
 
+    private fun relativeLocation(path: String): String {
+        val root = workingDirectory.replace('\\', '/').trimEnd('/') + "/"
+        return if (path.startsWith(root)) path.removePrefix(root) else path.substringAfterLast('/')
+    }
+
     private fun formatOutput(matches: List<SearchMatch>, args: Args): String {
         val outputMode = args.outputMode?.lowercase() ?: "content"
 
+        val displayed = if (args.mode.lowercase() in setOf("map", "impact")) matches.map {
+            it.copy(file = relativeLocation(it.file))
+        } else matches
         return when (outputMode) {
             "files_with_matches" -> {
-                val lines = matches.map { it.file }.distinct()
+                val lines = displayed.map { it.file }.distinct()
                 lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
             }
 
             "count" -> {
-                val fileCounts = matches.groupBy { it.file }.mapValues { it.value.size }
+                val fileCounts = displayed.groupBy { it.file }.mapValues { it.value.size }
                 val lines = fileCounts.map { "${it.key}: ${it.value}" }
                 lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
             }
 
             "content" -> {
-                val lines = matches.map { match ->
+                val lines = displayed.map { match ->
                     val location = if (match.line != null) {
                         "${match.file}:${match.line}"
                     } else {
@@ -577,13 +668,14 @@ class IntelliJSearchTool(
                 lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
             }
 
-            else -> matches.joinToString("\n") { "${it.file}: ${it.text}" }
+            else -> displayed.joinToString("\n") { "${it.file}: ${it.text}" }
         }
     }
 
     override fun encodeResultToString(result: Result, serializer: JSONSerializer): String {
         when (result.status) {
-            Status.TIMED_OUT -> return TIMEOUT_MESSAGE
+            Status.TIMED_OUT -> return if (result.matches.isEmpty()) TIMEOUT_MESSAGE
+                else result.output.truncate(MAX_OUTPUT_CHARS).truncateToolResult()
             Status.FAILED -> return result.output.truncateToolResult()
             Status.DENIED -> return "Search denied. No results were obtained. Respect the current permissions."
             Status.COMPLETE -> Unit
@@ -621,3 +713,16 @@ private fun String.truncate(max: Int): String =
 
 private fun String.condenseWhitespace(): String =
     this.replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+
+internal class RankedSearchNames(private val limit: Int) {
+    private val values = java.util.TreeSet(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+
+    @Synchronized
+    fun offer(name: String, degree: Int) {
+        values.add(name to degree)
+        if (values.size > limit) values.pollLast()
+    }
+
+    @Synchronized
+    fun names(): List<String> = values.map { it.first }
+}

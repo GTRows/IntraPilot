@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.agents.ext.tool.shell.ShellCommandConfirmation
@@ -25,7 +27,7 @@ class IgnoreRulesTest : IntegrationTest() {
 
         assertThat(result).isInstanceOf(ReadTool.Result.Error::class.java)
         val error = result as ReadTool.Result.Error
-        assertThat(error.error).isEqualTo("File not found: ${envFile.absolutePath}")
+        assertThat(error.error).contains("ignore rules").doesNotContain(envFile.absolutePath)
     }
 
     fun testWriteBlockedByIgnoreRule() {
@@ -33,13 +35,15 @@ class IgnoreRulesTest : IntegrationTest() {
         writeSettings(ignoreEntries = listOf("**/*.pem"))
 
         val result = runBlocking {
-            WriteTool(project, "test-session-id", HookManager(project))
+            ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(
+                WriteTool(project, "test-session-id", HookManager(project))
+            ) { _, _ -> error("Ignored files must not reach approval") }
                 .execute(WriteTool.Args(pemFile.absolutePath, "PRIVATE KEY"))
         }
 
         assertThat(result).isInstanceOf(WriteTool.Result.Error::class.java)
         val error = result as WriteTool.Result.Error
-        assertThat(error.error).isEqualTo("File not found: ${pemFile.absolutePath}")
+        assertThat(error.error).contains("ignore rules").doesNotContain(pemFile.absolutePath)
     }
 
     fun testBashBlockedByIgnoreRule() {
@@ -97,7 +101,7 @@ class IgnoreRulesTest : IntegrationTest() {
 
         assertThat(result).isInstanceOf(ReadTool.Result.Error::class.java)
         val error = result as ReadTool.Result.Error
-        assertThat(error.error).isEqualTo("File not found: ${file.absolutePath}")
+        assertThat(error.error).contains("ignore rules").doesNotContain(file.absolutePath)
     }
 
     fun testReadBlockedByNestedBuildDirectoryRule() {
@@ -114,7 +118,7 @@ class IgnoreRulesTest : IntegrationTest() {
 
         assertThat(result).isInstanceOf(ReadTool.Result.Error::class.java)
         val error = result as ReadTool.Result.Error
-        assertThat(error.error).isEqualTo("File not found: ${file.absolutePath}")
+        assertThat(error.error).contains("ignore rules").doesNotContain(file.absolutePath)
     }
 
     fun testWriteBlockedByNestedExtensionRule() {
@@ -122,13 +126,15 @@ class IgnoreRulesTest : IntegrationTest() {
         writeSettings(ignoreEntries = listOf("*.pem"))
 
         val result = runBlocking {
-            WriteTool(project, "test-session-id", HookManager(project))
+            ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(
+                WriteTool(project, "test-session-id", HookManager(project))
+            ) { _, _ -> error("Ignored files must not reach approval") }
                 .execute(WriteTool.Args(file.absolutePath, "PRIVATE KEY"))
         }
 
         assertThat(result).isInstanceOf(WriteTool.Result.Error::class.java)
         val error = result as WriteTool.Result.Error
-        assertThat(error.error).isEqualTo("File not found: ${file.absolutePath}")
+        assertThat(error.error).contains("ignore rules").doesNotContain(file.absolutePath)
     }
 
     private fun writeSettings(ignoreEntries: List<String>): File {

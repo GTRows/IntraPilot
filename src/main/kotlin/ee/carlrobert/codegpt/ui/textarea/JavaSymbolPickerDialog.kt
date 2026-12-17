@@ -24,7 +24,11 @@ import javax.swing.JList
 import javax.swing.event.DocumentEvent
 
 internal class JavaSymbolPickerDialog(project: Project, initialQuery: String) : DialogWrapper(project) {
+    private val owner = project
     private val group = ComposerSymbolsGroup(project)
+    private val related = javax.swing.JPanel(java.awt.GridLayout(0, 1))
+    private val boxes = linkedMapOf<RelatedSymbolFile, com.intellij.ui.components.JBCheckBox>()
+    private var suggestions: Job? = null
     private val lifetime = SupervisorJob()
     private var search: Job? = null
     private val field = JBTextField(initialQuery, 30)
@@ -50,7 +54,12 @@ internal class JavaSymbolPickerDialog(project: Project, initialQuery: String) : 
                 append("  " + value.relativePath, SimpleTextAttributes.GRAYED_ATTRIBUTES)
             }
         }
-        results.addListSelectionListener { isOKActionEnabled = selectedSymbol != null }
+        results.addListSelectionListener {
+            if (!it.valueIsAdjusting) {
+                isOKActionEnabled = selectedSymbol != null
+                suggest()
+            }
+        }
         field.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) = load()
         })
@@ -60,6 +69,42 @@ internal class JavaSymbolPickerDialog(project: Project, initialQuery: String) : 
             }
         }
         init()
+    }
+
+    private fun suggest() {
+        suggestions?.cancel()
+        boxes.clear()
+        related.removeAll()
+        related.revalidate()
+        related.repaint()
+        val symbol = selectedSymbol ?: return
+        suggestions = CoroutineScope(lifetime + EdtDispatchers.Current).launch {
+            delay(200)
+            val files = try {
+                symbol.relatedFiles(owner)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (symbol !== selectedSymbol || !lifetime.isActive || owner.isDisposed) return@launch
+            for (file in files) {
+                val label = file.reason + " | " + file.path + " | " + file.bytes + " bytes"
+                val box = com.intellij.ui.components.JBCheckBox(label, false)
+                boxes[file] = box
+                related.add(box)
+            }
+            related.revalidate()
+            related.repaint()
+        }
+    }
+
+    fun attachSelectedFiles(project: Project, panel: UserInputPanel) {
+        if (project !== owner || project.isDisposed) return
+        val selected = com.intellij.openapi.application.runReadAction {
+            boxes.filter { (file, box) -> box.isSelected && file.current(project) }.keys.map { it.file }
+        }
+        panel.includeFiles(selected.toMutableList())
     }
 
     private fun load() {
@@ -87,7 +132,11 @@ internal class JavaSymbolPickerDialog(project: Project, initialQuery: String) : 
     override fun createCenterPanel(): JComponent = BorderLayoutPanel(0, JBUI.scale(6))
         .addToTop(field)
         .addToCenter(JBScrollPane(results).apply { preferredSize = JBUI.size(540, 210) })
-        .addToBottom(status)
+        .addToBottom(BorderLayoutPanel().addToTop(status)
+            .addToCenter(JBScrollPane(related).apply {
+                preferredSize = JBUI.size(540, 110)
+                border = javax.swing.BorderFactory.createTitledBorder("Related files to attach (optional)")
+            }))
 
     override fun dispose() {
         lifetime.cancel()
