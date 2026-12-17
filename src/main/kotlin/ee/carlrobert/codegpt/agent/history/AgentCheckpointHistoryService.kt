@@ -7,6 +7,10 @@ import ai.koog.agents.snapshot.feature.AgentCheckpointData
 import ai.koog.agents.snapshot.feature.isTombstone
 import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
 import ai.koog.agents.snapshot.providers.filters.AgentCheckpointPredicateFilter
+import com.intellij.openapi.components.PersistentStateComponent
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -30,7 +34,52 @@ import java.util.concurrent.ConcurrentHashMap
 import ai.koog.prompt.message.Message as PromptMessage
 
 @Service(Service.Level.PROJECT)
-class AgentCheckpointHistoryService(private val project: Project) {
+@State(name = "IntraPilotAgentTabTitles", storages = [Storage(StoragePathMacros.CACHE_FILE)])
+class AgentCheckpointHistoryService(private val project: Project) : PersistentStateComponent<AgentCheckpointHistoryService.TabTitles> {
+
+    class TabTitles {
+        var automatic = linkedMapOf<String, String>()
+        var manual = linkedMapOf<String, String>()
+    }
+
+    private val names = TabTitles()
+    @Volatile internal var titleRevision = 0L
+        private set
+
+    @Synchronized
+    override fun getState() = TabTitles().also {
+        it.automatic.putAll(names.automatic)
+        it.manual.putAll(names.manual)
+    }
+
+    @Synchronized
+    override fun loadState(state: TabTitles) {
+        names.automatic = LinkedHashMap(state.automatic)
+        names.manual = LinkedHashMap(state.manual)
+        titleRevision++
+    }
+
+    @Synchronized
+    internal fun tabTitle(id: String): String? = names.manual[id] ?: names.automatic[id]
+
+    @Synchronized
+    internal fun manuallyNamed(id: String) = id in names.manual
+
+    @Synchronized
+    internal fun rememberTitle(id: String, title: String, manual: Boolean) {
+        if (id.startsWith(AgentSession.TEMPORARY_AGENT_PREFIX) || isDeleting(id) || title.isBlank()) return
+        if (!manual && id in names.manual) return
+        val target = if (manual) names.manual else names.automatic
+        if (manual) names.automatic.remove(id)
+        if (target.put(id, title) != title) titleRevision++
+    }
+
+    @Synchronized
+    private fun forgetTitle(id: String) {
+        names.automatic.remove(id)
+        names.manual.remove(id)
+        titleRevision++
+    }
 
     companion object {
         private val logger = thisLogger()
@@ -156,6 +205,14 @@ class AgentCheckpointHistoryService(private val project: Project) {
 
         val title = extractThreadTitle(latest.messageHistory)
 
+        val recentPrompts = buildString {
+            for (message in latest.messageHistory.asReversed()) {
+                if (message !is PromptMessage.User || shouldHideInAgentToolWindow(message)) continue
+                if (isNotEmpty()) append('\n')
+                append(message.content.take(4096 - length))
+                if (length == 4096) break
+            }
+        }
         val lastAssistant = latest.messageHistory
             .asReversed()
             .firstNotNullOfOrNull { msg ->
@@ -174,6 +231,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
             runCount = checkpoints.size,
             title = title.take(80),
             preview = lastAssistant.take(160),
+            searchText = recentPrompts,
             pinned = marked(pinnedRoot, agentId)
         )
     }
@@ -257,6 +315,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
             if (Files.exists(childDirectory, NOFOLLOW_LINKS)) removeOwnedFiles(childDirectory)
             setMarker(archivedRoot, agentId, false)
             setMarker(pinnedRoot, agentId, false)
+            forgetTitle(agentId)
             HistoryFolders.clear(agentId)
         } finally {
             summaries.remove(agentId)
@@ -386,7 +445,10 @@ class AgentCheckpointHistoryService(private val project: Project) {
                     fresh
                 }
                 if (isDeleting(agentId)) return@mapNotNull null
-                val row = item.copy(pinned = marked(pinnedRoot, agentId))
+                val row = item.copy(
+                    title = tabTitle(agentId) ?: item.title,
+                    pinned = marked(pinnedRoot, agentId)
+                )
                 if (onFirstRows != null && early.size < 5 && agentIds.size > 5) {
                     early.add(row)
                     if (early.size == 5) onFirstRows(early.sortedWith(order))
@@ -412,6 +474,7 @@ class AgentCheckpointHistoryService(private val project: Project) {
         return summaries.filter { item ->
             item.title.contains(normalized, ignoreCase = true) ||
                     item.preview.contains(normalized, ignoreCase = true) ||
+                    item.searchText.contains(normalized, ignoreCase = true) ||
                     HistoryFolders.label(item.agentId).contains(normalized, ignoreCase = true) ||
                     item.agentId.contains(normalized, ignoreCase = true)
         }

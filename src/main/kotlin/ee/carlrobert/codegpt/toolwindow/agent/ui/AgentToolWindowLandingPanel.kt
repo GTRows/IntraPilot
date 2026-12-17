@@ -65,6 +65,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     private var historySnapshot: List<AgentHistoryThreadSummary>? = null
     private val pendingHistoryUpdates = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var historyRevision = 0L
+    private var loadedTitles = historyService.titleRevision
     @Volatile
     private var disposed = false
 
@@ -96,6 +97,9 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         }
         historyListPanel.onLoadPage = { query, offset, limit, onResult ->
             loadHistoryPage(query, offset, limit, onResult)
+        }
+        addHierarchyListener {
+            if (!disposed && isShowing && loadedTitles != historyService.titleRevision) loadHistory()
         }
         addToCenter(buildContent())
         loadHistory()
@@ -293,6 +297,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     }
 
     private fun loadHistory() {
+        loadedTitles = historyService.titleRevision
         historySnapshot = null
         historyListPanel.reload()
     }

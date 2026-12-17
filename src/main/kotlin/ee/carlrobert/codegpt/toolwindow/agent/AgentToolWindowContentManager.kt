@@ -4,6 +4,8 @@ package ee.carlrobert.codegpt.toolwindow.agent
 
 import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.runInEdt
+import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
@@ -30,7 +32,9 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         project.messageBus.connect(this)
             .subscribe(AgentTabTitleNotifier.AGENT_TAB_TITLE_TOPIC, object : AgentTabTitleNotifier {
                 override fun updateTabTitle(sessionId: String, title: String) {
-                    renameTab(sessionId, title)
+                    runInEdt {
+                        if (!project.isDisposed && sessionId in activeSessions.keys) renameTab(sessionId, title)
+                    }
                 }
             })
 
@@ -79,7 +83,8 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
             tabbedPane.selectSession(existing.getSessionId())
             return existing
         }
-        val recoveredName = thread.title.ifBlank { "Recovered ${thread.agentId.take(8)}" }
+        val history = project.service<AgentCheckpointHistoryService>()
+        val recoveredName = history.tabTitle(thread.agentId) ?: thread.title.ifBlank { "Recovered ${thread.agentId.take(8)}" }
         val session = AgentSession(
             sessionId = UUID.randomUUID().toString(),
             conversation = conversation,
@@ -88,6 +93,7 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
             resumeCheckpointRef = checkpointRef,
             ruleSource = ruleSource
         )
+        session.manuallyNamed = history.manuallyNamed(thread.agentId)
         return createNewAgentTab(session, select = true)
     }
 
@@ -123,7 +129,7 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         tabbedPane.tryFindTabTitle(sessionId).ifPresent { title ->
             val tabIndex = tabbedPane.indexOfTab(title)
             if (tabIndex >= 0) {
-                tabbedPane.renameTab(tabIndex, newName)
+                tabbedPane.renameTab(tabIndex, newName, manual = false)
             }
         }
     }
@@ -160,7 +166,22 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
 
     @Synchronized
     fun setAgentId(sessionId: String, agentId: String?) {
-        activeSessions[sessionId]?.agentId = agentId
+        val session = activeSessions[sessionId] ?: return
+        val firstRun = session.agentId == null
+        session.agentId = agentId
+        if (firstRun && agentId != null && !session.conversation.isTemporary) {
+            project.service<AgentCheckpointHistoryService>()
+                .rememberTitle(agentId, session.displayName, session.manuallyNamed)
+        }
+    }
+
+    @Synchronized
+    internal fun updateTitle(session: AgentSession, title: String, manual: Boolean) {
+        session.displayName = title
+        session.manuallyNamed = manual
+        if (session.conversation.isTemporary) return
+        val id = session.agentId ?: return
+        project.service<AgentCheckpointHistoryService>().rememberTitle(id, title, manual)
     }
 
     @Synchronized

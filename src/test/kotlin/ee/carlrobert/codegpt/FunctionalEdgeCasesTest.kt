@@ -85,6 +85,11 @@ import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.ProxyAIAgent
 import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.AgentEvents
+import ee.carlrobert.codegpt.agent.ChildCheckpoint
+import ee.carlrobert.codegpt.agent.ChildCheckpoints
+import ee.carlrobert.codegpt.agent.JavaCheckPlan
+import ee.carlrobert.codegpt.agent.LocalJavaCheck
+import ee.carlrobert.codegpt.agent.NextPrompt
 import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
@@ -1249,6 +1254,102 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         requireNotNull(result)(emptyList(), false, -1)
         assertEquals(11, list.model.size)
         assertSame(rows[5], list.model.getElementAt(4))
+    }
+
+    fun testPreviousChatsStoresTabTitleAcrossCheckpoints() {
+        val history = project.service<AgentCheckpointHistoryService>()
+        val id = java.util.UUID.randomUUID().toString()
+        runBlocking {
+            suspend fun save(turn: Long) {
+                history.checkpointStorage.saveCheckpoint(id, ai.koog.agents.snapshot.feature.AgentCheckpointData(
+                    checkpointId = "turn-$turn", createdAt = kotlin.time.Instant.fromEpochMilliseconds(turn),
+                    nodePath = "$id/single_run/__finish__", lastOutput = ai.koog.serialization.JSONObject(emptyMap()),
+                    messageHistory = listOf(PromptMessage.User("detail $turn", RequestMetaInfo.Empty),
+                        PromptMessage.Assistant("Result $turn", ResponseMetaInfo.Empty)), version = 0
+                ))
+            }
+            try {
+                save(1)
+                assertEquals("detail 1", history.listThreads().single { it.agentId == id }.title)
+                history.rememberTitle(id, "Agent 2", manual = false)
+                assertEquals("Agent 2", history.listThreads().single { it.agentId == id }.title)
+                history.rememberTitle(id, "Audit notes", manual = true)
+                history.rememberTitle(id, "Latest task", manual = false)
+                save(2)
+                val restored = AgentCheckpointHistoryService(project)
+                restored.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(history.getState()),
+                    AgentCheckpointHistoryService.TabTitles::class.java))
+                val row = restored.listThreads().single { it.agentId == id }
+                assertTrue(restored.manuallyNamed(id))
+                assertEquals("Audit notes", row.title)
+                assertEquals("Result 2", row.preview)
+                for (query in listOf("AUDIT", "detail 2", "result 2")) {
+                    assertEquals(row, restored.page(listOf(row), query, 0, 5).items.single())
+                }
+                history.setArchived(id, true)
+                assertEquals(row.title, history.listThreads(archived = true).single { it.agentId == id }.title)
+            } finally {
+                history.permanentlyDelete(id)
+            }
+            assertNull(history.tabTitle(id))
+        }
+    }
+
+    fun testManualTabRenameSurvivesReopenAndAutomaticUpdates() {
+        val manager = project.service<AgentToolWindowContentManager>()
+        val tabs = manager.getTabbedPane()
+        val history = project.service<AgentCheckpointHistoryService>()
+        val saved = history.getState()
+        val id = java.util.UUID.randomUUID().toString()
+        val session = manager.createNewAgentTab().getAgentSession()
+        var reopened: AgentSession? = null
+        try {
+            tabs.renameTab(tabs.selectedIndex, "Audit 1")
+            manager.setAgentId(session.sessionId, id)
+            manager.renameTab(session.sessionId, "Generated 1")
+            assertEquals("Audit 1", history.tabTitle(id))
+            tabs.renameTab(tabs.selectedIndex, "Review 202612171200")
+            assertEquals("Review 202612171200", history.tabTitle(id))
+            tabs.closeSession(session.sessionId)
+            val ref = ee.carlrobert.codegpt.agent.history.CheckpointRef(id, "fixture")
+            val row = AgentHistoryThreadSummary(id, ref, kotlin.time.Instant.fromEpochMilliseconds(1),
+                ee.carlrobert.codegpt.agent.history.ThreadStatus.COMPLETED, 1, "stale", "answer")
+            val restored = manager.openCheckpointConversation(row, Conversation(), ref,
+                ee.carlrobert.codegpt.agent.AgentProjectRuleSource.AGENTS).getAgentSession()
+            reopened = restored
+            manager.renameTab(restored.sessionId, "New task")
+            assertEquals("Review 202612171200", tabs.tryFindTabTitle(restored.sessionId).get())
+            val other = manager.createNewAgentTab().getAgentSession()
+            try {
+                manager.setAgentId(other.sessionId, id + "-other")
+                assertEquals(other.displayName, history.tabTitle(id + "-other"))
+                manager.renameTab(other.sessionId, "Plan 202612171200")
+                assertEquals("Plan 202612171200", tabs.tryFindTabTitle(other.sessionId).get())
+                assertEquals("Plan 202612171200", history.tabTitle(id + "-other"))
+            } finally {
+                tabs.closeSession(other.sessionId)
+            }
+        } finally {
+            tabs.closeSession(session.sessionId)
+            reopened?.let { tabs.closeSession(it.sessionId) }
+            history.loadState(saved)
+        }
+    }
+
+    fun testTemporaryAgentKeepsItsNameInMemoryOnly() {
+        val manager = project.service<AgentToolWindowContentManager>()
+        val tabs = manager.getTabbedPane()
+        val session = manager.createNewAgentTab(temporary = true).getAgentSession()
+        val id = requireNotNull(session.temporaryAgentId)
+        try {
+            manager.setAgentId(session.sessionId, id)
+            tabs.renameTab(tabs.selectedIndex, "Transient fixture")
+            manager.renameTab(session.sessionId, "New task")
+            assertEquals("Transient fixture", session.displayName)
+            assertNull(project.service<AgentCheckpointHistoryService>().tabTitle(id))
+        } finally {
+            tabs.closeSession(session.sessionId)
+        }
     }
 
     fun testCheckpointSummaryRefreshAndArchive() {
@@ -4483,12 +4584,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     private fun runParentFixture(
         approve: (String) -> Boolean = { error("Unexpected edit approval") },
         maxSteps: Int = 20,
+        goal: () -> String? = { null },
         respond: suspend (Int, Prompt) -> List<PromptMessage.Response>
     ): String {
         val session = "guard-fixture-" + java.util.UUID.randomUUID()
         val model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
             capabilities = emptyList(), contextLength = 16000)
         val events = object : AgentEvents {
+            override fun currentTaskGoal(): String? = goal()
             override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
         }
         val executor = object : PromptExecutor() {
@@ -4564,6 +4667,157 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally {
             entry.set(previous)
         }
+    }
+
+    fun testFollowUpRequestsBoundedTurnsOnly() {
+        val session = AgentSession("follow-up", Conversation())
+        assertThat(session.suggestionHistory()).isEmpty()
+        repeat(1000) { n ->
+            session.rememberAnswer("question-$n", "<think>private</think>answer-$n")
+        }
+        assertEquals(3, session.suggestionHistory().size)
+        val request = NextPrompt.request(session.suggestionHistory())
+        assertEquals(2, request.messages.size)
+        assertTrue(request.messages.first() is PromptMessage.System)
+        assertThat(request.messages.last().content).contains("question-997", "answer-998", "answer-999")
+            .doesNotContain("private", "question-996")
+        val capped = requireNotNull(NextPrompt.turn("a".repeat(5000), "b".repeat(5000)))
+        assertEquals(1200, capped.question.length)
+        assertEquals(4000, capped.answer.length)
+        assertNull(NextPrompt.turn("question", "<think>unfinished"))
+        assertThat(AgentSession("another", Conversation()).suggestionHistory()).isEmpty()
+    }
+
+    fun testFollowUpMenuPreservesChatAndAgentDrafts() {
+        val history = Conversation()
+        val chat = ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabPanel(project,
+            ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState(history))
+        val session = AgentSession("follow-up-test", Conversation())
+        val agent = AgentToolWindowTabPanel(project, session)
+        try {
+            history.addMessage(ee.carlrobert.codegpt.conversations.message.Message("chat", "chat result"))
+            session.rememberAnswer("agent", "agent result")
+            for ((component, expected) in listOf(chat.content to "chat result", agent to "agent result")) {
+                val input = settingsComponents(component).filterIsInstance<UserInputPanel>().single()
+                val button = settingsComponents(input).filterIsInstance<IconActionButton>()
+                    .single { it.getClientProperty("actionCode") == "SUGGEST_NEXT_PROMPT" }
+                assertTrue(button.isVisible)
+                assertEquals(expected, input.suggestionHistory!!.invoke().single().answer)
+                input.setStopEnabled(true)
+                assertFalse(button.isEnabled)
+                input.setStopEnabled(false)
+                assertTrue(button.isEnabled)
+                val menu = input.suggestionMenu(listOf("Review it", "Write a test", "Explain it")) { true }
+                assertEquals(3, menu.componentCount)
+                assertEquals("", input.currentPromptText())
+                (menu.getComponent(1) as javax.swing.JMenuItem).doClick(0)
+                assertEquals("Write a test", input.currentPromptText())
+                (menu.getComponent(0) as javax.swing.JMenuItem).doClick(0)
+                assertEquals("Write a test\n\nReview it", input.currentPromptText())
+                assertFalse(input.isStopActive())
+            }
+            assertEquals(1, history.messages.size)
+            assertTrue(session.conversation.messages.isEmpty())
+        } finally {
+            Disposer.dispose(chat)
+            Disposer.dispose(agent)
+        }
+    }
+
+    fun testFollowUpRejectsUnusableSuggestionsAndStaleResponse() {
+        assertEquals(listOf("Review this", "Test it", "Explain it", "Compare results"),
+            NextPrompt.parse("""<think>private</think>["Review this", "review THIS", null, "/run", "Test it", "Explain it", "Compare results", "Extra"]"""))
+        assertEquals(listOf("Review it", "Test it"), NextPrompt.parse("1. Review it\n2) Test it"))
+        assertTrue(NextPrompt.parse("""["unfinished"""").isEmpty())
+        assertTrue(NextPrompt.parse("""["/run", "<html>unsafe", "a\nb"]""").isEmpty())
+        assertTrue(NextPrompt.parse("not a list").isEmpty())
+        val agent = AgentToolWindowTabPanel(project, AgentSession("stale-follow-up", Conversation()))
+        try {
+            val input = settingsComponents(agent).filterIsInstance<UserInputPanel>().single()
+            input.setTextAndFocus("new draft")
+            val menu = input.suggestionMenu(listOf("Old suggestion")) { false }
+            (menu.getComponent(0) as javax.swing.JMenuItem).doClick(0)
+            assertEquals("new draft", input.currentPromptText())
+        } finally {
+            Disposer.dispose(agent)
+        }
+    }
+
+    fun testPinnedGoalSurvivesToolsAndClearsWithoutDuplicateHistory() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "sample.txt", "first\nsecond")
+        var pinned: String? = "GoalFixture"
+        val output = runParentFixture(goal = { pinned }) { turn, prompt ->
+            assertTrue(prompt.messages.first() is PromptMessage.System)
+            assertEquals(if (turn < 3) 1 else 0, prompt.messages.count { it.content.contains("GoalFixture") })
+            if (turn == 2) pinned = null
+            if (turn <= 2) listOf(PromptMessage.Tool.Call("page-$turn", "Read",
+                """{"file_path":"sample.txt","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
+            else listOf(PromptMessage.Assistant("Done", ResponseMetaInfo.Empty))
+        }
+        assertEquals("Done", output)
+    }
+
+    fun testTabCheckpointBoundsAndOneShotResume() {
+        val store = ChildCheckpoints()
+        val args = TaskTool.Args("Check", "Verify", "explore")
+        fun point() = ChildCheckpoint(args, null, "local", "fixture")
+        val checkpoint = point()
+        val read = PromptMessage.Tool.Call("r", "Read", "{}", ResponseMetaInfo.Empty)
+        val result = PromptMessage.Tool.Result("r", "Read", "seen", RequestMetaInfo.Empty)
+        checkpoint.record(listOf(read, PromptMessage.Tool.Result("wrong", "Read", "x", RequestMetaInfo.Empty)), 1)
+        checkpoint.record(listOf(read, PromptMessage.Tool.Result("r", "Read", "x".repeat(24001), RequestMetaInfo.Empty)), 1)
+        assertTrue(checkpoint.history().isEmpty())
+        repeat(10000) { checkpoint.record(listOf(read, result), 1) }
+        assertEquals(24, checkpoint.history().size)
+        assertEquals(9990, checkpoint.omitted)
+        repeat(1000) { store.store(point().apply { record(listOf(read, result), 1) }) }
+        store.store(checkpoint)
+        assertEquals(5, store.list().size)
+        val id = requireNotNull(store.prepare(checkpoint.key)?.id)
+        assertNull(store.claim("wrong", args))
+        assertEquals(checkpoint.history(), store.claim(id, args)?.history())
+        assertNull(store.claim(id, args))
+        val next = requireNotNull(store.prepare(checkpoint.key)?.id)
+        assertNull(store.claim(next, args.copy(prompt = "different")))
+        store.complete(checkpoint.key)
+        assertNull(store.prepare(checkpoint.key))
+        store.clear()
+        assertTrue(store.list().isEmpty())
+    }
+
+    fun testJavaCheckBoundariesAndDiagnostics() {
+        val plan = JavaCheckPlan(listOf("fixtures/Example.java"), "demo.Example", "sha256:" + "a".repeat(64))
+        val args = LocalJavaCheck.runArgs(plan, "fixture")
+        assertThat(args).contains("--network=none", "--read-only", "--pull=never", "--cap-drop=ALL",
+            "--user=65534:65534", "--memory=512m", "--security-opt=no-new-privileges")
+        assertTrue(args.none { it.contains("Example") || it.contains("--mount") || it == "-v" })
+        val source = "class Example {}"
+        assertThat(String(plan.payload(listOf(source.toByteArray())))).doesNotContain(source).contains("demo.Example")
+        val failure = LocalJavaCheck.describe(plan, 41,
+            "Example.java:42:3: compiler.err.expected: SECRET\nOther.java:11:1: compiler.err.unknown")
+        assertTrue(failure.failure)
+        assertThat(failure.summary).contains("Example.java:42 compiler.err.expected").doesNotContain("Other", "SECRET")
+        assertThat(LocalJavaCheck.describe(plan, 42, "SECRET (Example.java:2)").summary)
+            .contains("Test failed", "Example.java:2").doesNotContain("SECRET")
+        assertFalse(LocalJavaCheck.describe(plan, 124, "secret").failure)
+        assertThat(LocalJavaCheck.describe(plan, 0, "secret").summary).isEqualTo("Compilation and test passed.")
+    }
+
+    fun testJavaCheckRejectsUnsafeInputs() {
+        val image = "sha256:" + "b".repeat(64)
+        listOf("../Entry.java", "x/../../Entry.java", "/Entry.java", "Entry.java\nx", "-J.java",
+            "x;touch.java", "x\\Entry.java").forEach { unsafe ->
+            assertThatThrownBy { JavaCheckPlan(listOf(unsafe), "", image) }.isInstanceOf(IllegalArgumentException::class.java)
+        }
+        assertThatThrownBy { JavaCheckPlan(listOf("A.java", "src/A.java"), "", image) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JavaCheckPlan(listOf("A.java"), "A -cp .", image) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JavaCheckPlan(listOf("A.java"), "", "latest") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        val plan = JavaCheckPlan(listOf("A.java"), "", image)
+        assertThatThrownBy { plan.payload(listOf(ByteArray(524289))) }.isInstanceOf(IllegalArgumentException::class.java)
     }
 
     fun testParentLongProductiveRunStopsBeforeHardLimit() {
@@ -4719,6 +4973,55 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }
         }
         assertEquals("Known file checked. Lookup unresolved.", output)
+    }
+
+    fun testParentRecoversAfterFreshSearchEvidence() {
+        addSearchFile(useSearchContentRoot(), "fresh-evidence/evidence.txt", "fixture-hit")
+        fun lookup(id: String, term: String = "widget") = searchCall(id, term, directory = "fresh-evidence")
+        val output = runParentFixture(maxSteps = 40) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1, 2 -> listOf(lookup("a-$turn"), lookup("b-$turn", "absent"))
+                3, 4 -> listOf(lookup("repeat-$turn"))
+                5 -> {
+                    assertEquals(2, results.count { it.content.contains("Skipped") })
+                    listOf(lookup("useful", "fixture-hit"))
+                }
+                6 -> {
+                    assertThat(results.last().content).contains("Total matches: 1")
+                    listOf(lookup("different", "absent"))
+                }
+                7 -> {
+                    assertThat(results.last().content).contains("Skipped")
+                    listOf(PromptMessage.Assistant("Other work completed", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        assertEquals("Other work completed", output)
+    }
+
+    fun testParentRecoversAfterUsefulReadButNotReplayedRead() {
+        addSearchFile(useSearchContentRoot(), "read-progress/known.txt", "private fixture")
+        fun lookup(id: String, term: String) = searchCall(id, term, directory = "read-progress")
+        val output = runParentFixture(maxSteps = 40) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1, 2 -> listOf("one", "two", "three").map { lookup("$it-$turn", it) }
+                3, 4 -> listOf(lookup("a-$turn", "one"))
+                5, 8 -> listOf(PromptMessage.Tool.Call("r-$turn", "Read",
+                    """{"file_path":"read-progress/known.txt"}""", ResponseMetaInfo.Empty))
+                6, 7 -> listOf(lookup("b-$turn", "two"))
+                9 -> {
+                    assertEquals(4, results.count { it.content.contains("Skipped") })
+                    listOf(lookup("c", "three"))
+                }
+                else -> error("Repeated reads must not refresh the allowance")
+            }
+        }
+        assertThat(output).startsWith("Incomplete: repeated searches").doesNotContain("private fixture", "read-progress")
     }
 
     fun testParentBoundsRecoveryAcrossInterleavedBatchesWithoutDumpingEvidence() {

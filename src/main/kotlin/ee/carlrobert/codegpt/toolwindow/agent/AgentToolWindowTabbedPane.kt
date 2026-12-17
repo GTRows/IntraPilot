@@ -25,24 +25,7 @@ import javax.swing.*
 
 class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), Disposable {
 
-    private val activeTabMapping = TreeMap<String, AgentToolWindowTabPanel>(
-        Comparator { o1, o2 ->
-            val nums1 = o1.replace("\\D".toRegex(), "")
-            val nums2 = o2.replace("\\D".toRegex(), "")
-
-            if (nums1.isNotEmpty() && nums2.isNotEmpty()) {
-                val n1 = nums1.toInt()
-                val n2 = nums2.toInt()
-                n1.compareTo(n2)
-            } else {
-                when {
-                    nums1.isNotEmpty() -> -1
-                    nums2.isNotEmpty() -> 1
-                    else -> o1.compareTo(o2, ignoreCase = true)
-                }
-            }
-        }
-    )
+    private val activeTabMapping = linkedMapOf<String, AgentToolWindowTabPanel>()
 
     private var isTabActive = true
     private var onTabsOpened: () -> Unit = {}
@@ -145,19 +128,8 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
 
     fun addNewTab(toolWindowPanel: AgentToolWindowTabPanel, select: Boolean) {
         val wasEmpty = activeTabMapping.isEmpty()
-        val tabIndices = activeTabMapping.keys.toTypedArray()
         var nextNumber = 0
-
-        for (title in tabIndices) {
-            if (title.matches("Agent \\d+".toRegex())) {
-                val tabNum = title.replace("\\D+".toRegex(), "").toInt()
-                if (tabNum - 1 == nextNumber) {
-                    nextNumber++
-                } else {
-                    break
-                }
-            }
-        }
+        while (activeTabMapping.containsKey("Agent ${nextNumber + 1}")) nextNumber++
 
         val title = getTitle(toolWindowPanel, nextNumber)
         val sessionId = toolWindowPanel.getSessionId()
@@ -252,7 +224,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         selectSession(sessionId)
     }
 
-    fun renameTab(tabIndex: Int, newName: String) {
+    fun renameTab(tabIndex: Int, newName: String, manual: Boolean = true) {
         if (tabIndex !in 0..<tabCount) {
             return
         }
@@ -260,7 +232,11 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         val oldTitle = getTitleAt(tabIndex)
         val panel = activeTabMapping[oldTitle] ?: return
 
-        val uniqueName = ensureUniqueName(newName, oldTitle)
+        val session = panel.getAgentSession()
+        if (!manual && session.manuallyNamed) return
+        val name = newName.trim()
+        if (name.isBlank() || name.any { it.isISOControl() } || name.startsWith("<html", true)) return
+        val uniqueName = ensureUniqueName(name, oldTitle)
 
         setTitleAt(tabIndex, uniqueName)
 
@@ -276,7 +252,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         activeTabMapping.remove(oldTitle)
         activeTabMapping[uniqueName] = panel
 
-        panel.getAgentSession().displayName = uniqueName
+        project.service<AgentToolWindowContentManager>().updateTitle(session, uniqueName, manual)
 
         applyIconForSession(sessionId)
     }
@@ -357,7 +333,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
             if (inputString.length > maxNameLength) {
                 return false
             }
-            return !inputString.contains("\n") && !inputString.contains("\t")
+            return inputString.none { it.isISOControl() } && !inputString.trim().startsWith("<html", true)
         }
 
         override fun canClose(inputString: String?): Boolean {
@@ -473,6 +449,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         val title = getTitleAt(index)
         val id = next.getSessionId()
         next.getAgentSession().displayName = title
+        next.getAgentSession().manuallyNamed = old.getAgentSession().manuallyNamed
         Disposer.register(this, next)
         activeTabMapping[title] = next
         sessionStates.remove(old.getSessionId())
