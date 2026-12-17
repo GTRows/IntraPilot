@@ -718,6 +718,7 @@ class SkillsTest : BasePlatformTestCase() {
     private fun runReview(
         general: Boolean = false,
         names: Set<String> = reviewTools,
+        checkpoint: ChildCheckpoint? = null,
         approve: (suspend (String, String) -> Boolean)? = null,
         run: suspend (GraphAIAgent<String, String>) -> String = { it.run("Review the entry point.") },
         respond: suspend (Int, Prompt, List<ToolDescriptor>) -> List<Message.Response>
@@ -743,7 +744,8 @@ class SkillsTest : BasePlatformTestCase() {
                 SubagentTool.parse(names), executor, fixtureModel(), null, HookManager(project))
         } else {
             factory.invoke(AgentFactory, project, session, "Impact review", "Check the entry point.",
-                names, approve, install, executor, fixtureModel(), null, HookManager(project))
+                names, approve, install, executor, fixtureModel(), null,
+                HookManager(project).apply { childCheckpoint = checkpoint })
         } as GraphAIAgent<String, String>
         try {
             return runBlocking { withTimeout(10_000) { run(child) } }
@@ -878,6 +880,36 @@ class SkillsTest : BasePlatformTestCase() {
             .doesNotContain("Book.txt", "PRIVATE_", requireNotNull(project.basePath))
     }
 
+    fun testResumedChildRetainsResultsWithoutReplayingWrites() {
+        val point = ChildCheckpoint(TaskTool.Args("Notes", "Write report", "custom"), null, "one", "fixture")
+        var approvals = 0
+        fun run(checkpoint: ChildCheckpoint, resume: Boolean) = runReview(
+            names = reviewTools + "write", checkpoint = checkpoint, approve = { _, _ -> approvals++; true },
+            run = { child ->
+                com.intellij.testFramework.PlatformTestUtil.waitForFuture(java.util.concurrent.CompletableFuture.supplyAsync {
+                    runBlocking { withTimeout(8_000) { child.run(point.args.prompt) } }
+                })
+            }
+        ) { turn, prompt, _ ->
+            val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+            assertEquals((if (resume) 1 else 0) + turn - 1, results.size)
+            if (turn == 1) {
+                if (resume) assertThat(prompt.messages.last().content).contains("Resume the original task")
+                listOf(Message.Tool.Call("write-$resume", "Write",
+                    """{"file_path":"Report.md","content":"Verified result"}""", ResponseMetaInfo.Empty))
+            } else {
+                if (resume) assertThat(results.last().content).contains("Skipped duplicate")
+                listOf(Message.Assistant(if (resume) "Checked" else "Incomplete: paused", ResponseMetaInfo.Empty))
+            }
+        }
+        assertEquals("Incomplete: paused", run(point, false))
+        assertEquals(2, point.history().size)
+        assertEquals("Checked", run(point.fork(), true))
+        assertEquals(1, approvals)
+        assertEquals("Verified result", File(requireNotNull(project.basePath), "Report.md").readText())
+    }
+
     fun testWritableChildHonorsRejectionAndSkipsRepeatedApprovedWrite() {
         val file = File(requireNotNull(project.basePath), "Report.md")
         var approvals = 0
@@ -973,6 +1005,43 @@ class SkillsTest : BasePlatformTestCase() {
             assertEquals(5, turns)
             if (continueWork) assertEquals("Verified", output)
             else assertThat(output).startsWith("Incomplete:").doesNotContain("example.jsp", "includes", "PrivateFixture", root.path)
+        }
+    }
+
+    fun testWritableChildCanMoveOnAfterTimeoutAndNewEvidence() {
+        val root = File(requireNotNull(project.basePath))
+        File(root, "webapp").mkdirs()
+        File(root, "Entry.java").writeText("class Entry {}")
+        fun query(id: String, term: String) = Message.Tool.Call(id, "IntelliJSearch",
+            """{"pattern":"$term","scope":"directory","path":"webapp","mode":"text"}""", ResponseMetaInfo.Empty)
+        com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+            val output = runReview(names = setOf("read", "intellijsearch", "edit", "write", "exit"),
+                run = { child ->
+                    com.intellij.testFramework.PlatformTestUtil.waitForFuture(java.util.concurrent.CompletableFuture.supplyAsync {
+                        runBlocking { withTimeout(20_000) { child.run("Inspect the synthetic entry.") } }
+                    })
+                }) { turn, prompt, _ ->
+                val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
+                assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
+                when (turn) {
+                    1 -> listOf(query("a", "first"), query("b", "other"))
+                    2, 3 -> listOf(query("a-$turn", "first"))
+                    4 -> {
+                        assertEquals(2, results.count { it.content.contains("Skipped") })
+                        listOf(reviewRead(turn))
+                    }
+                    5 -> {
+                        assertThat(results.last().content).contains("class Entry")
+                        listOf(query("b-2", "other"))
+                    }
+                    6 -> {
+                        assertThat(results.last().content).contains("Skipped", "unknown")
+                        listOf(Message.Assistant("Entry checked", ResponseMetaInfo.Empty))
+                    }
+                    else -> error("Unexpected retry")
+                }
+            }
+            assertEquals("Entry checked", output)
         }
     }
 

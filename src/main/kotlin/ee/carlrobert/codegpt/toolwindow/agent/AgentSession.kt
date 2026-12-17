@@ -31,9 +31,21 @@ data class AgentSession(
         require(mode != AgentRunMode.PLAN || conversation.isTemporary) { "Plan sessions must use temporary history" }
     }
 
+    internal var manuallyNamed = false
     @Volatile internal var recentTurns = 2
     @Volatile internal var compactReason = "No compaction in this tab."
     @Volatile internal var pinnedContext: String? = null
+    @Volatile private var recentAnswers: List<ee.carlrobert.codegpt.agent.NextPrompt.Turn>? = null
+
+    internal fun suggestionHistory() = recentAnswers ?: ee.carlrobert.codegpt.agent.NextPrompt.history(conversation)
+
+    internal fun rememberAnswer(question: String, answer: String) {
+        val turn = ee.carlrobert.codegpt.agent.NextPrompt.turn(question, answer) ?: return
+        recentAnswers = suggestionHistory().takeLast(2) + turn
+    }
+
+    @Volatile internal var taskGoal: String? = null
+    internal val childCheckpoints = ee.carlrobert.codegpt.agent.ChildCheckpoints()
     internal val modelChoice = SessionModelChoice()
 
     internal val temporaryCheckpointStorage =

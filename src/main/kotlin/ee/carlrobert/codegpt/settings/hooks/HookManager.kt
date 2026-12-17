@@ -14,6 +14,7 @@ class HookManager(
     internal val agentEvents: ee.carlrobert.codegpt.agent.AgentEvents? = null
 ) {
     private val logger = LoggerFactory.getLogger(HookManager::class.java)
+    internal var childCheckpoint: ee.carlrobert.codegpt.agent.ChildCheckpoint? = null
     private val loopCounts = ConcurrentHashMap<String, AtomicInteger>()
 
     suspend fun executeHooksForEvent(

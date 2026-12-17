@@ -17,6 +17,7 @@ import ai.koog.serialization.JSONObject
 import ee.carlrobert.codegpt.agent.ToolRunProgress
 import ee.carlrobert.codegpt.agent.ToolSpecs
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import ee.carlrobert.codegpt.agent.tools.ReadTool
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import ai.koog.agents.core.environment.result
@@ -33,6 +34,8 @@ import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.agent.AgentEvents
@@ -112,6 +115,20 @@ internal class SingleRunStrategyProvider(
                     }
                     val input = message.promptText(project)
                     appendPrompt { user(input) }
+                    message.resumeChild?.let { key ->
+                        val active = project.service<AgentToolWindowContentManager>().getSession(sessionId)
+                        val call = active?.takeIf { it.mode == ee.carlrobert.codegpt.agent.AgentRunMode.BUILD }
+                            ?.childCheckpoints?.prepare(key)
+                        if (call == null) {
+                            val stop = Message.Assistant("Checkpoint expired. No child was started.",
+                                ai.koog.prompt.message.ResponseMetaInfo.Empty)
+                            appendPrompt { message(stop) }
+                            if (stream) events.onTextReceived(stop.content)
+                            return@writeSession listOf(stop)
+                        }
+                        appendPrompt { message(call) }
+                        return@writeSession listOf(call)
+                    }
                     linkReader?.prepare(message.submittedLinks)?.let { call ->
                         appendPrompt { message(call) }
                         return@writeSession listOf(call)
@@ -266,7 +283,16 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     searches: ParentSearchProgress,
     finalOnly: Message.Assistant? = null
 ): List<Message.Response> {
-    val modelResponses = discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
+    val original = prompt
+    val goal = events.currentTaskGoal()
+    val requestMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
+    val pinned = requestMessages !== original.messages
+    if (pinned) rewritePrompt { original.copy(messages = requestMessages) }
+    val modelResponses = try {
+        discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
+    } finally {
+        if (pinned) rewritePrompt { original }
+    }
     currentCoroutineContext().ensureActive()
     val limited = if (finalOnly != null && modelResponses.any { it is Message.Tool.Call && it.tool != ExitTool.name }) {
         listOf(finalOnly)
@@ -282,7 +308,8 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
             events.onTextReceived(separator + finalText)
         }
     }
-    publishUsageAndCredits(prompt, tokenizer, events, sessionId, provider, response)
+    val counted = if (pinned) prompt.copy(messages = requestMessages + response) else prompt
+    publishUsageAndCredits(counted, tokenizer, events, sessionId, provider, response)
     return response
 }
 
@@ -307,10 +334,20 @@ internal fun searchKey(call: Message.Tool.Call): IntelliJSearchTool.Args? {
 internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 0 }) {
     private val previous = linkedMapOf<IntelliJSearchTool.Args, String>()
     private val repeated = mutableSetOf<IntelliJSearchTool.Args>()
-    private var recoveries = 0
+    private val evidence = mutableSetOf<String>()
+    private val recoveryQueries = mutableListOf<IntelliJSearchTool.Args>()
+    private var stalled = 0
+
+    private fun noteEvidence(content: String) {
+        if (content.isBlank() || evidence.size >= 128) return
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray())
+        if (evidence.add(java.util.HexFormat.of().formatHex(key))) stalled = 0
+    }
 
     fun reset() {
-        recoveries = 0
+        stalled = 0
+        recoveryQueries.clear()
+        evidence.clear()
         clearResults()
     }
 
@@ -331,6 +368,11 @@ internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 
         }
         for ((call, result) in calls.zip(results)) {
             if (call.id != result.id || result.resultKind !is ToolResultKind.Success) continue
+            if (call.tool == ReadTool.NAME) {
+                val read = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) } as? ReadTool.Result.Success
+                if (read != null && read.lineCount > 0) noteEvidence(read.filePath + "\n" + read.content)
+                continue
+            }
             val request = searchKey(call) ?: continue
             val decoded = result.result?.let {
                 ToolSpecs.decodeResultOrNull(call.tool, it) as? IntelliJSearchTool.Result
@@ -349,6 +391,9 @@ internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 
                 timeout -> IntelliJSearchTool.TIMEOUT_MESSAGE
                 empty -> "0"
                 else -> result.content.substringAfter("\nTotal matches: ", result.content)
+            }
+            if (decoded?.status == IntelliJSearchTool.Status.COMPLETE && (decoded.totalMatches ?: 0) > 0) {
+                noteEvidence(decoded.output)
             }
             if (previous.size >= 64 && query !in previous) {
                 val oldest = previous.keys.first()
@@ -384,15 +429,21 @@ internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 
         if (selected.size == responses.size) return responses
         if (selected.any { it is Message.Tool.Call }) return selected
         // Keep one call ID for a paired skip result, without executing the search again.
-        val blocked = responses.filterIsInstance<Message.Tool.Call>().first()
-        if (recoveries < 2) {
-            recoveries++
-            return listOf(blocked)
+        val blocked = responses.filterIsInstance<Message.Tool.Call>()
+        // New evidence renews the consecutive allowance, never the per-query or overall bounds.
+        if (stalled < 2 && recoveryQueries.size < 6) {
+            for (call in blocked) {
+                val key = lookupKey(call) ?: continue
+                if (recoveryQueries.count { it == key } >= 2) continue
+                stalled++
+                recoveryQueries.add(key)
+                return listOf(call)
+            }
         }
         return listOf(Message.Assistant(
             "Incomplete: repeated searches made no progress. Some tasks may remain unfinished. " +
                 "Confirmed file changes: ${confirmedChanges()}. Do not replay changes.",
-            blocked.metaInfo
+            blocked.first().metaInfo
         ))
     }
 }

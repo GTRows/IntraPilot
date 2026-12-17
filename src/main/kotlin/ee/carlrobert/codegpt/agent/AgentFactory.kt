@@ -167,7 +167,7 @@ object AgentFactory {
 
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, selected),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selected),
             agentConfig = AIAgentConfig(
                 prompt = prompt("manual-agent") {
                     system(
@@ -291,7 +291,7 @@ object AgentFactory {
         val selectedTools = toolOverrides ?: SubagentTool.entries.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, selectedTools),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("general-agent") {
                     system(
@@ -369,7 +369,7 @@ object AgentFactory {
         val selectedTools = (toolOverrides ?: SubagentTool.readOnly.toSet()).filterNot { it.isWrite }.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, selectedTools),
+            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("explore-agent") {
                     system(
@@ -440,14 +440,22 @@ object AgentFactory {
     private fun singleRunWithParallelAbility(
         executor: PromptExecutor,
         tokenCounter: AtomicLong?,
+        checkpoint: ChildCheckpoint?,
         selectedTools: Set<SubagentTool>
     ) = strategy<String, String>("subagent_single_run_sequential") {
         val explore = if (selectedTools.isReadOnly()) ExploreBudget() else null
         var progress: ToolRunProgress? = null
         val nodeCallLLM by node<String, List<Message.Response>> { input ->
-            if (explore == null) progress = ToolRunProgress()
+            if (explore == null) progress = ToolRunProgress(checkpoint?.mutations ?: linkedMapOf())
             llm.writeSession {
-                appendPrompt { user(input) }
+                val history = checkpoint?.history().orEmpty()
+                appendPrompt {
+                    user(input)
+                    if (history.isNotEmpty()) {
+                        history.forEach { message(it) }
+                        user(checkNotNull(checkpoint).reminder())
+                    }
+                }
                 val responses =
                     requestResponses(
                         executor,
@@ -472,6 +480,7 @@ object AgentFactory {
                 appendPrompt {
                     bounded.forEach { tool { result(it) } }
                 }
+                checkpoint?.record(prompt.messages, bounded.size)
                 if (stop != null) {
                     currentCoroutineContext().ensureActive()
                     appendPrompt { message(stop) }

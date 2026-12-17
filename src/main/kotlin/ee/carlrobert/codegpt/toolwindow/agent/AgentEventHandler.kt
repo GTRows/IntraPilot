@@ -768,6 +768,9 @@ class AgentEventHandler(
         }
     }
 
+    override fun currentTaskGoal(): String? =
+        project.service<AgentToolWindowContentManager>().getSession(sessionId)?.taskGoal
+
     override fun onTokenUsageAvailable(tokenUsage: Long) {
         onUsageAvailable(AgentUsageEvent(usedTokens = tokenUsage))
     }

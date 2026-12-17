@@ -151,9 +151,8 @@ internal class ExploreBudget {
     }
 }
 
-internal class ToolRunProgress {
+internal class ToolRunProgress(private val applied: MutableMap<String, String> = linkedMapOf()) {
     private val seen = linkedSetOf<String>()
-    private val applied = mutableMapOf<String, String>()
     private val mismatches = mutableMapOf<Pair<String, String>, EditTool.Issue>()
     private val skippedEdits = mutableSetOf<Pair<String, String>>()
     private var repeatedEdit: EditTool.Issue? = null
@@ -257,6 +256,7 @@ internal class ToolRunProgress {
                         }
                         is EditTool.Result.Success, is WriteTool.Result.Success -> {
                             applied[key.first] = key.second
+                            if (applied.size > 512) applied.remove(applied.keys.first())
                             confirmedChanges++
                             newInput()
                             progress = true

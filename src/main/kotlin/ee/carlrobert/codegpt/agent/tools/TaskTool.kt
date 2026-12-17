@@ -249,9 +249,20 @@ class TaskTool(
         parentId: String,
         totalTokenCounter: AtomicLong
     ): String {
+        val points = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.childCheckpoints
+        val selection = resolvedRuntime.selection
+        val checkpoint = if (parentId.startsWith(ChildCheckpoints.PREFIX)) {
+            val saved = points?.claim(parentId, args)
+            if (saved == null || saved.profile != configuredSubagent ||
+                saved.selection != selection.selectionId || saved.model != selection.modelId) {
+                return "Error: Child checkpoint expired or profile or model changed. No tools ran. Do not retry."
+            }
+            saved
+        } else ChildCheckpoint(args, configuredSubagent, selection.selectionId, selection.modelId)
         trackingEvents.onSubAgentStarted(parentId)
         val toolCallBridge = SubagentToolCallBridge(trackingEvents, parentId, sessionId)
         val agent = createNativeSubagent(
+            childHooks = HookManager(project, trackingEvents).apply { childCheckpoint = checkpoint },
             args = args,
             configuredSubagent = configuredSubagent,
             resolvedRuntime = resolvedRuntime,
@@ -261,7 +272,14 @@ class TaskTool(
         )
         toolCallBridge.setToolRegistry((agent as? GraphAIAgent<*, *>)?.toolRegistry)
         return try {
-            normalizeSubagentOutput(agent.run(args.prompt), args.subagentType)
+            val response = normalizeSubagentOutput(agent.run(args.prompt), args.subagentType)
+            if (response.startsWith("Incomplete:") || response.startsWith("Error:")) {
+                points?.store(checkpoint)
+            } else points?.complete(checkpoint.key)
+            response
+        } catch (failure: Exception) {
+            points?.store(checkpoint)
+            throw failure
         } finally {
             withContext(NonCancellable) { agent.close() }
         }
@@ -269,6 +287,7 @@ class TaskTool(
 
 
     private fun createNativeSubagent(
+        childHooks: HookManager,
         args: Args,
         configuredSubagent: ProxyAISubagent?,
         resolvedRuntime: ResolvedSubagentRuntime.Native,
@@ -292,7 +311,7 @@ class TaskTool(
                 onAgentToolCallStarting = toolCallBridge::onToolCallStarting,
                 onAgentToolCallCompleted = toolCallBridge::onToolCallCompleted,
                 tokenCounter = totalTokenCounter,
-                hookManager = HookManager(project, trackingEvents)
+                hookManager = childHooks
             )
         } else {
             val agentType = AgentType.fromString(args.subagentType)
@@ -309,7 +328,7 @@ class TaskTool(
                 tokenCounter = totalTokenCounter,
                 extraBehavior = builtInConfig?.objective?.takeIf { it.isNotBlank() },
                 toolOverrides = builtInConfig?.let { SubagentTool.parse(it.tools) },
-                hookManager = HookManager(project, trackingEvents)
+                hookManager = childHooks
             )
         }
     }

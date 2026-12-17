@@ -9,6 +9,7 @@ import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest
 import java.util.UUID
 
 interface AgentEvents {
+    fun currentTaskGoal(): String? = null
     fun onTextReceived(text: String) {}
     fun onThinkingReceived(text: String) {}
     fun onThinkingDelta(text: String) {}

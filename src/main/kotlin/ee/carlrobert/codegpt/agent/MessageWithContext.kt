@@ -26,5 +26,8 @@ class MessageWithContext(
     internal var steer = false
 
     @Transient
+    internal var resumeChild: UUID? = null
+
+    @Transient
     internal var submittedLinks: List<ee.carlrobert.codegpt.integrations.IntegrationLink> = emptyList()
 }
