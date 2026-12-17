@@ -22,16 +22,15 @@ import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointTurnSequencer
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
-import ee.carlrobert.codegpt.agent.rollback.ChangeKind
-import ee.carlrobert.codegpt.agent.rollback.FileChange
-import ee.carlrobert.codegpt.agent.rollback.RollbackResult
-import ee.carlrobert.codegpt.agent.rollback.RollbackService
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.toolwindow.chat.editor.actions.CopyAction
 import ee.carlrobert.codegpt.util.StringUtil.stripThinkingBlocks
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import com.intellij.openapi.application.EDT
 import kotlinx.serialization.json.*
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -64,10 +63,9 @@ internal class AgentSessionTimelineController(
     private val applySeededSessionState: (Conversation, List<PromptMessage>) -> Unit,
     private val onAfterRollbackRefresh: () -> Unit
 ) : Disposable {
-    private val rollbackService = RollbackService.getInstance(project)
     private val historyService = project.service<AgentCheckpointHistoryService>()
     private val historicalRollbackSupport =
-        AgentSessionTimelineHistoricalRollbackSupport(project, historyService, agentJson)
+        AgentSessionTimelineHistoricalRollbackSupport(project, agentSession)
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
 
     private var sessionTimelinePointsCache: List<RunTimelinePoint>? = null
@@ -242,13 +240,8 @@ internal class AgentSessionTimelineController(
                     return@runInEdt
                 }
 
-                val seededConversation = payload.conversation.apply { isTemporary = agentSession.conversation.isTemporary }
-                val newSession = AgentSession(
-                    sessionId = UUID.randomUUID().toString(),
-                    conversation = seededConversation,
-                    seededMessageHistory = payload.messageHistory,
-                    ruleSource = agentSession.ruleSource
-                )
+                if (project.isDisposed || !backgroundScope.isActive) return@runInEdt
+                val newSession = agentSession.fork(project, payload.conversation, payload.messageHistory)
                 project.service<AgentToolWindowContentManager>()
                     .createNewAgentTab(newSession, select = true)
             }
@@ -696,6 +689,9 @@ internal class AgentSessionTimelineController(
 
                     val viewButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply {
                         isOpaque = false
+                        add(JButton("Compare turns...").apply {
+                            addActionListener { compareTurns(points) }
+                        })
                         add(closeBtn)
                         add(editBtn)
                     }
@@ -774,13 +770,8 @@ internal class AgentSessionTimelineController(
             }
 
             runInEdt {
-                val seededConversation = payload.conversation.apply { isTemporary = agentSession.conversation.isTemporary }
-                val newSession = AgentSession(
-                    sessionId = UUID.randomUUID().toString(),
-                    conversation = seededConversation,
-                    seededMessageHistory = payload.messageHistory,
-                    ruleSource = agentSession.ruleSource
-                )
+                if (project.isDisposed || !backgroundScope.isActive) return@runInEdt
+                val newSession = agentSession.fork(project, payload.conversation, payload.messageHistory)
                 project.service<AgentToolWindowContentManager>()
                     .createNewAgentTab(newSession, select = true)
             }
@@ -920,211 +911,104 @@ internal class AgentSessionTimelineController(
         }
     }
 
-    private fun canRollbackTimelinePoint(point: RunTimelinePoint): Boolean {
-        val runState = runStateForTimelinePoint(point)
-        if (runState != null && runState.rollbackRunId.isNotBlank()) {
-            if (rollbackService.getRunSnapshot(runState.rollbackRunId)?.changes?.isNotEmpty() == true) {
-                return true
+    private fun canRollbackTimelinePoint(point: RunTimelinePoint): Boolean =
+        point.kind == TimelinePointKind.USER && point.checkpointRef != null &&
+            point.nonSystemMessageCount != null && point.runIndex > 0 && historicalRollbackSupport.idle()
+
+    private fun runStateForTimelinePoint(point: RunTimelinePoint): AgentTimelineRunState? =
+        runStateForRunIndex(point.runIndex.coerceAtLeast(1))
+
+    private fun compareTurns(points: List<RunTimelinePoint>) {
+        val count = points.maxOfOrNull { it.runIndex } ?: return
+        if (count < 1 || !historicalRollbackSupport.idle()) return
+        val first = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(1, 1, count, 1))
+        val last = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(count, 1, count, 1))
+        val picker = object : DialogWrapper(project) {
+            init {
+                title = "Compare Recorded Changes"
+                setOKButtonText("Compare")
+                init()
+            }
+            override fun createCenterPanel() = JPanel().apply {
+                add(JBLabel("From turn"))
+                add(first)
+                add(JBLabel("through"))
+                add(last)
             }
         }
-        return point.checkpointRef != null && point.nonSystemMessageCount != null
+        if (!picker.showAndGet()) return
+        val range = (first.value as Int)..(last.value as Int)
+        val point = points.firstOrNull { it.runIndex == range.first && it.kind == TimelinePointKind.USER } ?: return
+        reviewTurns(point, range, false)
     }
 
-    private fun runStateForTimelinePoint(point: RunTimelinePoint): AgentTimelineRunState? {
-        val runNumber = if (point.runIndex <= 0) 1 else point.runIndex
-        return runStateForRunIndex(runNumber)
+    private fun rollbackToTimelinePoint(point: RunTimelinePoint, selectedLabel: String) {
+        if (!canRollbackTimelinePoint(point)) return
+        val end = sessionTimelinePointsCache?.maxOfOrNull { it.runIndex } ?: return
+        reviewTurns(point, point.runIndex..end, true)
     }
 
-    private fun rollbackToTimelinePoint(
-        point: RunTimelinePoint,
-        selectedLabel: String,
-        onCompleted: (Boolean) -> Unit = {}
-    ) {
-        val runState = runStateForTimelinePoint(point)
-        val rollbackRunId = runState?.rollbackRunId?.takeIf { it.isNotBlank() }
-        if (rollbackRunId != null) {
-            val snapshot = rollbackService.getRunSnapshot(rollbackRunId)
-            val displayableChanges = snapshot?.changes
-                ?.filter { rollbackService.isDisplayable(it.path) }
-                .orEmpty()
-            if (displayableChanges.isNotEmpty()) {
-                val confirm = Messages.showYesNoDialog(
-                    project,
-                    buildRollbackConfirmationText(selectedLabel, displayableChanges),
-                    "Rollback",
-                    "Rollback",
-                    "Cancel",
-                    AllIcons.General.WarningDialog
-                )
-                if (confirm != Messages.YES) return
-
-                launchBackground {
-                    val result = rollbackService.rollbackRun(rollbackRunId)
-                    runInEdt {
-                        when (result) {
-                            is RollbackResult.Success -> {
-                                if (point.checkpointRef != null && point.nonSystemMessageCount != null) {
-                                    syncCurrentSessionViewToTimelinePoint(point, onCompleted)
-                                } else {
-                                    onAfterRollbackRefresh()
-                                    onCompleted(true)
-                                }
-                            }
-
-                            is RollbackResult.Failure -> {
-                                onCompleted(false)
-                                Messages.showErrorDialog(project, result.message, "Rollback Failed")
-                            }
-                        }
-                    }
-                }
-                return
-            }
-        }
-
-        val checkpointRef = point.checkpointRef
-        if (checkpointRef == null || point.nonSystemMessageCount == null) {
-            Messages.showErrorDialog(
-                project,
-                "Rollback is not available for the selected entry.",
-                "Rollback"
-            )
-            onCompleted(false)
+    private fun reviewTurns(point: RunTimelinePoint, range: IntRange, rewind: Boolean) {
+        val ref = point.checkpointRef ?: return
+        val support = historicalRollbackSupport
+        if (range.isEmpty() || range.count() > 100) {
+            Messages.showWarningDialog(project, "Choose between one and 100 consecutive turns.", "Agent Timeline")
             return
         }
-
+        val original = conversation.messages.map { it.id }
+        val cards = range.associateWith { runStateForRunIndex(it) }
+        fun unchanged() = support.idle() && conversation.messages.map { it.id } == original &&
+            resolveTimelineAgentId() == ref.agentId && cards.all { (index, card) ->
+                card?.rollbackRunId == runStateForRunIndex(index)?.rollbackRunId
+            }
         launchBackground {
-            val operations = historicalRollbackSupport.collectOperations(point)
-            runInEdt {
-                if (operations.isEmpty()) {
-                    val confirm = Messages.showYesNoDialog(
-                        project,
-                        """
-                            This will rewind the current session to:
-                            $selectedLabel
-
-                            Continue?
-                        """.trimIndent(),
-                        "Rollback",
-                        "Rollback",
-                        "Cancel",
-                        AllIcons.General.WarningDialog
-                    )
-                    if (confirm != Messages.YES) {
-                        onCompleted(false)
-                        return@runInEdt
-                    }
-                    syncCurrentSessionViewToTimelinePoint(point, onCompleted)
-                    return@runInEdt
-                }
-
-                val confirm = Messages.showYesNoDialog(
-                    project,
-                    historicalRollbackSupport.buildConfirmationText(selectedLabel, operations),
-                    "Rollback",
-                    "Rollback",
-                    "Cancel",
-                    AllIcons.General.WarningDialog
-                )
-                if (confirm != Messages.YES) {
-                    onCompleted(false)
-                    return@runInEdt
-                }
-
-                launchBackground {
-                    val errors = historicalRollbackSupport.applyOperations(operations)
-                    runInEdt {
-                        syncCurrentSessionViewToTimelinePoint(point, onCompleted)
-                        if (errors.isNotEmpty()) {
-                            val details = errors.take(10).joinToString(separator = "\n")
-                            val suffix =
-                                if (errors.size > 10) "\n...and ${errors.size - 10} more error(s)." else ""
-                            Messages.showErrorDialog(project, "$details$suffix", "Rollback Failed")
-                        }
-                    }
+            val checkpoint = historyService.loadCheckpoint(ref)
+            if (checkpoint == null || loadTimelineCheckpoints(ref.agentId).lastOrNull()?.checkpointId != ref.checkpointId) {
+                runInEdt { Messages.showWarningDialog(project, "Reopen the timeline. The checkpoint changed.", "Agent Timeline") }
+                return@launchBackground
+            }
+            val turns = AgentCheckpointTurnSequencer.toVisibleTurns(checkpoint.messageHistory,
+                loadProjectInstructions(project.basePath, agentSession.ruleSource), true)
+            if (range.last > turns.size || rewind && range.last != turns.size ||
+                turns[range.first - 1].userNonSystemMessageCount != point.nonSystemMessageCount) return@launchBackground
+            val recorded = cards.mapNotNull { (index, card) ->
+                if (card == null || card.rollbackRunId.isBlank() ||
+                    card.sourceMessage?.prompt?.trim() != turns[index - 1].prompt) null
+                else index to card.rollbackRunId
+            }.toMap()
+            val payload = if (rewind) {
+                val history = trimHistoryByNonSystemCount(checkpoint.messageHistory, point.nonSystemMessageCount)
+                createSeededConversationFromHistory(history) ?: return@launchBackground
+            } else null
+            val review = support.review(recorded, rewind)
+            val summary = if (!rewind) null else buildString {
+                appendLine("Keep the selected prompt. Remove its response, tool steps and every later turn.")
+                appendLine("Files are optional and start unchecked. Only confirmed local snapshots can be undone.")
+                appendLine("Unmatched turns: ${range.count() - recorded.size}.")
+                for (index in range) {
+                    val label = if (index == range.first) "Keep prompt" else "Remove turn"
+                    appendLine("\n$label $index: " + turns[index - 1].prompt.take(500))
                 }
             }
-        }
-    }
-
-    private fun syncCurrentSessionViewToTimelinePoint(
-        point: RunTimelinePoint,
-        onCompleted: (Boolean) -> Unit = {}
-    ) {
-        launchBackground {
-            val payload =
-                runCatching { buildSessionStateFromTimelinePoint(point) }.getOrNull()
-
-            runInEdt {
-                if (payload == null) {
+            val selection = withContext(Dispatchers.EDT) {
+                if (!unchanged()) return@withContext null
+                support.show(review, summary, if (rewind) "Review checkpoint" else "Turns ${range.first} to ${range.last}")
+                    ?.takeIf { unchanged() }
+            } ?: return@launchBackground
+            if (!rewind || payload == null) return@launchBackground
+            val success = support.apply(selection, recorded)
+            withContext(Dispatchers.EDT) {
+                if (project.isDisposed) return@withContext
+                if (success && unchanged()) {
+                    invalidateTimelineCache()
+                    applySeededSessionState(payload.conversation, payload.messageHistory)
+                } else {
                     onAfterRollbackRefresh()
-                    onCompleted(false)
-                    return@runInEdt
+                    Messages.showWarningDialog(project,
+                        "Conversation kept. A file, permission or session changed. Check Changes for any files already restored.",
+                        "Restore interrupted")
                 }
-
-                val seededConversation = payload.conversation
-                invalidateTimelineCache()
-                applySeededSessionState(seededConversation, payload.messageHistory)
-                onCompleted(true)
             }
-        }
-    }
-
-    private suspend fun buildSessionStateFromTimelinePoint(
-        point: RunTimelinePoint
-    ): SeededSessionState? {
-        val checkpointRef = point.checkpointRef ?: return null
-        val checkpoint = historyService.listCheckpoints(checkpointRef.agentId).firstOrNull()
-            ?: historyService.loadCheckpoint(checkpointRef)
-            ?: return null
-        val messageHistory =
-            trimHistoryByNonSystemCount(checkpoint.messageHistory, point.nonSystemMessageCount)
-        if (messageHistory.none { it !is PromptMessage.System }) return null
-
-        return createSeededConversationFromHistory(messageHistory)
-    }
-
-    private fun buildRollbackConfirmationText(
-        selectedLabel: String,
-        changes: List<FileChange>
-    ): String {
-        val previewLimit = 12
-        val listedChanges = changes.take(previewLimit).joinToString(separator = "\n") { change ->
-            val symbol = when (change.kind) {
-                ChangeKind.ADDED -> "+"
-                ChangeKind.DELETED -> "-"
-                ChangeKind.MODIFIED -> "~"
-                ChangeKind.MOVED -> "~"
-            }
-            val basePath = toProjectRelativePath(change.path)
-            if (change.kind == ChangeKind.MOVED && !change.originalPath.isNullOrBlank()) {
-                val fromPath = toProjectRelativePath(change.originalPath)
-                "$symbol $basePath (renamed from $fromPath)"
-            } else {
-                "$symbol $basePath"
-            }
-        }
-
-        val remaining = changes.size - previewLimit
-        val suffix = if (remaining > 0) "\n...and $remaining more file(s)." else ""
-
-        return """
-            This rollback will return the session to:
-            $selectedLabel
-
-            It will revert ${changes.size} file change(s):
-
-            $listedChanges$suffix
-        """.trimIndent()
-    }
-
-    private fun toProjectRelativePath(path: String): String {
-        val basePath = project.basePath?.replace("\\", "/") ?: return path.replace("\\", "/")
-        val normalizedPath = path.replace("\\", "/")
-        return if (normalizedPath.startsWith(basePath)) {
-            normalizedPath.removePrefix(basePath).trimStart('/')
-        } else {
-            normalizedPath
         }
     }
 

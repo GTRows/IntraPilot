@@ -170,11 +170,14 @@ class AgentRunDslPanel(
                 )
                 add(view, BorderLayout.CENTER)
                 if (task != null) add(taskFooter(task, children), BorderLayout.SOUTH)
+                ToolCardGroups.register(this, view, entry.args, entry.result,
+                    task == null && children.isEmpty() && entry.result != null, entry.parentId)
             })
             if (task == null || vm.isExpanded(task.id)) children.forEach { addBranch(it, depth + 1) }
         }
 
         items.filter { it.parentId !in ids }.forEach { addBranch(it, 0) }
+        ToolCardGroups.refresh(rowsPanel)
         syncTimer()
         viewByEntryId.keys.retainAll(ids)
         rowsPanel.revalidate()
@@ -183,6 +186,7 @@ class AgentRunDslPanel(
 
     fun appendStreaming(entryId: String, text: String, isError: Boolean): Boolean {
         val view = viewByEntryId[entryId] ?: return false
+        if (isError) ToolCardGroups.markError(view)
         view.appendStreamingLine(text, isError)
         return true
     }

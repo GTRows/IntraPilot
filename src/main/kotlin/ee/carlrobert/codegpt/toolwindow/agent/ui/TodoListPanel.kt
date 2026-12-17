@@ -18,7 +18,17 @@ import javax.swing.*
 class TodoListPanel : BorderLayoutPanel() {
 
     private var currentTodos: List<TodoWriteTool.TodoItem> = emptyList()
+    private var latest: List<TodoWriteTool.TodoItem> = emptyList()
     private var expanded = false
+
+    internal fun snapshot(): List<TodoWriteTool.TodoItem> = latest
+
+    internal fun displayPlan(items: List<TodoWriteTool.TodoItem>) {
+        currentTodos = items
+        expanded = true
+        isVisible = items.isNotEmpty()
+        rebuild()
+    }
     private val expandLink = ActionLink("") {
         expanded = !expanded
         rebuild()
@@ -43,8 +53,11 @@ class TodoListPanel : BorderLayoutPanel() {
     }
 
     fun updateTodos(todos: List<TodoWriteTool.TodoItem>) {
-        currentTodos = todos
-        runInEdt { rebuild() }
+        runInEdt {
+            currentTodos = ee.carlrobert.codegpt.toolwindow.agent.MarkdownPlan.enforceRequired(todos.toList())
+            if (todos.isNotEmpty()) latest = currentTodos
+            rebuild()
+        }
     }
 
     fun clearTodos() {

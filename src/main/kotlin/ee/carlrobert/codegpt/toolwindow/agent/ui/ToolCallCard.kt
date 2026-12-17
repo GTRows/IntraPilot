@@ -50,6 +50,8 @@ class ToolCallCard(
         )
         view.refreshDescriptor(updated)
         view.complete(success, result)
+        ToolCardGroups.register(this, view, args, result, success)
+        ToolCardGroups.refresh(parent)
     }
 
     fun updateDescriptor(transform: (ToolCallDescriptor) -> ToolCallDescriptor) {
@@ -85,6 +87,7 @@ class ToolCallCard(
     fun getDescriptor(): ToolCallDescriptor = view.getDescriptor()
 
     fun appendStreamingLine(text: String, isError: Boolean) {
+        if (isError) ToolCardGroups.markError(view)
         view.appendStreamingLine(text, isError)
     }
 }

@@ -1,328 +1,189 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow.agent
 
-import ai.koog.agents.snapshot.feature.AgentCheckpointData
-import ai.koog.prompt.message.Message as PromptMessage
-import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
-import com.intellij.openapi.application.runWriteAction
+import com.intellij.diff.DiffManager
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.application.readAction
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.vfs.LocalFileSystem
-import ee.carlrobert.codegpt.agent.ToolName
-import ee.carlrobert.codegpt.agent.ToolSpecs
-import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
-import ee.carlrobert.codegpt.agent.tools.EditTool
-import ee.carlrobert.codegpt.agent.tools.ReadTool
-import ee.carlrobert.codegpt.agent.tools.WriteTool
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonObject
-import java.io.File
-import java.nio.file.Paths
-import java.util.ArrayDeque
+import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.agent.AgentRunMode
+import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.rollback.*
+import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
+import ee.carlrobert.codegpt.agent.tools.SessionWriteScope
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision
+import ee.carlrobert.codegpt.settings.agents.AgentChoice
+import ee.carlrobert.codegpt.settings.agents.AgentOperation
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
+import ee.carlrobert.codegpt.toolwindow.agent.ui.approval.DiffViewAction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.awt.BorderLayout
+import java.nio.file.Path
+import javax.swing.*
+
+internal data class TimelineDelta(
+    val turn: Int, val runId: String, val file: FileChange, val diff: RollbackDiffData, val relative: String
+)
+
+internal data class TimelineReview(
+    val changes: List<TimelineDelta>,
+    val blocked: Set<String>,
+    val skipped: Int
+) {
+    fun reversible(change: TimelineDelta) = change in changes && change.diff.path !in blocked &&
+        changes.count { it.diff.path == change.diff.path } == 1 && !change.file.localChanges &&
+        !change.file.interrupted && change.file.kind in setOf(ChangeKind.MODIFIED, ChangeKind.ADDED)
+}
 
 internal class AgentSessionTimelineHistoricalRollbackSupport(
-    private val project: Project,
-    private val historyService: AgentCheckpointHistoryService,
-    private val replayJson: Json
+    private val project: Project, private val session: AgentSession
 ) {
+    private val ledger = RollbackService.getInstance(project)
+    private val id get() = session.sessionId
 
-    suspend fun collectOperations(point: RunTimelinePoint): List<HistoricalRollbackOperation> {
-        val checkpointRef = point.checkpointRef ?: return emptyList()
-        val latestCheckpoint: AgentCheckpointData =
-            historyService.listCheckpoints(checkpointRef.agentId).firstOrNull()
-                ?: historyService.loadLatestResumeCheckpoint(checkpointRef.agentId)
-                ?: historyService.loadCheckpoint(checkpointRef)
-                ?: return emptyList()
-        val cutoff = point.nonSystemMessageCount ?: return emptyList()
-        val history = latestCheckpoint.messageHistory.filterNot { it is PromptMessage.System }
-        if (history.isEmpty() || cutoff >= history.size) return emptyList()
+    fun idle(): Boolean {
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || project.basePath == null ||
+            session.mode != AgentRunMode.BUILD) return false
+        val service = project.service<AgentService>()
+        return !service.isSessionRunning(id) && service.getPendingMessages(id).isEmpty()
+    }
 
-        data class PendingCall(val index: Int, val call: PromptMessage.Tool.Call)
+    private fun permitted(path: Path, op: AgentOperation): Boolean {
+        val settings = project.service<ProxyAISettingsService>()
+        val root = Path.of(requireNotNull(project.basePath))
+        if (settings.isWritePathIgnored(path, root) || AgentPreferences(project).choice(op) == AgentChoice.DENY)
+            return false
+        val rule = settings.permissionFor(op.tool, path.toString(), root.relativize(path).joinToString("/"))
+        return rule != Decision.DENY && (!settings.hasAllowRulesForTool(op.tool) || rule == Decision.ALLOW)
+    }
 
-        val pendingById = mutableMapOf<String, PendingCall>()
-        val pendingWithoutId = ArrayDeque<PendingCall>()
-        val latestKnownContentByFile = mutableMapOf<String, String>()
-        val operations = mutableListOf<HistoricalRollbackOperation>()
+    private suspend fun current(delta: TimelineDelta): Boolean {
+        val access = ProjectFileAccess(project.basePath)
+        val path = access.resolve(delta.file.path)
+        SessionWriteScope.check(project, id, path)
+        if (!permitted(path, AgentOperation.EDIT) || !permitted(path, AgentOperation.WRITE)) return false
+        val vf = LocalFileSystem.getInstance().findFileByNioFile(path) ?: return false
+        val disk = access.revision(path, ProjectFileAccess.fileCharset(project, vf))
+        if (!disk.exists || ProjectFileAccess.normalizeText(access.decode(disk.bytes, disk.charset))
+                .removePrefix("\uFEFF") != delta.diff.afterText.removePrefix("\uFEFF")) return false
+        return readAction {
+            val doc = FileDocumentManager.getInstance().getCachedDocument(vf)
+            vf.isValid && (doc == null || doc.text == delta.diff.afterText)
+        }
+    }
 
-        history.forEachIndexed { index, message ->
-            when (message) {
-                is PromptMessage.Tool.Call -> {
-                    val callId = message.id?.takeIf { it.isNotBlank() }
-                    if (callId != null) {
-                        pendingById[callId] = PendingCall(index, message)
-                    } else {
-                        pendingWithoutId.addLast(PendingCall(index, message))
-                    }
+    suspend fun review(turns: Map<Int, String>, restore: Boolean): TimelineReview {
+        val entries = mutableListOf<TimelineDelta>()
+        val blocked = mutableSetOf<String>()
+        var skipped = 0
+        val root = Path.of(requireNotNull(project.basePath))
+        val access = ProjectFileAccess(project.basePath)
+        var chars = 0
+        for ((turn, runId) in turns) {
+            currentCoroutineContext().ensureActive()
+            val snapshot = ledger.getRunSnapshot(runId)?.takeIf { it.sessionId == id } ?: continue
+            val changes = snapshot.changes.associateBy { it.path }
+            for (diff in ledger.getRunDiffs(runId)) {
+                currentCoroutineContext().ensureActive()
+                val file = changes[diff.path]
+                val path = runCatching { access.resolve(diff.path) }.getOrNull()
+                if (file == null || path == null || file.interrupted || !permitted(path, AgentOperation.READ) ||
+                    entries.size >= 24 || chars + diff.beforeText.length + diff.afterText.length > 2_000_000) {
+                    blocked += diff.path
+                    skipped++
+                    continue
                 }
+                val delta = TimelineDelta(turn, runId, file, diff, root.relativize(path).joinToString("/"))
+                entries += delta
+                chars += diff.beforeText.length + diff.afterText.length
+                if (restore && !runCatching { current(delta) }.getOrDefault(false)) blocked += diff.path
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return TimelineReview(entries, blocked, skipped)
+    }
 
-                is PromptMessage.Tool.Result -> {
-                    val pendingCall = message.id
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { pendingById.remove(it) }
-                        ?: pendingWithoutId.pollFirst()
-                        ?: return@forEachIndexed
-                    val call = pendingCall.call
+    suspend fun apply(selected: List<TimelineDelta>, turns: Map<Int, String>): Boolean {
+        if (!idle()) return false
+        if (selected.isEmpty()) return true
+        val fresh = review(turns, true)
+        if (selected.any { !fresh.reversible(it) }) return false
+        val groups = selected.groupBy { it.runId }
+        for ((run, changes) in groups.entries.reversed()) {
+            currentCoroutineContext().ensureActive()
+            if (!idle() || ledger.getRunSnapshot(run)?.sessionId != id) return false
+            if (ledger.rollbackSelection(run, changes.map { it.diff }) !is RollbackResult.Success) return false
+        }
+        return true
+    }
 
-                    val tool = HistoricalRollbackCompatibility.resolveSupportedTool(call.tool)
-                        ?: return@forEachIndexed
-                    if (!HistoricalRollbackCompatibility.isSuccessfulResult(tool, message.content, replayJson)) {
-                        return@forEachIndexed
-                    }
-
-                    when (tool) {
-                        ToolName.READ -> {
-                            val args = decodeReadArgs(call.tool, call.content) ?: return@forEachIndexed
-                            val filePath = normalizeToolFilePath(args.filePath)
-                                ?: return@forEachIndexed
-                            val content =
-                                decodeReadToolResultContent(message.content) ?: return@forEachIndexed
-                            latestKnownContentByFile[filePath] = content
-                            return@forEachIndexed
-                        }
-
-                        ToolName.EDIT -> {
-                            val args = decodeEditArgs(call.tool, call.content) ?: return@forEachIndexed
-                            val filePath = normalizeToolFilePath(args.filePath)
-                                ?: return@forEachIndexed
-                            val oldString = args.oldString
-                            val newString = args.newString
-                            val replaceAll = args.replaceAll
-                            if (oldString.isEmpty() || newString.isEmpty() || oldString == newString) return@forEachIndexed
-
-                            if (pendingCall.index >= cutoff) {
-                                operations.add(
-                                    HistoricalRollbackOperation(
-                                        filePath = filePath,
-                                        searchText = newString,
-                                        replacementText = oldString,
-                                        replaceAll = replaceAll,
-                                        sourceTool = HistoricalRollbackSourceTool.EDIT
-                                    )
-                                )
-                            }
-
-                            latestKnownContentByFile[filePath]?.let { known ->
-                                if (known.contains(oldString)) {
-                                    latestKnownContentByFile[filePath] =
-                                        if (replaceAll) known.replace(oldString, newString)
-                                        else known.replaceFirst(oldString, newString)
-                                }
-                            }
-                            return@forEachIndexed
-                        }
-
-                        ToolName.WRITE -> {
-                            val args = decodeWriteArgs(call.tool, call.content) ?: return@forEachIndexed
-                            val filePath = normalizeToolFilePath(args.filePath)
-                                ?: return@forEachIndexed
-                            val newContent = args.content
-                            val previousContent = latestKnownContentByFile[filePath]
-                            if (pendingCall.index >= cutoff && previousContent != null && previousContent != newContent) {
-                                operations.add(
-                                    HistoricalRollbackOperation(
-                                        filePath = filePath,
-                                        searchText = newContent,
-                                        replacementText = previousContent,
-                                        replaceAll = false,
-                                        sourceTool = HistoricalRollbackSourceTool.WRITE
-                                    )
-                                )
-                            }
-                            latestKnownContentByFile[filePath] = newContent
-                        }
-
-                        else -> Unit
-                    }
+    fun show(review: TimelineReview, messages: String?, heading: String): List<TimelineDelta>? {
+        val boxes = linkedMapOf<TimelineDelta, JCheckBox>()
+        val rewind = messages != null
+        val dialog = object : DialogWrapper(project) {
+            init {
+                title = heading
+                setOKButtonText(if (rewind) "Rewind messages and undo checked files" else "Close")
+                init()
+            }
+            override fun createCenterPanel(): JComponent {
+                val tabs = JTabbedPane()
+                if (messages != null) tabs.addTab("Conversation", JScrollPane(JTextArea(messages).apply {
+                    isEditable = false
+                    caretPosition = 0
+                    lineWrap = true
+                    wrapStyleWord = true
+                }))
+                val viewer = DiffManager.getInstance().createRequestPanel(project, disposable, null)
+                val choices = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+                fun display(change: TimelineDelta) {
+                    val diff = change.diff
+                    viewer.setRequest(DiffViewAction.snapshotRequest(project, diff.path,
+                        if (rewind) diff.afterText else diff.beforeText,
+                        if (rewind) diff.beforeText else diff.afterText, change.relative,
+                        if (rewind) "Recorded result" else "Before turn", if (rewind) "Restore" else "After turn"))
                 }
-
-                else -> Unit
-            }
-        }
-
-        return operations
-    }
-
-    fun buildConfirmationText(
-        selectedLabel: String,
-        operations: List<HistoricalRollbackOperation>
-    ): String {
-        val ordered = operations.asReversed()
-        val previewLimit = 12
-        val listed = ordered.take(previewLimit).joinToString(separator = "\n") { operation ->
-            "${operation.sourceTool.symbol} ${toProjectRelativePath(operation.filePath)}"
-        }
-        val remaining = ordered.size - previewLimit
-        val suffix = if (remaining > 0) "\n...and $remaining more operation(s)." else ""
-        return """
-            This rollback will return the session to:
-            $selectedLabel
-
-            It will also replay ${operations.size} file operation(s) in reverse order:
-
-            $listed$suffix
-        """.trimIndent()
-    }
-
-    fun applyOperations(operations: List<HistoricalRollbackOperation>): List<String> {
-        val errors = mutableListOf<String>()
-        operations.asReversed().forEach { operation ->
-            val filePath = operation.filePath
-            val currentText = readFileText(filePath)
-            if (currentText == null) {
-                errors.add("File not found: ${toProjectRelativePath(filePath)}")
-                return@forEach
-            }
-            if (!currentText.contains(operation.searchText)) {
-                errors.add(
-                    "Expected content not found in ${toProjectRelativePath(filePath)} for ${operation.sourceTool.displayName} rollback."
-                )
-                return@forEach
-            }
-
-            val updatedText = if (operation.replaceAll) {
-                currentText.replace(operation.searchText, operation.replacementText)
-            } else {
-                currentText.replaceFirst(operation.searchText, operation.replacementText)
-            }
-            if (updatedText == currentText) {
-                errors.add("No changes applied to ${toProjectRelativePath(filePath)}")
-                return@forEach
-            }
-
-            val writeOk = writeFileText(filePath, updatedText)
-            if (!writeOk) {
-                errors.add("Failed to write ${toProjectRelativePath(filePath)}")
-            }
-        }
-        return errors
-    }
-
-    private fun parseToolArgs(rawArgs: String): Map<String, JsonElement>? {
-        return runCatching { replayJson.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
-    }
-
-    private fun decodeReadArgs(rawToolName: String, rawArgs: String): ReadTool.Args? {
-        val typed = ToolSpecs.decodeArgsOrNull(rawToolName, rawArgs) as? ReadTool.Args
-        if (typed != null) return typed
-
-        val args = parseToolArgs(rawArgs) ?: return null
-        val filePath = stringValue(args["file_path"])
-            ?: stringValue(args["path"])
-            ?: stringValue(args["pathInProject"])
-            ?: return null
-        return ReadTool.Args(filePath = filePath)
-    }
-
-    private fun decodeEditArgs(rawToolName: String, rawArgs: String): EditTool.Args? {
-        val typed = ToolSpecs.decodeArgsOrNull(rawToolName, rawArgs) as? EditTool.Args
-        if (typed != null) return typed
-
-        val args = parseToolArgs(rawArgs) ?: return null
-        val filePath = stringValue(args["file_path"]) ?: return null
-        val oldString = stringValue(args["old_string"]) ?: return null
-        val newString = stringValue(args["new_string"]) ?: return null
-        val shortDescription = stringValue(args["short_description"]) ?: "Recovered historical edit"
-        val replaceAll = booleanValue(args["replace_all"]) ?: false
-
-        return EditTool.Args(
-            filePath = filePath,
-            oldString = oldString,
-            newString = newString,
-            shortDescription = shortDescription,
-            replaceAll = replaceAll
-        )
-    }
-
-    private fun decodeWriteArgs(rawToolName: String, rawArgs: String): WriteTool.Args? {
-        val typed = ToolSpecs.decodeArgsOrNull(rawToolName, rawArgs) as? WriteTool.Args
-        if (typed != null) return typed
-
-        val args = parseToolArgs(rawArgs) ?: return null
-        val filePath = stringValue(args["file_path"]) ?: return null
-        val content = stringValue(args["content"]) ?: return null
-        return WriteTool.Args(filePath = filePath, content = content)
-    }
-
-    private fun booleanValue(element: JsonElement?): Boolean? {
-        val primitive = element as? JsonPrimitive ?: return null
-        return if (primitive.isString) primitive.content.toBooleanStrictOrNull() else primitive.booleanOrNull
-    }
-
-    private fun stringValue(element: JsonElement?): String? {
-        if (element == null) return null
-        val primitive = element as? JsonPrimitive
-        return if (primitive != null && primitive.isString) primitive.content else element.toString()
-    }
-
-    private fun normalizeToolFilePath(rawPath: String?): String? {
-        val trimmed = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val normalized = trimmed.replace("\\", "/")
-        val file = File(normalized)
-        if (file.isAbsolute) {
-            return file.toPath().normalize().toString().replace("\\", "/")
-        }
-
-        val basePath = project.basePath ?: return file.absolutePath.replace("\\", "/")
-        return Paths.get(basePath).resolve(normalized).normalize().toString().replace("\\", "/")
-    }
-
-    private fun decodeReadToolResultContent(content: String): String? {
-        if (content.isBlank()) return ""
-
-        val numberedLines = content.lineSequence().mapNotNull { line ->
-            val tabIndex = line.indexOf('\t')
-            if (tabIndex <= 0) return@mapNotNull null
-            val prefix = line.substring(0, tabIndex)
-            if (!prefix.all { it.isDigit() }) return@mapNotNull null
-            line.substring(tabIndex + 1)
-        }.toList()
-        if (numberedLines.isNotEmpty()) return numberedLines.joinToString(separator = "\n")
-
-        if (content.startsWith("Error reading file", ignoreCase = true)) return null
-        return content
-    }
-
-    private fun readFileText(path: String): String? {
-        val virtualFile =
-            LocalFileSystem.getInstance().refreshAndFindFileByPath(path) ?: return null
-        val documentText = runReadAction {
-            FileDocumentManager.getInstance().getDocument(virtualFile)?.text
-        }
-        if (documentText != null) return documentText
-        return runCatching { String(virtualFile.contentsToByteArray(), Charsets.UTF_8) }.getOrNull()
-    }
-
-    private fun writeFileText(path: String, content: String): Boolean {
-        val virtualFile =
-            LocalFileSystem.getInstance().refreshAndFindFileByPath(path) ?: return false
-        val document = runReadAction { FileDocumentManager.getInstance().getDocument(virtualFile) }
-        return runCatching {
-            runInEdt {
-                runWriteAction {
-                    if (document != null) {
-                        document.setText(content)
-                        FileDocumentManager.getInstance().saveDocument(document)
-                    } else {
-                        virtualFile.setBinaryContent(content.toByteArray(Charsets.UTF_8))
+                for (change in review.changes) {
+                    val label = "Turn ${change.turn} - ${change.relative}"
+                    val row = JPanel(BorderLayout())
+                    if (rewind) {
+                        val box = JCheckBox().apply {
+                            isEnabled = review.reversible(change)
+                            addActionListener { display(change) }
+                        }
+                        boxes[change] = box
+                        row.add(box, BorderLayout.WEST)
                     }
+                    val action = when {
+                        !rewind -> ""
+                        !review.reversible(change) -> " (compare only)"
+                        change.file.kind == ChangeKind.ADDED -> " (delete new file)"
+                        else -> " (restore)"
+                    }
+                    row.add(JButton(label + action).apply { addActionListener { display(change) } })
+                    row.maximumSize = row.preferredSize
+                    choices.add(row)
+                }
+                review.changes.firstOrNull()?.let(::display)
+                tabs.addTab("Recorded changes (${review.changes.size})",
+                    JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(choices), viewer.component).apply {
+                        dividerLocation = 320
+                    })
+                return JPanel(BorderLayout()).apply {
+                    preferredSize = JBUI.size(960, 570)
+                    add(JLabel("Recorded changes only. ${review.skipped} omitted. Missing snapshots cannot be reconstructed."), BorderLayout.NORTH)
+                    add(tabs)
+                    if (rewind) add(JLabel("Unchecked files stay unchanged. Conflicts, local edits and repeated paths are compare only."), BorderLayout.SOUTH)
                 }
             }
-        }.isSuccess
-    }
-
-    private fun toProjectRelativePath(path: String): String {
-        val basePath = project.basePath ?: return path
-        return runCatching {
-            val absolute = Paths.get(path).normalize()
-            val base = Paths.get(basePath).normalize()
-            if (absolute.startsWith(base)) {
-                base.relativize(absolute).toString().replace("\\", "/")
-            } else {
-                path
-            }
-        }.getOrDefault(path)
+        }
+        return if (dialog.showAndGet()) boxes.filterValues { it.isEnabled && it.isSelected }.keys.toList() else null
     }
 }
