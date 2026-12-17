@@ -126,6 +126,7 @@ public class ChatToolWindowTabPanel implements Disposable {
         this,
         psiStructureRepository);
     userInputPanel = createUserInputPanel();
+    userInputPanel.bindChatSuggestions(conversation);
     initializeConversationAttachedFiles();
     userInputPanel.requestFocus();
 

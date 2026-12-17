@@ -30,6 +30,8 @@ import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.ui.RequestProgressLabel
 import ee.carlrobert.codegpt.Icons
 import ee.carlrobert.codegpt.agent.PromptEnhancer
+import ee.carlrobert.codegpt.agent.NextPrompt
+import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.integrations.reviewIntegrationLinks
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.configuration.ChatMode
@@ -249,6 +251,31 @@ class UserInputPanel @JvmOverloads constructor(
     } else {
         null
     }
+    internal var suggestionHistory: (() -> List<NextPrompt.Turn>)? = null
+    private var suggestionJob: kotlinx.coroutines.Job? = null
+    private val suggestButton = if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
+        IconActionButton(object : AnAction(
+            CodeGPTBundle.get("smartTextPane.suggest.title"),
+            CodeGPTBundle.get("smartTextPane.suggest.description"),
+            AllIcons.Actions.IntentionBulb
+        ) {
+            override fun actionPerformed(e: AnActionEvent) = suggestNextPrompt()
+        }, "SUGGEST_NEXT_PROMPT").apply {
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            isVisible = false
+        }
+    } else null
+
+    fun bindChatSuggestions(conversation: Conversation) {
+        suggestionHistory = { NextPrompt.history(conversation) }
+        suggestButton?.isVisible = true
+    }
+
+    internal fun bindAgentSuggestions(history: () -> List<NextPrompt.Turn>) {
+        suggestionHistory = history
+        suggestButton?.isVisible = true
+    }
+
     private val sessionTimelineButton = if (featureType == FeatureType.AGENT) {
         IconActionButton(
             object : AnAction(
@@ -409,6 +436,8 @@ class UserInputPanel @JvmOverloads constructor(
     fun hasDraftOrRun() = stopButton.isEnabled || currentPromptText().isNotBlank()
 
     fun setStopEnabled(enabled: Boolean) {
+        if (enabled) cancelSuggestions()
+        suggestButton?.isEnabled = !enabled
         stopButton.isEnabled = enabled
     }
 
@@ -771,10 +800,91 @@ class UserInputPanel @JvmOverloads constructor(
         item.execute(project, this)
     }
 
+    private fun cancelSuggestions() {
+        val job = suggestionJob ?: return
+        suggestionJob = null
+        job.cancel()
+        setThinkingVisible(false)
+        updatePromptEnhancerState(currentPromptText())
+    }
+
+    private fun suggestNextPrompt() {
+        val button = suggestButton ?: return
+        if (suggestionJob != null) {
+            cancelSuggestions()
+            return
+        }
+        if (isPromptEnhancing || stopButton.isEnabled || project.isDisposed || !disposableCoroutineScope.isActive) return
+        val history = suggestionHistory?.invoke().orEmpty()
+        if (history.isEmpty()) {
+            OverlayUtil.showNotification(CodeGPTBundle.get("smartTextPane.suggest.empty"), NotificationType.INFORMATION)
+            return
+        }
+        fun selected() = ModelSettings.getInstance().getTabModelSelection(featureType, getTabModelSelectionId())
+        val model = selected()
+        if (model == null) {
+            OverlayUtil.showNotification(CodeGPTBundle.get("ui.agent.chooseAnInternalModelInSettings"), NotificationType.WARNING)
+            return
+        }
+        fun current() = !project.isDisposed && disposableCoroutineScope.isActive && !stopButton.isEnabled &&
+            button.isShowing && selected()?.let { it.selectionId == model.selectionId && it.modelId == model.modelId } == true &&
+            suggestionHistory?.invoke() == history
+        promptEnhancerButton?.isEnabled = false
+        setThinkingVisible(true, CodeGPTBundle.get("smartTextPane.suggest.wait"))
+        var choices = emptyList<String>()
+        val task = disposableCoroutineScope.launch {
+            try {
+                choices = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    NextPrompt.suggest(history, featureType, model)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                choices = emptyList()
+            }
+        }
+        suggestionJob = task
+        task.invokeOnCompletion {
+            ApplicationManager.getApplication().invokeLater {
+                if (suggestionJob !== task || !disposableCoroutineScope.isActive || project.isDisposed) return@invokeLater
+                suggestionJob = null
+                setThinkingVisible(false)
+                updatePromptEnhancerState(currentPromptText())
+                if (task.isCancelled || !current()) return@invokeLater
+                if (choices.isEmpty()) {
+                    OverlayUtil.showNotification(CodeGPTBundle.get("smartTextPane.suggest.failed"), NotificationType.WARNING)
+                    return@invokeLater
+                }
+                val menu = suggestionMenu(choices, ::current)
+                menu.show(button, 0, -menu.preferredSize.height)
+            }
+        }
+    }
+
+    internal fun suggestionMenu(choices: List<String>, current: () -> Boolean): javax.swing.JPopupMenu {
+        val menu = javax.swing.JPopupMenu()
+        choices.forEachIndexed { index, text ->
+            val label = (index + 1).toString() + ". " + text
+            menu.add(javax.swing.JMenuItem(if (label.length > 98) label.take(95) + "..." else label).apply {
+                toolTipText = label
+                addActionListener {
+                    if (!current() || project.isDisposed || !disposableCoroutineScope.isActive) return@addActionListener
+                    val document = promptTextField.document
+                    com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                        document.insertString(document.textLength, (if (document.textLength == 0) "" else "\n\n") + text)
+                    }
+                    promptTextField.editor?.caretModel?.moveToOffset(document.textLength)
+                    promptTextField.requestFocusInWindow()
+                }
+            })
+        }
+        return menu
+    }
+
     private fun handlePromptEnhancer() {
         val enhancer = promptEnhancer ?: return
         val sourceText = promptTextField.getExpandedText().trim()
-        if (sourceText.isBlank() || isPromptEnhancing) return
+        if (sourceText.isBlank() || isPromptEnhancing || suggestionJob != null) return
         val tags = getSelectedTags()
         val sessionId = sessionIdProvider?.invoke()
 
@@ -813,7 +923,7 @@ class UserInputPanel @JvmOverloads constructor(
     }
 
     private fun updatePromptEnhancerState(text: String) {
-        promptEnhancerButton?.isEnabled = !isPromptEnhancing && text.isNotBlank()
+        promptEnhancerButton?.isEnabled = !isPromptEnhancing && suggestionJob == null && text.isNotBlank()
     }
 
     private fun createToolbarSeparator(): JPanel = createSeparator()
@@ -890,6 +1000,7 @@ class UserInputPanel @JvmOverloads constructor(
             isOpaque = false
             applyChip?.let { add(it) }
             promptEnhancerButton?.let { add(it) }
+            suggestButton?.let { add(it) }
             sessionTimelineButton?.let { add(it) }
             sessionTimelineSeparator?.let { add(it) }
             add(submitButton)

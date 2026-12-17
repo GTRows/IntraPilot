@@ -325,6 +325,7 @@ class AgentService(private val project: Project) {
                     priorCheckpoint = session.resumeCheckpointRef
                     val answer = agent.run(message, stableKoogRunId(session, agent))
                     ensureActive()
+                    session.rememberAnswer(message.uiText, answer)
                     if (session.mode == AgentRunMode.PLAN) events.onPlanReady(message.id, answer)
                     completed = true
                     if (!project.isDisposed) {
