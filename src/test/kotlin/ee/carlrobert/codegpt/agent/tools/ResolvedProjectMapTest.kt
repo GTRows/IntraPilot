@@ -124,6 +124,42 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
         assertEquals(5, result.matches.size)
     }
 
+    fun testScopedSubstringIndexKeepsDirtyDocumentsAndShortLiterals() {
+        val root = fixtureRoot("substring-src")
+        val dirty = add(root, "demo/Editor.java", "class Editor { int before; }")
+        add(root, "demo/LongName.java", "class LongName { int someNeedleHere; }")
+        add(root, "other/Elsewhere.java", "class Elsewhere { int someNeedleHere; }")
+        com.intellij.testFramework.IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val args = Args("needle", mode = "text", path = "substring-src/demo", scope = "directory")
+        assertTrue(run(args).matches.single().file.endsWith("/LongName.java"))
+        val document = requireNotNull(FileDocumentManager.getInstance().getDocument(dirty))
+        WriteCommandAction.runWriteCommandAction(project) { document.setText("class Editor { int needle; }") }
+        try {
+            assertEquals(2, run(args).matches.size)
+            assertEquals(1, run(args.copy(caseSensitive = true)).matches.size)
+            assertEquals(2, run(args.copy(pattern = "ee")).matches.size)
+        } finally {
+            WriteCommandAction.runWriteCommandAction(project) { document.setText("class Editor { int before; }") }
+        }
+    }
+
+    fun testLiteralSearchMixedLinesAndFileLimits() {
+        val root = fixtureRoot("literal-src")
+        add(root, "demo/a.txt", "text\r\nXTest test\r\rTEST\n\n  test")
+        add(root, "demo/b.txt", "test\nTEST")
+        val args = Args("test", mode = "text", path = "literal-src/demo/a.txt", scope = "file")
+        val result = run(args)
+        assertEquals(listOf(2, 4, 6), result.matches.map { it.line })
+        assertEquals(listOf(1, 0, 2), result.matches.map { it.column })
+        assertEquals(listOf("Test", "TEST", "test"), result.matches.map { it.text })
+        assertEquals(listOf("XTest test", "TEST", "  test"), result.matches.map { it.context })
+        assertEquals(listOf(2, 6), run(args.copy(caseSensitive = true)).matches.map { it.line })
+        assertEquals(1, run(args.copy(limit = 1)).matches.size)
+        val files = args.copy(path = "literal-src/demo", scope = "directory", outputMode = "files_with_matches")
+        assertEquals(2, run(files).matches.map { it.file }.distinct().size)
+        assertEquals(0, run(files.copy(pattern = "absent")).totalMatches)
+    }
+
     fun testLargeIndexedProjectRepeatedSearchAndMap() {
         val root = fixtureRoot("large-map-src")
         val filler = "// fixture\n".repeat(100)
@@ -147,6 +183,19 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
             assertTrue(result.output, result.matches.singleOrNull()?.file?.endsWith("/Example997.java") == true)
             (System.nanoTime() - start) / 1000
         }
+        val negative = search.copy(pattern = "absentLiteral", path = "large-map-src/pkg19", limit = 10)
+        val misses = (0 until 5).map {
+            val start = System.nanoTime()
+            val empty = run(negative)
+            assertEquals(IntelliJSearchTool.Status.COMPLETE, empty.status)
+            assertEquals(0, empty.totalMatches)
+            (System.nanoTime() - start) / 1000
+        }
+        println("NegativeLiteral files=50 searchUs=$misses")
+        val started = System.nanoTime()
+        val wide = run(negative.copy(path = "large-map-src"))
+        assertTrue(wide.output, wide.matches.isEmpty())
+        println("WideNegative files=1002 status=" + wide.status + " ms=" + (System.nanoTime() - started) / 1000000)
         val map = search.copy(pattern = "Example997", mode = "map", path = "large-map-src/pkg19")
         val maps = (0 until 6).map {
             val start = System.nanoTime()

@@ -4,6 +4,7 @@ package ee.carlrobert.codegpt.agent.tools
 
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
+import com.intellij.find.TextSearchService
 import com.intellij.ide.util.gotoByName.ContributorsBasedGotoByModel
 import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.util.indexing.FindSymbolParameters
@@ -363,6 +364,38 @@ class IntelliJSearchTool(
         override fun toString() = text
     }
 
+    private fun scanLiteral(
+        text: String, pattern: String, ignoreCase: Boolean, check: () -> Unit,
+        accept: (line: Int, column: Int, start: Int, end: Int) -> Boolean
+    ) {
+        if ('\n' in pattern || '\r' in pattern) return
+        var line = 1
+        var start = 0
+        while (start < text.length) {
+            check()
+            val at = text.indexOf(pattern, start, ignoreCase)
+            if (at < 0) return
+            var cursor = start
+            while (cursor < at) {
+                if (cursor % 4096 == 0) check()
+                val c = text[cursor++]
+                if (c == '\n' || c == '\r') {
+                    if (c == '\r' && text.getOrNull(cursor) == '\n') cursor++
+                    line++
+                    start = cursor
+                }
+            }
+            var end = at + pattern.length
+            while (end < text.length && text[end] != '\r' && text[end] != '\n') {
+                if (end % 4096 == 0) check()
+                end++
+            }
+            if (!accept(line, at - start, start, end) || end == text.length) return
+            start = end + if (text[end] == '\r' && text.getOrNull(end + 1) == '\n') 2 else 1
+            line++
+        }
+    }
+
     private fun searchText(
         args: Args,
         target: VirtualFile?,
@@ -397,35 +430,45 @@ class IntelliJSearchTool(
                 return matches.size < limit
             }
             val content = runCatching {
-                val path = access.resolve(file.path)
-                if (file.fileType.isBinary) return true
-                val document = FileDocumentManager.getInstance().getCachedDocument(file)
-                if (document != null) {
-                    access.readChecked(path) {
+                val path = java.nio.file.Path.of(file.path)
+                require(path.isAbsolute)
+                access.readChecked(path) { size ->
+                    require(!file.fileType.isBinary)
+                    val document = FileDocumentManager.getInstance().getCachedDocument(file)
+                    if (document != null) {
                         require(document.textLength <= ProjectFileAccess.MAX_BYTES)
                         document.text.also { require('\u0000' !in it) }
+                    } else {
+                        val bytes = java.nio.file.Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            .use { it.readNBytes(size.toInt() + 1) }
+                        require(bytes.size.toLong() == size)
+                        access.decode(bytes, ProjectFileAccess.fileCharset(project, file)).removePrefix("\uFEFF")
                     }
-                } else {
-                    val revision = access.revision(path, ProjectFileAccess.fileCharset(project, file))
-                    if (!revision.exists) return true
-                    access.decode(revision.bytes, revision.charset).removePrefix("\uFEFF")
                 }
             }.onFailure { if (it is ProcessCanceledException || it is CancellationException || it is Error) throw it }
                 .getOrNull() ?: return true
 
+            if (regex == null) {
+                scanLiteral(content, args.pattern, args.caseSensitive != true, checkCancelled) { line, col, start, end ->
+                    val at = start + col
+                    val left = maxOf(start, at - MAX_CONTEXT_CHARS / 2)
+                    matches.add(SearchMatch(file.path, line, col, content.substring(at, at + args.pattern.length),
+                        content.substring(left, minOf(end, left + MAX_CONTEXT_CHARS))))
+                    matches.size < limit && !args.outputMode.equals("files_with_matches", true)
+                }
+                return matches.size < limit
+            }
             for ((lineIndex, line) in content.lineSequence().withIndex()) {
                 checkCancelled()
-                val hit = regex?.find(GuardedLine(line, checkCancelled))
-                val column = if (regex == null) line.indexOf(args.pattern, ignoreCase = args.caseSensitive != true)
-                    else hit?.range?.first ?: continue
-                if (column < 0) continue
+                val hit = regex.find(GuardedLine(line, checkCancelled)) ?: continue
+                val column = hit.range.first
                 val contextStart = (column - MAX_CONTEXT_CHARS / 2).coerceAtLeast(0)
                 matches.add(
                     SearchMatch(
                         file.path,
                         lineIndex + 1,
                         column,
-                        line.substring(column, minOf(hit?.range?.let { it.last + 1 } ?: (column + args.pattern.length), column + MAX_CONTEXT_CHARS)),
+                        line.substring(column, minOf(hit.range.last + 1, column + MAX_CONTEXT_CHARS)),
                         line.substring(contextStart, minOf(line.length, contextStart + MAX_CONTEXT_CHARS))
                     )
                 )
@@ -435,7 +478,7 @@ class IntelliJSearchTool(
             return true
         }
 
-        // Word indexes are a priority hint. Substrings and unindexed text still need the scoped scan.
+        // Whole words are only a priority hint. A complete substring index can exclude non-candidates.
         val priority = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
         if (target?.isDirectory != false && args.mode.equals("text", true)) {
             val word = Regex("[A-Za-z0-9_]{3,}").findAll(args.pattern).maxByOrNull { it.value.length }?.value
@@ -453,7 +496,22 @@ class IntelliJSearchTool(
             if (target?.isDirectory == false) visit(target)
             return matches.map { it.copy(context = null) }
         }
-        fun remaining(file: VirtualFile): Boolean = file in priority || visit(file)
+        val substringIndex = if (target?.isDirectory != false && args.mode.equals("text", true) &&
+            args.pattern.length >= 3 && args.pattern.all { it.code in 32..126 }) TextSearchService.getInstance() else null
+        val candidates = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
+        val covered = substringIndex?.processFilesWithText(args.pattern, Processor { file ->
+            checkCancelled()
+            candidates.add(file)
+            candidates.size < 4096
+        }, scope) == TextSearchService.TextSearchResult.FINISHED
+        val documents = FileDocumentManager.getInstance()
+        fun remaining(file: VirtualFile): Boolean {
+            checkCancelled()
+            if (file in priority || file.isDirectory) return true
+            if (covered && file !in candidates && !documents.isFileModified(file) &&
+                substringIndex!!.isInSearchableScope(file, project)) return true
+            return visit(file)
+        }
         when {
             target == null -> index.iterateContent(::remaining)
             target.isDirectory -> index.iterateContentUnderDirectory(target, ::remaining)

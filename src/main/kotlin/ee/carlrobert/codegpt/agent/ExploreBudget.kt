@@ -229,6 +229,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
                 key != null && key in failedWrites -> "Skipped unchanged failed Write. $writeIssue"
                 key != null && (applied[key.first] == key.second || !batch.add(key)) ->
                     "Skipped duplicate file change. Check the existing result and do not repeat it."
+                calls[index].tool == IntelliJSearchTool.NAME -> searches.priorEmptyHint(calls[index])
                 repeatedReadAfterFailure(calls[index]) ->
                     "Skipped repeated Read after Write failed. $writeIssue Use prior results or report the blocker."
                 else -> null

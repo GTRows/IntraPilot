@@ -45,6 +45,29 @@ class Workspace020Test {
         check(ee.carlrobert.codegpt.toolwindow.agent.selectedTranscript(turns, prompts.reversed(), 1, true) == null)
     }
 
+    @Test fun searchProjectionKeepsNewestResultAndRespectsBoundaries() {
+        val block = "Pattern: sample\nScope: project\nTotal matches: 5\n" + "project/file.ext sample\n".repeat(100)
+        fun pair(id: String, scope: String = "demo", result: String = block) = listOf<Message>(
+            Message.Tool.Call(id, "IntelliJSearch", """{"pattern":"sample","mode":"text","path":"$scope"}""",
+                ResponseMetaInfo.Empty),
+            Message.Tool.Result(id, "IntelliJSearch", result, RequestMetaInfo.Empty))
+        val history = pair("a") + pair("b")
+        val reduced = projectRepeatedReads(history)
+        check(reduced.size == 4 && reduced.last().content == block && reduced[1].content.length < 128)
+        check((reduced[1] as Message.Tool.Result).id == "a" && history[1].content == block)
+        val edit = Message.Tool.Call("e", "Edit", "{}", ResponseMetaInfo.Empty)
+        val user = Message.User("Next", RequestMetaInfo.Empty)
+        for (other in listOf(pair("b", "another"), pair("b", result = block + "changed"),
+            listOf(edit) + pair("b"), listOf(user) + pair("b"))) {
+            val original = pair("a") + other
+            check(projectRepeatedReads(original) === original)
+        }
+        val long = (0..99).flatMap { pair(it.toString()) }
+        val compact = projectRepeatedReads(long)
+        check(compact.count { it.content == block } == 1 && compact.size == long.size)
+        println("SearchProjection before=" + long.sumOf { it.content.length } + " after=" + compact.sumOf { it.content.length })
+    }
+
     private val page = "1\t" + "sample".repeat(64)
     private fun read(id: String, args: String = "same", result: String = page) = listOf<Message>(
         Message.Tool.Call(id, "Read", args, ResponseMetaInfo.Empty),
