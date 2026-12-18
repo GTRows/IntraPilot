@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-18
+
+### Agent timing and search performance
+
+- Agent now times each stage independently. Monitor shows the main model request duration, first output latency and observed output rate when streaming token counts are available.
+- Literal searches use the IntelliJ substring index to skip nonmatching files. Unsaved documents and files outside index coverage still use the checked search path.
+- Avoid rescanning completed empty searches and shorten identical search results in model requests while keeping conversation history and tool pairs intact.
+
 ## [0.2.1] - 2026-12-17
 
 ### Agent reliability

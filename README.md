@@ -41,7 +41,10 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## IntelliJ workflows in 0.2.1
+## IntelliJ workflows in 0.2.2
+
+- **Agent Monitor** shows current or last main request time, time to first output delta, cumulative model request time and observed output tokens per second. The rate uses the server's output count and the interval between the first and last output deltas. It is unavailable for a single burst or missing counts. Retries contribute to request duration.
+- **IntelliJSearch** narrows literal searches using the IDE index where coverage is complete. New instructions or confirmed file changes clear previous search results for repeat detection.
 
 - **Read** pages local text files up to 16 MiB. It shares the estimated remaining input budget across concurrent reads and returns at most 500 lines per page. Without context information it defaults to 250 lines. Writes remain limited to 1 MiB.
 - **Edit** requires a unique match unless you explicitly replace all. In Build with Read and Edit enabled, **EditSymbol** targets the body of a Java method by qualified class and method name (use the declaration line for overloads). For JavaScript and TypeScript, use #function or Class#method for block bodies. A mismatch in Edit can trigger a small permission-checked Read near a unique anchor. It never applies a correction automatically.

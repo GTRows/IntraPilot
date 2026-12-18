@@ -163,3 +163,6 @@ and documentation for 0.2.0.
 
 IntraPilot contributors updated file tools, script parsing, search, context
 handling, tool cards, tests and documentation for 0.2.1.
+
+IntraPilot contributors updated Agent event handling, timing, Monitor,
+search, prompt projection, tests and documentation for 0.2.2.
