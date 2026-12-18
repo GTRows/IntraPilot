@@ -541,6 +541,63 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(" text", ee.carlrobert.codegpt.codecompletions.CodeCompletionFormatter(myFixture.editor).format(" text"))
     }
 
+    fun testAgentStageSeparatesSearchFromNewModelRequest() {
+        var now = 0L
+        val label = ee.carlrobert.codegpt.ui.RequestProgressLabel(clock = { now })
+        label.showAgentStage("Search")
+        now = 410_000_000_000L
+        label.showAgentStage("Waiting")
+        assertEquals("Waiting", label.text)
+        now += 7_000_000_000L
+        label.showAgentStage("Waiting")
+        assertEquals(CodeGPTBundle.get("requestProgress.elapsed", "Waiting", 7), label.text)
+        label.showAgentStage("Waiting", restart = true)
+        assertEquals("Waiting", label.text)
+        label.clearStage()
+    }
+
+    fun testModelTimingSeparatesFirstDeltaToolTimeAndReportedOutput() {
+        var now = 0L
+        val run = ee.carlrobert.codegpt.toolwindow.agent.AgentRunActivity { now }
+        run.begin()
+        assertNull(run.modelSummary())
+        run.modelStart()
+        now += 250_000_000L
+        run.modelDelta()
+        now += 500_000_000L
+        run.modelDelta()
+        now += 500_000_000L
+        run.modelDelta()
+        now += 250_000_000L
+        run.modelEnd(21, true)
+        assertThat(run.modelSummary()).contains("First delta 250 ms", "20.0 tokens/s", "Model total 1500 ms")
+        run.tool("fixture")
+        now += 410_000_000_000L
+        run.result("fixture")
+        run.modelStart()
+        assertThat(run.modelSummary()).contains("#2 (active) 0 ms", "First delta pending", "Model total 1500 ms")
+        now += 100_000_000L
+        run.modelEnd(10, true)
+        assertThat(run.modelSummary()).contains("First delta n/a", "Output n/a", "Model total 1600 ms")
+        run.modelStart()
+        run.modelDelta()
+        now += 100_000_000L
+        run.modelEnd(90, true)
+        assertThat(run.modelSummary()).contains("Output n/a")
+        run.modelStart()
+        run.modelDelta()
+        now += 200_000_000L
+        run.modelDelta()
+        run.modelEnd(null, true)
+        assertThat(run.modelSummary()).contains("Output n/a")
+        run.modelStart()
+        run.finish("Stopped")
+        run.modelEnd(400, true)
+        assertThat(run.modelSummary()).contains("interrupted", "Output n/a")
+        run.begin()
+        assertNull(run.modelSummary())
+    }
+
     fun testModelProgressKeepsElapsedTimeAcrossStagesAndResetsOnStop() {
         var now = 0L
         val label = ee.carlrobert.codegpt.ui.RequestProgressLabel(clock = { now })
@@ -4808,7 +4865,28 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         return requests.single().messages
     }
 
+    fun testStreamingAgentMeasuresFirstContentAndExcludesTrailingUsageDelay() {
+        var nanos = 0L
+        val run = ee.carlrobert.codegpt.toolwindow.agent.AgentRunActivity { nanos }
+        run.begin()
+        val frames = kotlinx.coroutines.flow.flow<StreamFrame> {
+            emit(StreamFrame.TextDelta(""))
+            nanos = 250_000_000L
+            emit(StreamFrame.TextDelta("Synthetic "))
+            nanos = 1_250_000_000L
+            emit(StreamFrame.TextDelta("response"))
+            emit(StreamFrame.TextComplete("Synthetic response", 0))
+            nanos = 3_000_000_000L
+            emit(StreamFrame.End("stop", ResponseMetaInfo.Empty.copy(outputTokensCount = 11, totalTokensCount = 20)))
+        }
+        val result = runParentFixture(meter = run, frames = frames) { _, _ -> error("Expected streaming") }
+        assertThat(result).contains("Synthetic response")
+        assertThat(run.modelSummary()).contains("#1 (last)", "First delta 250 ms", "10.0 tokens/s", "Model total 3000 ms")
+    }
+
     private fun runParentFixture(
+        meter: ee.carlrobert.codegpt.toolwindow.agent.AgentRunActivity? = null,
+        frames: Flow<StreamFrame>? = null,
         approve: (String) -> Boolean = { error("Unexpected edit approval") },
         maxSteps: Int = 20,
         goal: () -> String? = { null },
@@ -4819,6 +4897,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             capabilities = emptyList(), contextLength = 16000)
         val events = object : AgentEvents {
             override fun currentTaskGoal(): String? = goal()
+            override fun onModelRequestStarted() { meter?.modelStart() }
+            override fun onModelOutputDelta() { meter?.modelDelta() }
+            override fun onModelRequestFinished(outputTokens: Int?, completed: Boolean) {
+                meter?.modelEnd(outputTokens, completed)
+            }
             override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
         }
         val executor = object : PromptExecutor() {
@@ -4826,7 +4909,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>) =
                 respond(++turns, prompt)
             override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
-                error("Unexpected streaming request")
+                frames ?: error("Unexpected streaming request")
             override suspend fun moderate(prompt: Prompt, model: LLModel): ModerationResult =
                 error("Unexpected moderation request")
             override fun close() = Unit
@@ -4838,7 +4921,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 project, executor, ArrayDeque(), HistoryCompressionConfig(
                     isLimitExceeded = { _, _ -> false },
                     compressionStrategy = codeAgentCompression(executor)
-                ), events, session, ServiceType.CUSTOM_OPENAI, stream = false
+                ), events, session, ServiceType.CUSTOM_OPENAI, stream = frames != null
             ),
             agentConfig = AIAgentConfig(
                 prompt = prompt("guard-fixture") { system("Inspect the synthetic example.") },
@@ -5183,7 +5266,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     results.forEach { assertThat(it.content).contains("Total matches: 0") }
                     listOf(lookup("b", extra = ""","limit":10,"caseSensitive":false"""))
                 }
-                3 -> listOf(lookup("c", "WIDGET"))
+                3 -> {
+                    assertThat(results.last().content).contains("Previous completed search", "No new scan")
+                    listOf(lookup("c", "WIDGET"))
+                }
                 4 -> {
                     assertEquals("c", results.last().id)
                     assertThat(results.last().content).contains("Skipped", "unresolved", "Read", "independent")

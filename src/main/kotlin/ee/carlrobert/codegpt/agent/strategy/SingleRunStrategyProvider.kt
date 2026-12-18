@@ -264,12 +264,28 @@ internal class SingleRunStrategyProvider(
 private suspend fun AIAgentLLMWriteSession.requestResponses(
     stream: Boolean,
     executor: PromptExecutor,
-    config: AIAgentConfig
+    config: AIAgentConfig,
+    events: AgentEvents
 ): List<Message.Response> {
-    return if (stream) {
+    events.onModelRequestStarted()
+    var completed = false
+    var tokens: Int? = null
+    try {
+        if (!stream) {
+            val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
+            val responses = executor.execute(preparedPrompt, model, tools)
+            tokens = responses.firstNotNullOfOrNull { it.metaInfo.outputTokensCount }
+            completed = true
+            return responses
+        }
         val streamFrames = mutableListOf<StreamFrame>()
-        requestLLMStreaming().collect { streamFrames.add(it) }
-        streamFrames
+        requestLLMStreaming().collect { frame ->
+            if (frame.hasOutputDelta()) events.onModelOutputDelta()
+            if (frame is StreamFrame.End) tokens = frame.metaInfo.outputTokensCount
+            streamFrames.add(frame)
+        }
+        completed = true
+        return streamFrames
             .toMessageResponses()
             .map {
                 if (it is Message.Tool.Call && it.tool != ExitTool.name) {
@@ -283,10 +299,16 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
                     it
                 }
             }
-    } else {
-        val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
-        executor.execute(preparedPrompt, model, tools)
+    } finally {
+        events.onModelRequestFinished(tokens, completed)
     }
+}
+
+internal fun StreamFrame.hasOutputDelta(): Boolean = when (this) {
+    is StreamFrame.TextDelta -> text.isNotEmpty()
+    is StreamFrame.ToolCallDelta -> !content.isNullOrEmpty() || !name.isNullOrEmpty()
+    is StreamFrame.ReasoningDelta -> !text.isNullOrEmpty() || !summary.isNullOrEmpty()
+    else -> false
 }
 
 private suspend fun AIAgentLLMWriteSession.requestAndPublish(
@@ -312,7 +334,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     val pinned = requestMessages !== original.messages
     if (pinned) rewritePrompt { original.copy(messages = requestMessages) }
     val modelResponses = try {
-        discardPrematureAgentExit(requestResponses(stream, executor, config)).map(::prepareToolCall)
+        discardPrematureAgentExit(requestResponses(stream, executor, config, events)).map(::prepareToolCall)
     } finally {
         if (pinned) rewritePrompt { original }
     }
@@ -427,6 +449,14 @@ internal class ParentSearchProgress(private val confirmedChanges: () -> Int = { 
             if (unchanged || timeout) repeated.add(query)
             else repeated.remove(query)
         }
+    }
+
+    fun priorEmptyHint(call: Message.Tool.Call): String? {
+        val query = lookupKey(call) ?: return null
+        if (previous[query] != "0" || query in repeated) return null
+        repeated.add(query)
+        return "Previous completed search: Total matches: 0. No new scan. " +
+            "Use a different term, a different scope or Read on a known file."
     }
 
     fun skippedResult(calls: List<Message.Tool.Call>): ReceivedToolResult? {

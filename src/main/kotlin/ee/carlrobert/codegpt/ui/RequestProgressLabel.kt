@@ -31,6 +31,11 @@ class RequestProgressLabel @JvmOverloads constructor(
         }
     }
 
+    internal fun showAgentStage(text: String, restart: Boolean = false) {
+        if (restart || stage != text) startedAt = null
+        showStage(text)
+    }
+
     fun showStage(text: String) {
         if (startedAt == null) startedAt = clock()
         stage = text

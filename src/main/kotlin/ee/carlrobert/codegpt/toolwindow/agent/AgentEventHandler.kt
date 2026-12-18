@@ -54,7 +54,7 @@ class AgentEventHandler(
     private val scrollablePanel: ChatToolWindowScrollablePanel,
     private val todoListPanel: TodoListPanel,
     private val userInputPanel: UserInputPanel,
-    private val onShowLoading: (String) -> Unit,
+    private val onShowLoading: (String, Boolean) -> Unit,
     private val onHideLoading: () -> Unit,
     private val onRunFinishedCallback: (Boolean) -> Unit = {},
     private val onRunCheckpointUpdatedCallback: (UUID, CheckpointRef?) -> Unit = { _, _ -> },
@@ -190,20 +190,35 @@ class AgentEventHandler(
         currentRollbackRunId = null
     }
 
-    private fun showLoading(text: String) {
+    override fun onModelRequestStarted() {
+        activity.modelStart()
+        val body = currentResponseBody
+        runInEdt {
+            if (!project.isDisposed && currentResponseBody === body) {
+                showLoading(CodeGPTBundle.get("toolwindow.agent.waitingForModel"), restart = true)
+            }
+        }
+    }
+
+    override fun onModelOutputDelta() = activity.modelDelta()
+
+    override fun onModelRequestFinished(outputTokens: Int?, completed: Boolean) =
+        activity.modelEnd(outputTokens, completed)
+
+    private fun showLoading(text: String, restart: Boolean = false) {
         if (!acceptsLiveThinking) return
         currentLoadingText = text
         if (loadingTextBeforeRetry != null) {
             loadingTextBeforeRetry = text
         }
-        onShowLoading(text)
+        onShowLoading(text, restart)
     }
 
     private fun showRetryLoading(text: String) {
         if (loadingTextBeforeRetry == null) {
             loadingTextBeforeRetry = currentLoadingText
         }
-        onShowLoading(text)
+        onShowLoading(text, true)
     }
 
     internal fun clearApprovalContainer() {
@@ -534,7 +549,10 @@ class AgentEventHandler(
         bufferResponse(text, thinking = false)
     }
 
-    override fun onThinkingDelta(text: String) = bufferResponse(text, thinking = true)
+    override fun onThinkingDelta(text: String) {
+        if (text.isNotEmpty()) activity.modelDelta()
+        bufferResponse(text, thinking = true)
+    }
 
     private fun bufferResponse(text: String, thinking: Boolean) {
         if (text.isEmpty()) return

@@ -260,8 +260,8 @@ class AgentToolWindowTabPanel(
         scrollablePanel = scrollablePanel,
         todoListPanel = todoListPanel,
         userInputPanel = userInputPanel,
-        onShowLoading = { text ->
-            loadingLabel.showStage(text)
+        onShowLoading = { text, restart ->
+            loadingLabel.showAgentStage(text, restart)
             revalidate()
             repaint()
         },
@@ -1580,6 +1580,9 @@ class AgentToolWindowTabPanel(
                         }
                         add(JBLabel(item.eventHandler.runSummary()))
                     })
+                    item.eventHandler.activity.modelSummary()?.let { metrics ->
+                        rows.add(JBLabel(metrics))
+                    }
                 }
                 rows.revalidate()
                 rows.repaint()

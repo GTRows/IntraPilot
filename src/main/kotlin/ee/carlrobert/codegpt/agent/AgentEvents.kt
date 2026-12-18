@@ -10,6 +10,9 @@ import java.util.UUID
 
 interface AgentEvents {
     suspend fun projectGuidance(): String? = null
+    fun onModelRequestStarted() {}
+    fun onModelOutputDelta() {}
+    fun onModelRequestFinished(outputTokens: Int?, completed: Boolean) {}
     fun cacheSample(input: Int?, cached: Int?) {}
     fun currentTaskGoal(): String? = null
     fun onTextReceived(text: String) {}
