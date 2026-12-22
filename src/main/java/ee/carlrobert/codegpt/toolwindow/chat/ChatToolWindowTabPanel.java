@@ -694,7 +694,10 @@ public class ChatToolWindowTabPanel implements Disposable {
         },
         this);
 
-    showInputLoading(CodeGPTBundle.get("requestProgress.waiting"));
+    loadingLabel.startPrompt(CodeGPTBundle.get("requestProgress.waiting"),
+        responseMessagePanel::showPromptDuration);
+    rootPanel.revalidate();
+    rootPanel.repaint();
     requestHandler.call(callParameters);
   }
 

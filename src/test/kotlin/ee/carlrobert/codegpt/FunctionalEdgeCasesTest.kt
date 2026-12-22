@@ -544,16 +544,40 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testAgentStageSeparatesSearchFromNewModelRequest() {
         var now = 0L
         val label = ee.carlrobert.codegpt.ui.RequestProgressLabel(clock = { now })
-        label.showAgentStage("Search")
+        val first = ee.carlrobert.codegpt.toolwindow.ui.ResponseMessagePanel()
+        val second = ee.carlrobert.codegpt.toolwindow.ui.ResponseMessagePanel()
+        fun total(seconds: String) = CodeGPTBundle.get("requestProgress.total", seconds)
+        fun visibleTotals(panel: javax.swing.JPanel) = settingsComponents(panel)
+            .filterIsInstance<javax.swing.JLabel>().filter { it.isVisible && it.text in listOf(total("419"), total("3"), total("<1")) }
+            .map { it.text }.toList()
+
+        label.startPrompt("Search", first::showPromptDuration)
         now = 410_000_000_000L
         label.showAgentStage("Waiting")
-        assertEquals("Waiting", label.text)
+        assertEquals(total("410") + "  |  Waiting", label.text)
         now += 7_000_000_000L
         label.showAgentStage("Waiting")
-        assertEquals(CodeGPTBundle.get("requestProgress.elapsed", "Waiting", 7), label.text)
+        assertEquals(total("417") + "  |  " + CodeGPTBundle.get("requestProgress.elapsed", "Waiting", 7), label.text)
         label.showAgentStage("Waiting", restart = true)
-        assertEquals("Waiting", label.text)
+        assertEquals(total("417") + "  |  Waiting", label.text)
+        now += 2_000_000_000L
         label.clearStage()
+        label.clearStage()
+        assertFalse(label.isVisible)
+        assertEquals(listOf(total("419")), visibleTotals(first))
+
+        label.startPrompt("Waiting", second::showPromptDuration)
+        now += 3_000_000_000L
+        label.showStage("Generating")
+        assertEquals(total("3") + "  |  Generating", label.text)
+        label.clearStage()
+        assertEquals(listOf(total("3")), visibleTotals(second))
+        label.startPrompt("Retry", second::showPromptDuration)
+        assertTrue(visibleTotals(second).isEmpty())
+        now += 400_000_000L
+        label.clearStage()
+        assertEquals(listOf(total("<1")), visibleTotals(second))
+        assertEquals(listOf(total("419")), visibleTotals(first))
     }
 
     fun testModelTimingSeparatesFirstDeltaToolTimeAndReportedOutput() {
@@ -2004,6 +2028,40 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }
             awaitUiUpdate { field.preferredSize.height > initial }
             assertEquals(1, changes)
+        } finally {
+            Disposer.dispose(field)
+        }
+    }
+
+    fun testPastedPromptClearsAfterEditorRecreation() {
+        val field = PromptTextField(project, TagManager(), {}, {}, {}, onSubmit = {})
+        field.setDisposedWith(field)
+        try {
+            val original = requireNotNull(field.getEditor(true))
+            val pasted = "large paste ".repeat(40)
+            field.insertPlaceholderFor(pasted)
+            assertTrue(field.text.length < pasted.length)
+            assertEquals(pasted, field.getExpandedText())
+
+            field.setDocument(original.document)
+            assertNotSame(original, requireNotNull(field.editor))
+            val expanded = field.getExpandedText()
+            field.clear()
+            assertEquals(pasted, expanded)
+            assertEquals("", field.getExpandedText())
+            field.insertPlaceholderFor("next prompt")
+            assertEquals("next prompt", field.getExpandedText())
+
+            field.clear()
+            field.insertPlaceholderFor(pasted)
+            field.setDocument(field.document)
+            val replacement = requireNotNull(field.editor)
+            replacement.caretModel.moveToOffset(0)
+            field.insertPlaceholderFor("prefix ")
+            assertEquals("prefix " + pasted, field.getExpandedText())
+            replacement.caretModel.moveToOffset(field.document.textLength)
+            assertTrue(field.handlePlaceholderDelete(isBackspace = true))
+            assertEquals("prefix ", field.getExpandedText())
         } finally {
             Disposer.dispose(field)
         }

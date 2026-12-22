@@ -209,8 +209,7 @@ class PromptTextField(
                     editor.document.replaceString(start, end, placeholder.content)
                     editor.caretModel.moveToOffset(start + placeholder.content.length)
                 }
-                editor.markupModel.removeHighlighter(placeholder.highlighter)
-                placeholders.remove(placeholder)
+                removePlaceholder(placeholder)
             }
         }
         mouseClickListener = clickListener
@@ -551,7 +550,7 @@ class PromptTextField(
             effectType = EffectType.ROUNDED_BOX
             effectColor = JBColor(0xC4C9D0, 0x44484F)
         }
-        val highlighter = editor.markupModel.addRangeHighlighter(
+        val highlighter = editor.filteredDocumentMarkupModel.addRangeHighlighter(
             start,
             end,
             HighlighterLayer.ADDITIONAL_SYNTAX,
@@ -606,9 +605,12 @@ class PromptTextField(
         }
     }
 
+    private fun removePlaceholder(placeholder: PastePlaceholder) {
+        if (placeholders.remove(placeholder)) placeholder.highlighter.dispose()
+    }
+
     private fun clearPlaceholders() {
-        val ed = this.editor as? EditorEx ?: return
-        placeholders.forEach { ph -> ed.markupModel.removeHighlighter(ph.highlighter) }
+        placeholders.forEach { it.highlighter.dispose() }
         placeholders.clear()
     }
 
@@ -629,8 +631,7 @@ class PromptTextField(
                     document.deleteString(newStart, newEnd)
                     caret.moveToOffset(newStart)
                 }
-                intersecting.forEach { ph -> editor.markupModel.removeHighlighter(ph.highlighter) }
-                placeholders.removeAll(intersecting.toSet())
+                intersecting.forEach(::removePlaceholder)
                 selectionModel.removeSelection()
                 return true
             }
@@ -646,8 +647,7 @@ class PromptTextField(
             document.deleteString(start, end)
             caret.moveToOffset(start)
         }
-        editor.markupModel.removeHighlighter(placeholder.highlighter)
-        placeholders.remove(placeholder)
+        removePlaceholder(placeholder)
         return true
     }
 
@@ -857,7 +857,6 @@ class PromptTextField(
     private fun prunePlaceholders(event: DocumentEvent) {
         if (placeholders.isEmpty()) return
 
-        val editor = editor as? EditorEx ?: return
         val document = event.document
         val textLength = document.textLength
         val placeholdersToRemove = mutableListOf<PastePlaceholder>()
@@ -882,12 +881,7 @@ class PromptTextField(
                 placeholdersToRemove.add(placeholder)
             }
         }
-        if (placeholdersToRemove.isNotEmpty()) {
-            placeholdersToRemove.forEach { placeholder ->
-                editor.markupModel.removeHighlighter(placeholder.highlighter)
-            }
-            placeholders.removeAll(placeholdersToRemove.toSet())
-        }
+        placeholdersToRemove.forEach(::removePlaceholder)
     }
 
     private fun isAtSymbolTyped(event: DocumentEvent): Boolean {

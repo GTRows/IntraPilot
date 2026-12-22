@@ -13,6 +13,11 @@ import javax.swing.SwingConstants
 
 open class ResponseMessagePanel : BaseMessagePanel() {
 
+    private val duration = JBLabel().apply {
+        isVisible = false
+        foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
+    }
+
     private val originalContent = BorderLayoutPanel().apply {
         isOpaque = false
     }
@@ -31,6 +36,7 @@ open class ResponseMessagePanel : BaseMessagePanel() {
     }
 
     init {
+        addHeaderRightComponent(duration)
         addContent(createContentWrapper())
     }
 
@@ -39,6 +45,11 @@ open class ResponseMessagePanel : BaseMessagePanel() {
             isOpaque = false
             add(originalContent, BorderLayout.CENTER)
         }
+    }
+
+    fun showPromptDuration(value: String) {
+        duration.text = value
+        duration.isVisible = value.isNotEmpty()
     }
 
     fun setResponseContent(content: JComponent) {

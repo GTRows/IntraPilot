@@ -39,9 +39,11 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Security](docs/pages/privacy.mdx) for what the plugin sends and stores.
 
-IntraPilot is currently in test. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
+IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## IntelliJ workflows in 0.2.2
+## IntelliJ workflows in 0.2.3
+
+- **Agent and Chat** show elapsed time for each prompt across stages and retries. The final time remains in the response header. Large pasted blocks stay editable when IntelliJ recreates the input editor.
 
 - **Agent Monitor** shows current or last main request time, time to first output delta, cumulative model request time and observed output tokens per second. The rate uses the server's output count and the interval between the first and last output deltas. It is unavailable for a single burst or missing counts. Retries contribute to request duration.
 - **IntelliJSearch** narrows literal searches using the IDE index where coverage is complete. New instructions or confirmed file changes clear previous search results for repeat detection.

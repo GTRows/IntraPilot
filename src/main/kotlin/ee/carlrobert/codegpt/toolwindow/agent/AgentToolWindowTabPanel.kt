@@ -512,7 +512,9 @@ class AgentToolWindowTabPanel(
         eventHandler.setCurrentResponseBody(responseBody)
         eventHandler.setCurrentRollbackRunId(rollbackRunId)
 
-        loadingLabel.showStage(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
+        loadingLabel.startPrompt(
+            CodeGPTBundle.get("toolwindow.agent.waitingForModel"), responsePanel::showPromptDuration
+        )
 
         refreshQueuedMessages(promoting = true)
         userInputPanel.setStopEnabled(true)
@@ -1064,7 +1066,9 @@ class AgentToolWindowTabPanel(
         eventHandler.resetForNewSubmission()
         eventHandler.setCurrentResponseBody(responseBody)
         eventHandler.setCurrentRollbackRunId(rollbackRunId)
-        loadingLabel.showStage(CodeGPTBundle.get("toolwindow.agent.waitingForModel"))
+        loadingLabel.startPrompt(
+            CodeGPTBundle.get("toolwindow.agent.waitingForModel"), responsePanel::showPromptDuration
+        )
         userInputPanel.setStopEnabled(true)
 
         scrollablePanel.update()

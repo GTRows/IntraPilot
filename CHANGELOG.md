@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+### Prompt timing and pasted text
+
+- Agent and Chat show total elapsed time in each response header. The timer continues across stages and retries and stays visible after completion or cancellation. Time in the queue is excluded.
+- Fixed an IntelliJ error when clearing a prompt after the editor was recreated. Large pasted blocks now keep their contents and positions as you edit the prompt.
+
 ## [0.2.2] - 2026-12-18
 
 ### Agent timing and search performance

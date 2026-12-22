@@ -166,3 +166,6 @@ handling, tool cards, tests and documentation for 0.2.1.
 
 IntraPilot contributors updated Agent event handling, timing, Monitor,
 search, prompt projection, tests and documentation for 0.2.2.
+
+IntraPilot contributors updated Agent and Chat response timing, pasted prompt
+handling, localized messages, tests and documentation for 0.2.3.
