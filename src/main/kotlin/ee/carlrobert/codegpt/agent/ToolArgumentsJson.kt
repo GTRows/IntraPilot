@@ -63,7 +63,7 @@ private val wholeNumber = Regex("[0-9]+(?:[.]0+)?")
 private val lookupParser = com.fasterxml.jackson.databind.ObjectMapper()
     .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
     .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-private val readFields = setOf("file_path", "offset", "limit", "column")
+private val readFields = setOf("file_path", "offset", "limit", "column", "end_line")
 private val searchFields = setOf("pattern", "mode", "scope", "path", "caseSensitive", "fileType", "outputMode", "limit", "offset")
 
 private fun JsonElement.whole(): Int? {
@@ -86,6 +86,9 @@ private fun normalizedLookup(raw: String, search: Boolean): String? {
     for ((name, value) in args) {
         val key = when (name) {
             "file_path", "filePath", "path" -> if (search) "path" else "file_path"
+            "file" -> if (!search) "file_path" else return null
+            "start_line", "startLine" -> if (!search) "offset" else return null
+            "end_line", "endLine" -> if (!search) "end_line" else return null
             "case_sensitive" -> "caseSensitive"
             "output_mode" -> "outputMode"
             "file_type" -> "fileType"
@@ -95,7 +98,7 @@ private fun normalizedLookup(raw: String, search: Boolean): String? {
         if (key !in permitted || key in fields) return null
         fields[key] = when {
             value == JsonNull && name == key && key !in setOf("file_path", "pattern") -> value
-            key in setOf("offset", "limit", "column") -> {
+            key in setOf("offset", "limit", "column", "end_line") -> {
                 val number = value.whole() ?: return null
                 if (number < 1 && !(search && key == "offset")) return null
                 if (!search && key == "limit" && number > ReadTool.MAX_READ_LINES) return null
@@ -109,11 +112,19 @@ private fun normalizedLookup(raw: String, search: Boolean): String? {
         }
     }
     if (!search) {
+        if ("end_line" in fields) {
+            val end = fields.remove("end_line")?.whole() ?: return null
+            val start = fields["offset"]?.whole() ?: return null
+            val count = end - start + 1
+            if (count !in 1..ReadTool.MAX_READ_LINES || "limit" in fields) return null
+            fields["limit"] = JsonPrimitive(count)
+        }
         if ("column" in fields && fields["column"] != JsonNull) {
             if (fields["limit"] == null || fields["limit"] == JsonNull) fields["limit"] = JsonPrimitive(1)
             if (fields["limit"] != JsonPrimitive(1)) return null
         }
     } else {
+        if (fields["mode"] == JsonPrimitive("list") && "pattern" !in fields) fields["pattern"] = JsonPrimitive("*")
         if ("file_path" in args || "filePath" in args) {
             if (fields["scope"] == null || fields["scope"] == JsonNull) fields["scope"] = JsonPrimitive("file")
             if (fields["scope"] != JsonPrimitive("file")) return null

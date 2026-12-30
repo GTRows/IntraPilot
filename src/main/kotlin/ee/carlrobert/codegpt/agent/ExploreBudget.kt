@@ -242,6 +242,9 @@ internal class ToolRunProgress(
     private var writeIssue: String? = null
     private var declinedChange = false
     private var staleRounds = 0
+    private var invalidCalls = 0
+    private var failedCalls = 0
+    private val stalledReads = mutableSetOf<ReadTool.Args>()
     private var resultsReceived = 0
     internal var confirmedChanges = 0
         private set
@@ -256,7 +259,14 @@ internal class ToolRunProgress(
         readsAfterFailure.clear()
         writeIssue = null
         seen.clear()
+        clearStall()
+    }
+
+    private fun clearStall() {
         staleRounds = 0
+        invalidCalls = 0
+        failedCalls = 0
+        stalledReads.clear()
     }
 
     private fun digest(text: String) = java.util.HexFormat.of().formatHex(
@@ -381,7 +391,20 @@ internal class ToolRunProgress(
         currentCoroutineContext().ensureActive()
         if (changesBefore == confirmedChanges) searches.record(calls, results)
         if (!repeatedMismatch || progress) repeatedEdit = null
-        staleRounds = if (progress) 0 else staleRounds + 1
+        if (progress) clearStall() else {
+            staleRounds++
+            for ((index, call) in calls.withIndex()) {
+                if (skipped[index] != null) continue
+                when (results[index].resultKind) {
+                    is ToolResultKind.ValidationError -> invalidCalls++
+                    is ToolResultKind.Success -> if (call.tool == ReadTool.NAME) {
+                        val read = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args
+                        if (read != null) stalledReads.add(read.copy(offset = read.offset ?: 1))
+                    }
+                    else -> failedCalls++
+                }
+            }
+        }
         return results
     }
 
@@ -399,15 +422,23 @@ internal class ToolRunProgress(
                 "step budget reached"
             writeIssue != null && staleRounds >= 2 -> "write blocked"
             repeatedEdit != null && staleRounds > 0 -> "repeated edit mismatch"
+            staleRounds >= 4 && maximum == Int.MAX_VALUE && invalidCalls > 0 ->
+                "invalid tool arguments. Rejected before execution: $invalidCalls"
+            staleRounds >= 4 && maximum == Int.MAX_VALUE && failedCalls > 0 ->
+                "tool execution failed. Failed calls: $failedCalls"
             staleRounds >= 4 -> "repeated tools made no progress"
             else -> return null
         }
-        return Message.Assistant(
-            "Incomplete: $reason. Tool results: $resultsReceived. Confirmed file changes: $confirmedChanges. " +
+        val countLabel = if (invalidCalls > 0 && maximum == Int.MAX_VALUE) "Tool requests" else "Tool results"
+        val stop = Message.Assistant(
+            "Incomplete: $reason. $countLabel: $resultsReceived. Confirmed file changes: $confirmedChanges. " +
                 (writeIssue?.let { "Write: $it " } ?: "") +
                 (repeatedEdit?.let { "Edit: " + it.hint + " " } ?: "") +
                 "Check existing results before continuing only unresolved items. Do not replay changes or restart discovery.",
             ResponseMetaInfo.Empty
         )
+        if (maximum == Int.MAX_VALUE && staleRounds == 4 && writeIssue == null && repeatedEdit == null &&
+            searches.recoverStall(stop, stalledReads.toSet(), invalidCalls)) return null
+        return stop
     }
 }

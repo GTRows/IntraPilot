@@ -6827,6 +6827,96 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testInteractiveRecoversUnexecutedCallsAfterRootDiscovery() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "Guide.md", "first\nnext item")
+        val offered = mutableListOf<Set<String>>()
+        val answer = runParentFixture(maxSteps = ProxyAIAgent.iterationLimit(false, false), tasks = true,
+            offered = { offered.add(it.map { tool -> tool.name }.toSet()) }) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            fun call(name: String, args: String) = PromptMessage.Tool.Call("$name-$turn", name, args, ResponseMetaInfo.Empty)
+            when (turn) {
+                1 -> listOf(call("TodoWrite", """{"todos":[{"content":"Discover","activeForm":"Reading","status":"IN_PROGRESS"}]}"""),
+                    call("IntelliJSearch", """{"mode":"list","path":".","scope":"directory","limit":100}"""),
+                    call("Read", """{"file_path":"Guide.md","limit":1}"""))
+                2, 3, 4, 5 -> {
+                    assertThat(results[1].content).contains("Guide.md")
+                    assertThat(results[2].content).contains("first")
+                    listOf(if (turn % 2 == 0) call("Read", """{"path":"PRIVATE","limit":-1}""")
+                        else call("IntelliJSearch", """{"pattern":"PRIVATE","scope":"file"}"""))
+                }
+                6 -> {
+                    assertEquals(7, results.size)
+                    assertEquals(setOf("Read", "IntelliJSearch", "TodoWrite"), offered.last())
+                    assertThat(prompt.messages.last().content).contains("4 invalid tool calls")
+                    assertThat(prompt.messages.joinToString { it.content }).doesNotContain("PRIVATE")
+                    listOf(call("Write", """{"file_path":"unsafe.txt","content":"blocked"}"""),
+                        call("Read", """{"file":"Guide.md","start_line":2,"end_line":2}"""))
+                }
+                7 -> {
+                    assertEquals(8, results.size)
+                    assertThat(results.last().content).contains("next item").doesNotContain("first")
+                    assertTrue("Write" in offered.last())
+                    listOf(PromptMessage.Assistant("Verified", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        assertEquals("Verified", answer)
+        assertFalse(Files.exists(root.resolve("unsafe.txt")))
+    }
+
+    fun testInteractiveInvalidRecoveryStopsWithAccurateReason() {
+        var calls = 0
+        val answer = runParentFixture(maxSteps = ProxyAIAgent.iterationLimit(false, false)) { turn, _ ->
+            check(++calls <= 5)
+            listOf(PromptMessage.Tool.Call("bad-$turn", "Read",
+                """{"file_path":"PRIVATE","start_line":5,"end_line":3}""", ResponseMetaInfo.Empty))
+        }
+        assertEquals(5, calls)
+        assertThat(answer).contains("invalid tool arguments", "Rejected before execution: 4")
+            .doesNotContain("PRIVATE", "repeated tools")
+        for (raw in listOf("""{"file":"x","path":"y"}""", """{"file":"x","end_line":2}""",
+            """{"file":"x","startLine":1,"endLine":501}""", """{"file":"x","offset":1,"start_line":2}""",
+            """{"file":"x","start_line":1,"end_line":2,"limit":2}""")) {
+            assertEquals("{}", ee.carlrobert.codegpt.agent.prepareToolCall(
+                PromptMessage.Tool.Call("bad", "Read", raw, ResponseMetaInfo.Empty)).content)
+        }
+    }
+
+    fun testInteractiveStreamCanMoveToANewPageAfterRepeatedReads() {
+        addSearchFile(useSearchContentRoot(), "pages.txt", "first\nsecond")
+        var turn = 0
+        val frames = kotlinx.coroutines.flow.flow<StreamFrame> {
+            when (++turn) {
+                in 1..6 -> {
+                    val offset = if (turn == 6) 2 else 1
+                    emit(StreamFrame.ToolCallComplete("read-$turn", "Read",
+                        """{"file_path":"pages.txt","offset":$offset,"limit":1}""", 0))
+                    emit(StreamFrame.End("tool_calls"))
+                }
+                7 -> {
+                    emit(StreamFrame.TextDelta("Found the second line", 0))
+                    emit(StreamFrame.TextComplete("Found the second line", 0))
+                    emit(StreamFrame.End("stop"))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        val output = runParentFixture(maxSteps = ProxyAIAgent.iterationLimit(false, false), frames = frames,
+            inspectStream = { prompt, tools ->
+                if (turn == 5) {
+                    assertEquals(setOf("Read", "IntelliJSearch"), tools.map { it.name }.toSet())
+                    assertThat(prompt.messages.last().content).contains("new line range")
+                }
+                if (turn == 6) assertThat(prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().last().content)
+                    .contains("second").doesNotContain("first")
+            }) { _, _ -> error("Expected streaming") }
+        assertEquals(7, turn)
+        assertThat(output).contains("Found the second line")
+    }
+
     fun testInteractiveRepeatedReadsStillStopWithoutStepBudget() {
         addSearchFile(useSearchContentRoot(), "steps/repeat.txt", "same result")
         val answer = runParentFixture(maxSteps = ProxyAIAgent.iterationLimit(false, false)) { turn, _ ->

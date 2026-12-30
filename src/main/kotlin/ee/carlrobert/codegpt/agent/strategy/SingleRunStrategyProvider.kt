@@ -833,7 +833,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         requireNotNull(editTarget).guidance(),
         ai.koog.prompt.message.RequestMetaInfo.Empty)
     else if (recovery != null) requestMessages + Message.User(
-        recovery, ai.koog.prompt.message.RequestMetaInfo.Empty
+        recovery.guidance, ai.koog.prompt.message.RequestMetaInfo.Empty
     ) else if (answerOnly) requestMessages.mapIndexed { index, message ->
         if (index == 0 && message is Message.System) {
             val compact = ee.carlrobert.codegpt.agent.AgentSystemPrompts.inspectionPrompt(message.content)
@@ -870,9 +870,9 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         val allowed = modelResponses.filter { response ->
             response !is Message.Tool.Call || response.tool == ExitTool.name ||
                 response.tool in recoveryTools && tools.any { it.name == response.tool } &&
-                    (response.tool != IntelliJSearchTool.NAME || searches.isFresh(response))
+                    recovery.accepts(response, searches)
         }.let { if (it.size == modelResponses.size) modelResponses else it }
-        if (allowed.isEmpty()) listOf(Message.Assistant(
+        if (allowed.isEmpty()) listOf(recovery.fallback ?: Message.Assistant(
             "Incomplete: the lookup is unresolved. No additional actions ran. Continue with a known file or a narrower scope.",
             ai.koog.prompt.message.ResponseMetaInfo.Empty))
         else searches.select(limitAgentClarifications(allowed, clarificationAttempts))
@@ -958,7 +958,21 @@ internal class ParentSearchProgress(
     private var activeTask: String? = null
     private var unfinished = 0
     private val redirects = mutableSetOf<Pair<String?, Int>>()
-    private var recovery: String? = null
+    internal data class Recovery(
+        val guidance: String,
+        val fallback: Message.Assistant? = null,
+        val reads: Set<ReadTool.Args> = emptySet()
+    ) {
+        fun accepts(call: Message.Tool.Call, searches: ParentSearchProgress): Boolean {
+            if (call.content == "{}") return false
+            if (call.tool == IntelliJSearchTool.NAME) return searches.isFresh(call)
+            if (call.tool != ReadTool.NAME || reads.isEmpty()) return true
+            val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args ?: return false
+            return args.copy(offset = args.offset ?: 1) !in reads
+        }
+    }
+
+    private var recovery: Recovery? = null
 
     private var history: SearchContinuation? = null
     private val resumed = mutableSetOf<IntelliJSearchTool.Args>()
@@ -983,7 +997,21 @@ internal class ParentSearchProgress(
         return lookupKey(call)?.let { it !in previous } == true
     }
 
-    fun takeRecovery(): String? = recovery.also { recovery = null }
+    fun takeRecovery(): Recovery? = recovery.also { recovery = null }
+
+    fun recoverStall(stop: Message.Assistant, reads: Set<ReadTool.Args>, invalid: Int): Boolean {
+        if (!taskRecovery || recovery != null) return false
+        recovery = Recovery(
+            (if (invalid > 0) "$invalid invalid tool calls did not run. Correct the arguments. "
+             else "The last calls added no new evidence. ") +
+                "Continue the original task with a different permitted file, a new line range or a fresh scoped search. " +
+                "Read takes file_path, offset and limit. IntelliJSearch directory listing takes mode=list, pattern=* " +
+                "and the directory path. Stay within the requested scope. Never repeat a denial or a change. " +
+                "If no new evidence is available, summarize verified results and explain what remains unresolved.",
+            stop, reads
+        )
+        return true
+    }
 
     private fun noteEvidence(content: String) {
         if (content.isBlank()) return
@@ -1144,10 +1172,10 @@ internal class ParentSearchProgress(
         // A timed-out lookup never authorizes another scan. Give independent work a bounded turn.
         if (taskRecovery && redirects.size < 4 &&
             redirects.add(activeTask to evidence.size)) {
-            recovery = "This lookup is unresolved. Do not repeat it or infer absence. " +
+            recovery = Recovery("This lookup is unresolved. Do not repeat it or infer absence. " +
                 "Open tasks: $unfinished. Distinct observations: " + evidence.size +
                 ". Use a new scoped search, Read a known file or move to an independent task with TodoWrite. " +
-                "If neither is useful, summarize verified findings and identify missing evidence. Do not replay changes."
+                "If neither is useful, summarize verified findings and identify missing evidence. Do not replay changes.")
             return listOf(blocked.first())
         }
         return listOf(Message.Assistant(
