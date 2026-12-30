@@ -272,7 +272,15 @@ class ReadTool(
 
     @Volatile private var recentPage: RecentPage? = null
 
-    private fun readPage(
+    internal fun readPage(
+        access: ProjectFileAccess, path: Path, file: VirtualFile?, fileType: String, args: Args, budget: PageBudget,
+        checkCancelled: () -> Unit
+    ): Result.Success {
+        fun attempt() = readSnapshot(access, path, file, fileType, args, budget, checkCancelled)
+        return attempt() ?: requireNotNull(attempt()) { "File changed while reading" }
+    }
+
+    private fun readSnapshot(
         access: ProjectFileAccess,
         path: Path,
         file: VirtualFile?,
@@ -280,7 +288,7 @@ class ReadTool(
         args: Args,
         budget: PageBudget,
         checkCancelled: () -> Unit
-    ): Result.Success = access.readPageChecked(path) { size ->
+    ): Result.Success? = access.readPageChecked(path) { size ->
         val start = (args.offset ?: 1).coerceAtLeast(1) - 1
         val modified = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS)
         val manager = FileDocumentManager.getInstance()
@@ -291,10 +299,16 @@ class ReadTool(
         val dirty = runReadAction { document != null && manager.isDocumentUnsaved(document) }
         fun verify() = runReadAction {
             checkCancelled()
-            require(file == null || file.isValid && file.toNioPath() == path &&
-                manager.getCachedDocument(file) === document &&
-                (document == null || document.modificationStamp == stamp && manager.isDocumentUnsaved(document) == dirty) &&
-                ProjectFileAccess.fileCharset(project, file) == charset) { "File changed while reading" }
+            if (file == null) return@runReadAction true
+            require(file.isValid && file.toNioPath() == path && ProjectFileAccess.fileCharset(project, file) == charset) {
+                "File changed while reading"
+            }
+            val current = manager.getCachedDocument(file)
+            // The editor can open an unchanged disk file while its first page is being tokenized.
+            if (document == null && current != null && !manager.isDocumentUnsaved(current)) return@runReadAction false
+            require(current === document && (document == null || document.modificationStamp == stamp &&
+                manager.isDocumentUnsaved(document) == dirty)) { "File changed while reading" }
+            true
         }
         if (document != null) {
             verify()
@@ -325,7 +339,7 @@ class ReadTool(
         } else {
             diskPage(path, size, charset, args, fileType, start, budget, checkCancelled)
         }).copy(unsaved = dirty, encoding = charset.name())
-        verify()
+        if (!verify()) return@readPageChecked null
         if (document != null && lines != null) recentPage = RecentPage(java.lang.ref.WeakReference(document), requireNotNull(stamp),
             modified, size, args, budget, java.lang.ref.WeakReference(page))
         page

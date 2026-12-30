@@ -319,8 +319,7 @@ class IntelliJSearchTool(
 
     internal suspend fun recoverTimeout(args: Args): Result {
         currentCoroutineContext().ensureActive()
-        val leads = if (!com.intellij.openapi.project.DumbService.isDumb(project) &&
-            args.mode.lowercase() in setOf("text", "names") && args.validationError() == null) {
+        val leads = if (args.mode.lowercase() in setOf("text", "names") && args.validationError() == null) {
             try {
                 withTimeout(900L) { search(args, "exactFilename", (args.limit ?: 3).coerceIn(1, 3)) }?.matches.orEmpty()
             } catch (_: TimeoutCancellationException) {

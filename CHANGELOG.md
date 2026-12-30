@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let interactive Agent runs earn more steps for new read or search evidence and confirmed changes. Keep scheduled and delegated limits and repeated-call guards.
 
 - List the project root with a dot path and match directory globs against relative paths. Listings and file globs work during IDE indexing. Protected metadata stays excluded.
+- Recheck a read once when IntelliJ opens an unchanged file mid-read. Reject actual editor or disk changes.
 - Distinguish missing, ignored and protected files in Read cards. Mark unsuccessful searches and reads as failed.
 
 ## [0.6.0] - 2026-12-30

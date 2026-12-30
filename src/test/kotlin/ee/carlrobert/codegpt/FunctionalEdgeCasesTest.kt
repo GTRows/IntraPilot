@@ -5486,6 +5486,33 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testReadHandlesEditorLoadingDuringDiskRead() {
+        val root = useSearchContentRoot()
+        val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(project.basePath)
+        val reader = ReadTool(project, "loading", HookManager(project))
+        val manager = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+        for (edit in listOf(false, true)) {
+            val file = addSearchFile(root, "opening-$edit.txt", "original")
+            assertNull(manager.getCachedDocument(file))
+            var opened: com.intellij.openapi.editor.Document? = null
+            val result = runCatching {
+                reader.readPage(access, file.toNioPath(), file, "text", ReadTool.Args(file.name),
+                    requireNotNull(ReadTool.pageBudget(null))) {
+                    if (opened == null) {
+                        val doc = requireNotNull(manager.getDocument(file))
+                        opened = doc
+                        if (edit) com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, Runnable {
+                            doc.setText("changed")
+                        })
+                    }
+                }
+            }
+            assertNotNull(opened)
+            if (edit) assertEquals("File changed while reading", result.exceptionOrNull()?.message)
+            else assertEquals("1\toriginal", result.getOrThrow().content)
+        }
+    }
+
     fun testReadHandlesStaleEditorCacheClipAndExclusions() {
         val root = useSearchContentRoot()
         val file = addSearchFile(root, "snapshot/range.txt", "old")
