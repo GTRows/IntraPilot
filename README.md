@@ -41,6 +41,18 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## 0.3.0 preview
+
+Use this unsigned GitHub pre-release only for organization-approved tests with synthetic data. Independent network and process isolation checks are pending.
+
+- Send a prompt directly in an idle tab. Use the queue while a run is active. Resize the tool window to switch between the compact panel and the wider workspace. Start a chat in a category or find unassigned chats in Recents.
+- Continue a stalled search in the same tab. Repeating a timed-out query does not prove there were no matches. Try another directory, a different term or a known file. A new request or a change to project content or permissions invalidates remembered misses.
+- Enable the IDE bridge in **Workflows** for usages, breakpoints, run configurations, debugger controls and evaluation. Review each proposed action and inspect the selected configuration before running it.
+- Select a repository by project-relative path, manage worktrees and changelists, or shelve a complete changelist. Review binary files and renames before restoring. Preserve conflicting local changes or use the IDE merge workflow for text.
+- Enable up to three parallel read-only helpers. Changes run in order. Local indexing and review tools can help select project context.
+- Configure project schedules with five cron fields. The IDE and project must be open. Review missed jobs and start them manually. A scheduled request cannot edit files or run terminal commands.
+- For unmanaged test projects, optional named HTTPS apps use a credential stored in PasswordSafe. Review each target and request. Never paste secrets into a prompt. Optional terminal commands require approval, run with your OS permissions and can access the network outside the app allowlist. Stop background jobs from the workspace. Review output before sharing it.
+
 ## IntelliJ workflows in 0.2.3
 
 - **Agent and Chat** show elapsed time for each prompt across stages and retries. The final time remains in the response header. Large pasted blocks stay editable when IntelliJ recreates the input editor.

@@ -169,3 +169,7 @@ search, prompt projection, tests and documentation for 0.2.2.
 
 IntraPilot contributors updated Agent and Chat response timing, pasted prompt
 handling, localized messages, tests and documentation for 0.2.3.
+
+IntraPilot contributors updated Agent and Chat, IntelliJ and Git workflows,
+local integrations, search, context management, permissions, tests and
+documentation for 0.3.0.

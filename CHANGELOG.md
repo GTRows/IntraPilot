@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+GitHub pre-release for synthetic testing only.
+
+- Redesigned the narrow and wide Agent workspace, history categories, queue, prompt controls and tool activity.
+- Added IntelliJ debugging and evaluation, multi-root Git selection, worktrees, changelist operations and Shelf support for binary files, renames and conflict handling.
+- Added opt-in app requests, schedules with manual catch-up, background commands and parallel read-only tasks.
+- Improved local context indexing, model request handling and review of proposed actions.
+- Kept partial search results, distinguished timeouts from empty results and isolated duplicate detection by query and scope. A same-tab continuation can skip a closed lookup and move to a fresh search or file page.
+
 ## [0.2.3] - 2026-12-23
 
 ### Prompt timing and pasted text
