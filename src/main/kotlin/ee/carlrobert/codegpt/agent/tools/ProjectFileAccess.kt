@@ -13,7 +13,9 @@ import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.WinBase
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinNT
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
@@ -296,16 +298,18 @@ internal class ProjectFileAccess(basePath: String?) {
                 } ?: !mutation.disk.exists
             }
 
-    fun confirmSaved(mutation: Mutation): Int {
+    suspend fun confirmSaved(mutation: Mutation): Int = withContext(Dispatchers.IO) {
         val saved = revision(mutation.path, mutation.disk.charset)
         require(saved.exists &&
             normalizeText(decode(saved.bytes, saved.charset)).removePrefix("\uFEFF") == mutation.after.removePrefix("\uFEFF") &&
             mutation.document?.let { document ->
-                val manager = FileDocumentManager.getInstance()
-                !manager.isDocumentUnsaved(document) && document.text == mutation.after &&
-                    manager.getFile(document)?.charset == mutation.disk.charset
+                runReadAction {
+                    val manager = FileDocumentManager.getInstance()
+                    !manager.isDocumentUnsaved(document) && document.text == mutation.after &&
+                        manager.getFile(document)?.charset == mutation.disk.charset
+                }
             } != false) { SAVE_FAILED }
-        return saved.bytes.size
+        saved.bytes.size
     }
 
     private fun attributes(path: Path): BasicFileAttributes? = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: NoSuchFileException) { null }

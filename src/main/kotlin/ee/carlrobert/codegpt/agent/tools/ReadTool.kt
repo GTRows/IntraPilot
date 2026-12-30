@@ -14,7 +14,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
-import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
 import ee.carlrobert.codegpt.settings.hooks.HookEventType
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.countTokens
@@ -125,7 +124,9 @@ class ReadTool(
         ) : Result()
     }
 
-    override suspend fun doExecute(args: Args): Result {
+    override suspend fun doExecute(args: Args): Result = withContext(Dispatchers.IO) { readFile(args) }
+
+    private suspend fun readFile(args: Args): Result {
         if (args.column != null && (args.column !in 1..ProjectFileAccess.MAX_READ_BYTES || args.limit != 1))
             return Result.Error(args.filePath, "Use column >= 1 with limit=1.")
         val settingsService = project.service<ProxyAISettingsService>()
@@ -136,12 +137,12 @@ class ReadTool(
             val relative = requested.removePrefix("./")
             val path = access.resolve(if (relative != requested && relative.isNotEmpty() &&
                 relative.none { it == ':' || it == '\\' } && !relative.startsWith('/')) relative else requested)
-            val resolvedPath = path.toRealPath().toString()
-            val decision = settingsService.evaluateToolPermission(this, args.filePath, resolvedPath)
-            if (decision == ToolPermissionPolicy.Decision.DENY) {
+            val canonical = path.toRealPath().toString()
+            val before = settingsService.checkFile(NAME, path, requested, canonical)
+            if (before.denied) {
                 return Result.Error(args.filePath, "Access denied by permissions.deny for Read")
             }
-            if (settingsService.hasAllowRulesForTool("Read") && decision != ToolPermissionPolicy.Decision.ALLOW) {
+            if (before.outsideAllowList) {
                 return Result.Error(args.filePath, "Access denied by permissions.allow for Read")
             }
             if (!Files.exists(path)) {
@@ -159,30 +160,21 @@ class ReadTool(
 
             val budget = pageBudget(remainingContext(), args.limit != null) ?: return Result.Error(args.filePath,
                 "Too little context remains for a Read page. Summarize or compact before requesting more.")
-            val result = withContext(Dispatchers.IO) {
-                val context = currentCoroutineContext()
-                val root = Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
-                require(!settingsService.isPathIgnored(args.filePath) &&
-                    !settingsService.isWritePathIgnored(path, root)) { "File is ignored" }
-                val (virtualFile, fileType) = runReadAction {
-                    val file = LocalFileSystem.getInstance().findFileByNioFile(path)
-                    val types = FileTypeManager.getInstance()
-                    val type = if (file != null) types.getFileTypeByFile(file)
-                        else types.getFileTypeByFileName(path.fileName.toString())
-                    require(!type.isBinary) { "Binary files are not supported" }
-                    file to type.name
-                }
-                val page = readPage(access, path, virtualFile, fileType, args, budget) { context.ensureActive() }
-                context.ensureActive()
-                require(!settingsService.isPathIgnored(args.filePath) &&
-                    !settingsService.isWritePathIgnored(path, root)) { "File is ignored" }
-                val current = settingsService.evaluateToolPermission(this@ReadTool, args.filePath, resolvedPath)
-                require(current != ToolPermissionPolicy.Decision.DENY &&
-                    (!settingsService.hasAllowRulesForTool(NAME) || current == ToolPermissionPolicy.Decision.ALLOW)) {
-                    "Read permission changed"
-                }
-                page
+            val context = currentCoroutineContext()
+            require(!before.ignored) { "File is ignored" }
+            val (virtualFile, fileType) = runReadAction {
+                val file = LocalFileSystem.getInstance().findFileByNioFile(path)
+                val types = FileTypeManager.getInstance()
+                val type = if (file != null) types.getFileTypeByFile(file)
+                    else types.getFileTypeByFileName(path.fileName.toString())
+                require(!type.isBinary) { "Binary files are not supported" }
+                file to type.name
             }
+            val result = readPage(access, path, virtualFile, fileType, args, budget) { context.ensureActive() }
+            context.ensureActive()
+            val after = settingsService.checkFile(NAME, path, requested, canonical)
+            require(!after.ignored) { "File is ignored" }
+            require(!after.denied && !after.outsideAllowList) { "Read permission changed" }
 
             val payload = mapOf(
                 "file_path" to args.filePath,

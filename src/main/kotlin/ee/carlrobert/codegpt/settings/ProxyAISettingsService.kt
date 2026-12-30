@@ -75,8 +75,10 @@ class ProxyAISettingsService(private val project: Project) {
         return permissionFor(tool.name, target, resolvedTarget)
     }
 
-    internal fun permissionFor(toolName: String, target: String, resolvedTarget: String = target): ToolPermissionPolicy.Decision {
-        val settings = snapshot().settings
+    internal fun permissionFor(toolName: String, target: String, resolvedTarget: String = target): ToolPermissionPolicy.Decision =
+        permissionFor(toolName, target, resolvedTarget, snapshot().settings)
+
+    private fun permissionFor(toolName: String, target: String, resolvedTarget: String, settings: ProxyAISettings): ToolPermissionPolicy.Decision {
         val targets = if (target == resolvedTarget) permissionTargets(target)
             else (permissionTargets(target) + permissionTargets(resolvedTarget)).distinct()
         return ToolPermissionPolicy.evaluate(
@@ -98,8 +100,10 @@ class ProxyAISettingsService(private val project: Project) {
         return evaluateToolPermission(tool, target) == ToolPermissionPolicy.Decision.ALLOW
     }
 
-    fun hasAllowRulesForTool(toolName: String): Boolean {
-        val allows = snapshot().settings.permissions.allow
+    fun hasAllowRulesForTool(toolName: String): Boolean = hasAllowRulesForTool(toolName, snapshot().settings)
+
+    private fun hasAllowRulesForTool(toolName: String, settings: ProxyAISettings): Boolean {
+        val allows = settings.permissions.allow
         return allows.any { rule ->
             val trimmed = rule.trim()
             trimmed == toolName || trimmed.startsWith("$toolName(")
@@ -114,8 +118,25 @@ class ProxyAISettingsService(private val project: Project) {
         return snapshot().ignoreMatcher.matches(path, basePath)
     }
 
-    internal fun isWritePathIgnored(path: java.nio.file.Path, root: java.nio.file.Path): Boolean {
-        val matcher = snapshot().ignoreMatcher
+    internal data class FileCheck(val ignored: Boolean, val denied: Boolean, val outsideAllowList: Boolean)
+
+    internal fun checkFile(tool: String, path: Path, requested: String? = null, canonical: String? = null): FileCheck {
+        // Share one settings read within a check, never across an approval or file operation.
+        val current = snapshot()
+        val root = Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
+        val resolved = if (requested == null) root.relativize(path).toString().replace('\\', '/') else requireNotNull(canonical)
+        val decision = permissionFor(tool, requested ?: path.toString(), resolved, current.settings)
+        return FileCheck(
+            (requested != null && current.ignoreMatcher.matches(requested, project.basePath.orEmpty())) ||
+                isWritePathIgnored(path, root, current.ignoreMatcher),
+            decision == ToolPermissionPolicy.Decision.DENY,
+            decision != ToolPermissionPolicy.Decision.ALLOW && hasAllowRulesForTool(tool, current.settings)
+        )
+    }
+
+    internal fun isWritePathIgnored(path: Path, root: Path): Boolean = isWritePathIgnored(path, root, snapshot().ignoreMatcher)
+
+    private fun isWritePathIgnored(path: Path, root: Path, matcher: IgnoreMatcher): Boolean {
         val base = root.toString().replace('\\', '/')
         return generateSequence(path) { it.parent }.takeWhile { it != root }.any {
             matcher.matches(it.toString(), base) || matcher.matches(root.relativize(it).toString(), "")

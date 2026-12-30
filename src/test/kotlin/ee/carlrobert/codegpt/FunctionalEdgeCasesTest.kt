@@ -4394,6 +4394,95 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(Files.readAllBytes(path).contentEquals(text.toByteArray(encoding)))
     }
 
+    fun testSlowReadAndWriteRecheckChangedPermissions() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "slow/Source.txt", "private sample")
+        val path = file.toNioPath()
+        val policy = root.resolve(".intrapilot/settings.json")
+        Files.createDirectories(policy.parent)
+        val original = if (Files.exists(policy)) Files.readAllBytes(policy) else null
+        val hooks = HookManager(project)
+        val session = "slow-policy"
+        fun <T> background(action: suspend () -> T) =
+            PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { runBlocking { action() } })
+        try {
+            Files.writeString(policy, "{}")
+            val reader = ReadTool(project, session, hooks) {
+                assertFalse(com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread)
+                Files.writeString(policy, """{"permissions":{"deny":["Read(Source.txt)"]}}""")
+                null
+            }
+            val read = background { reader.execute(ReadTool.Args("slow/Source.txt")) }
+            assertTrue(read is ReadTool.Result.Error)
+            assertThat((read as ReadTool.Result.Error).error).contains("permission changed").doesNotContain("private sample")
+            Files.writeString(policy, "{}")
+            val write = WriteTool(project, session, hooks)
+            val request = WriteTool.Args("slow/Source.txt", "unapproved")
+            val preview = background { write.prepareApproval(request) }
+            Files.writeString(policy, """{"permissions":{"allow":["Write(Other.txt)"]}}""")
+            assertTrue(background { write.executeApproved(request, preview) } is WriteTool.Result.Error)
+            assertEquals("private sample", Files.readString(path))
+            Files.writeString(policy, "{}")
+            val edit = EditTool(project, session, hooks)
+            val args = EditTool.Args(file.path, "sample", "changed", "Edit text")
+            val plan = background { edit.prepareApproval(args) }
+            Files.writeString(policy, """{"ignore":["slow"]}""")
+            assertTrue(background { edit.executeApproved(args, plan) } is EditTool.Result.Error)
+            assertEquals("private sample", Files.readString(path))
+        } finally {
+            if (original == null) Files.deleteIfExists(policy) else Files.write(policy, original)
+        }
+    }
+
+    fun testSlowFileReadAndApprovedSaveStayResponsive() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "nested/slow.txt", "line one\nline two")
+        val destination = addSearchFile(root, "nested/result.txt", "before")
+        val hooks = HookManager(project)
+        val reader = ReadTool(project, "slow-read", hooks)
+        val started = CompletableFuture<Unit>()
+        val resume = CompletableFuture<Unit>()
+        val read = CompletableFuture.supplyAsync {
+            val args = ReadTool.Args(file.name, 2, 1)
+            reader.readPage(ProjectFileAccess(project.basePath), file.toNioPath(), null, "text", args,
+                requireNotNull(ReadTool.pageBudget(null))) {
+                if (!started.isDone) {
+                    started.complete(Unit)
+                    resume.get(60, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+        }
+        val awaiting = CompletableFuture<Unit>()
+        val save = CompletableFuture.supplyAsync {
+            runBlocking {
+                val tool = ee.carlrobert.codegpt.agent.tools.ConfirmingWriteTool(
+                    WriteTool(project, "slow-write", hooks)) { _, _ ->
+                    awaiting.complete(Unit)
+                    resume.get(60, java.util.concurrent.TimeUnit.SECONDS)
+                    true
+                }
+                tool.execute(WriteTool.Args(destination.path, "saved"))
+            }
+        }
+        try {
+            PlatformTestUtil.waitForFuture(CompletableFuture.allOf(started, awaiting).orTimeout(30, java.util.concurrent.TimeUnit.SECONDS))
+            val delay = System.getProperty("intrapilot.fixture.fileDelayMs", "0").toLong().coerceIn(0, 20000)
+            if (delay > 0) {
+                val executor = CompletableFuture.delayedExecutor(delay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                PlatformTestUtil.waitForFuture(CompletableFuture.runAsync({}, executor))
+                println("Delayed file fixture read and approval hold ms=$delay processors=" + Runtime.getRuntime().availableProcessors())
+            }
+            assertFalse(read.isDone)
+            assertFalse(save.isDone)
+            assertEquals("before", Files.readString(destination.toNioPath()))
+        } finally {
+            resume.complete(Unit)
+        }
+        assertEquals("2\tline two", PlatformTestUtil.waitForFuture(read).content)
+        assertTrue(PlatformTestUtil.waitForFuture(save) is WriteTool.Result.Success)
+        assertEquals("saved", Files.readString(destination.toNioPath()))
+    }
+
     fun testReadUsesTheSameDenyRuleForRelativeAndAbsolutePaths() {
         val root = useSearchContentRoot()
         val file = addSearchFile(root, "ReadPolicy.txt", "synthetic read witness")
@@ -6990,9 +7079,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val single = args.copy(scope = "file", path = "alternative/Top.txt")
         assertTrue(IntelliJSearchTool.budgetMillis(wide, false) > IntelliJSearchTool.budgetMillis(args, false))
         assertTrue(IntelliJSearchTool.budgetMillis(args, false) > IntelliJSearchTool.budgetMillis(single, false))
-        assertEquals(45_000L, IntelliJSearchTool.budgetMillis(wide, true))
-        assertEquals(30_000L, IntelliJSearchTool.budgetMillis(args, true))
-        assertEquals(15_000L, IntelliJSearchTool.budgetMillis(single, true))
+        for (indexing in listOf(true, false)) {
+            for (mode in listOf("text", "glob", "regex")) {
+                assertEquals(60_000L, IntelliJSearchTool.budgetMillis(wide.copy(mode = mode), indexing))
+                assertEquals(45_000L, IntelliJSearchTool.budgetMillis(args.copy(mode = mode), indexing))
+                assertEquals(30_000L, IntelliJSearchTool.budgetMillis(single.copy(mode = mode), indexing))
+            }
+            assertEquals(45_000L, IntelliJSearchTool.budgetMillis(args.copy(mode = "list"), indexing))
+        }
         val map = args.copy(mode = "map")
         assertEquals(IntelliJSearchTool.budgetMillis(map, false), IntelliJSearchTool.budgetMillis(map, true))
         val names = runSearch(args.copy(mode = "names", pattern = "*"))

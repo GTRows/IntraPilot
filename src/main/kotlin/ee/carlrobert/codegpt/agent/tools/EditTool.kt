@@ -346,13 +346,10 @@ class EditTool(
     private fun checkTarget(path: java.nio.file.Path) {
         require(!project.isDisposed && TrustedProjects.isProjectTrusted(project)) { Issue.UNTRUSTED.hint }
         SessionWriteScope.check(project, sessionId, path)
-        val settings = project.service<ProxyAISettingsService>()
-        val root = java.nio.file.Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
-        require(!settings.isWritePathIgnored(path, root)) { "File is ignored" }
-        val decision = settings.permissionFor(NAME, path.toString(), root.relativize(path).toString().replace('\\', '/'))
+        val check = project.service<ProxyAISettingsService>().checkFile(NAME, path)
+        require(!check.ignored) { "File is ignored" }
         require(AgentPreferences(project).choice(AgentOperation.EDIT) != AgentChoice.DENY &&
-            decision != ToolPermissionPolicy.Decision.DENY &&
-            (!settings.hasAllowRulesForTool(NAME) || decision == ToolPermissionPolicy.Decision.ALLOW)) { Issue.DENIED.hint }
+            !check.denied && !check.outsideAllowList) { Issue.DENIED.hint }
     }
 
     internal suspend fun prepareApproval(args: Args, suggest: ((Int) -> Unit)? = null): Plan = withContext(Dispatchers.IO) {
@@ -454,10 +451,10 @@ class EditTool(
                     FileDocumentManager.getInstance().saveDocument(document)
                     project.service<RollbackService>().recordAppliedMutation(sessionId, access, mutation)
                 }
-                access.confirmSaved(mutation)
                 val line = document.getLineNumber(firstOffset)
                 EditLocation(line + 1, firstOffset - document.getLineStartOffset(line), "")
             }
+            access.confirmSaved(mutation)
             Result.Success(mutation.path.toString(), count, "Successfully made $count replacement(s)",
                 match.old.take(200), match.replacement.take(200), listOf(first),
                 match.old.takeIf { match.adjusted }, match.replacement.takeIf { match.adjusted })

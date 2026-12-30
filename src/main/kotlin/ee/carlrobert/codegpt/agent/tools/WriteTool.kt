@@ -16,7 +16,6 @@ import ee.carlrobert.codegpt.settings.agents.AgentChoice
 import ee.carlrobert.codegpt.settings.agents.AgentOperation
 import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
-import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
 import ee.carlrobert.codegpt.settings.hooks.HookManager
 import ee.carlrobert.codegpt.tokens.truncateToolResult
 import kotlinx.coroutines.CancellationException
@@ -225,15 +224,9 @@ class WriteTool(
         }
         SessionWriteScope.check(project, sessionId, path)
         require(AgentPreferences(project).choice(AgentOperation.WRITE) != AgentChoice.DENY) { "Write denied" }
-        val settings = project.service<ProxyAISettingsService>()
-        val target = path.toString()
-        val base = java.nio.file.Path.of(requireNotNull(project.basePath)).toAbsolutePath().normalize()
-        require(!settings.isWritePathIgnored(path, base)) { "File is ignored" }
-        val decision = settings.permissionFor(NAME, target, base.relativize(path).toString().replace('\\', '/'))
-        require(decision != ToolPermissionPolicy.Decision.DENY &&
-            (!settings.hasAllowRulesForTool(NAME) || decision == ToolPermissionPolicy.Decision.ALLOW)) {
-            "Write denied"
-        }
+        val check = project.service<ProxyAISettingsService>().checkFile(NAME, path)
+        require(!check.ignored) { "File is ignored" }
+        require(!check.denied && !check.outsideAllowList) { "Write denied" }
     }
 
     internal suspend fun prepareApproval(args: Args): ProjectFileAccess.Mutation = withContext(Dispatchers.IO) {
@@ -276,8 +269,8 @@ class WriteTool(
                         FileDocumentManager.getInstance().saveDocument(document)
                         project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     }
-                    access.confirmSaved(mutation)
                 }
+                access.confirmSaved(mutation)
             } else {
                 withContext(Dispatchers.IO) {
                     checkTarget(mutation.path)

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reduce repeated project settings reads on slow disks, check saved files off the UI thread and allow more time for directory listings and file scans.
+
 - Give stalled interactive runs one restricted chance to correct invalid arguments or try fresh evidence. Distinguish validation failures from repeated calls and reject conflicting line ranges.
 
 - Keep scoped text, regex and file pattern searches available during indexing. Extend scan time only for new pages, with a two-minute ceiling per scan.

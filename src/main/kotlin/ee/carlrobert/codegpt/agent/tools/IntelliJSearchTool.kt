@@ -85,7 +85,13 @@ class IntelliJSearchTool(
 
         internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
             indexing && args.mode.equals("names", true) -> 4_000L
-            args.scope.equals("file", true) || args.mode.equals("list", true) -> 15_000L
+            args.mode.equals("list", true) -> 45_000L
+            args.mode.lowercase() in setOf("text", "regex", "glob") -> when {
+                args.scope.equals("file", true) -> 30_000L
+                args.path != null || args.scope.equals("directory", true) -> 45_000L
+                else -> 60_000L
+            }
+            args.scope.equals("file", true) -> 15_000L
             args.path != null || args.scope.equals("directory", true) -> 30_000L
             args.mode.equals("names", true) -> 20_000L
             else -> 45_000L
