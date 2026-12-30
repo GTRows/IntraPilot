@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2026-12-30
 
+- Honor explicit tool-free requests in ordinary Build questions. Keep supplied context available and reject attempts to run tools on these turns.
+
 - Find scoped local task leads in ordinary Agent Builds without requiring a setup command. Keep persistent learning optional and preserve project opt-outs.
 - Replace the 32-root limit with a bulk and subtree picker. Remember local preferences, prior exclusions and approved learning scopes per project, including earlier grants.
 

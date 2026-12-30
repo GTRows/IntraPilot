@@ -502,12 +502,14 @@ internal class SingleRunStrategyProvider(
                         appendPrompt { message(call) }
                         return@writeSession listOf(call)
                     }
-                    linkReader?.prepare(message.submittedLinks)?.let { call ->
+                    val contextOnly = message.uiVisible && message.uiText == message.text &&
+                        ee.carlrobert.codegpt.agent.AgentSystemPrompts.requestsContextOnly(message.text)
+                    if (!contextOnly) linkReader?.prepare(message.submittedLinks)?.let { call ->
                         appendPrompt { message(call) }
                         return@writeSession listOf(call)
                     }
 
-                    if (message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
+                    if (!contextOnly && message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
                         val registered = tools.map { it.name }
                         ExplicitInspection.editRead(message, registered)?.let { call ->
                             if (ExplicitInspection.singleChange(message.text)) editSource = call
@@ -533,6 +535,7 @@ internal class SingleRunStrategyProvider(
                         stream,
                         clarificationAttempts,
                         progress.searches,
+                        contextOnly = contextOnly,
                         localContext = project.getServiceIfCreated(AgentToolWindowContentManager::class.java)
                             ?.getSession(sessionId)?.let { session ->
                                 ee.carlrobert.codegpt.agent.context.AutomaticContext.prepare(project, session, message)
@@ -797,6 +800,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     answerOnly: Boolean = false,
     lines: InspectionLines? = null,
     editTarget: ExplicitInspection.EditTarget? = null,
+    contextOnly: Boolean = false,
     localContext: String? = null
 ): List<Message.Response> {
     val original = prompt
@@ -813,9 +817,14 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
             "Native lesson review is active for this turn. Do not offer a second conversational lesson. Honor explicit /learn requests.",
             ai.koog.prompt.message.RequestMetaInfo.Empty))
     }
-    val recovery = if (answerOnly || finalOnly != null) null else searches.takeRecovery()
+    val recovery = if (answerOnly || contextOnly || finalOnly != null) null else searches.takeRecovery()
     val focused = editTarget != null && recovery == null && tools.any { it.name == EditTool.NAME }
-    val outgoing = if (focused) requestMessages.mapIndexed { index, message ->
+    val outgoing = if (contextOnly) requestMessages.mapIndexed { index, message ->
+        if (index == 0 && message is Message.System && message.parts.size == 1) {
+            val direct = ee.carlrobert.codegpt.agent.AgentSystemPrompts.contextPrompt(message.content)
+            message.copy(parts = listOf(message.parts.single().copy(text = direct)))
+        } else message
+    } else if (focused) requestMessages.mapIndexed { index, message ->
         if (index == 0 && message is Message.System && message.parts.size == 1) {
             val compact = ee.carlrobert.codegpt.agent.AgentSystemPrompts.focusedEditPrompt(message.content)
             message.copy(parts = listOf(message.parts.single().copy(text = compact)))
@@ -839,7 +848,8 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     val pinned = outgoing !== original.messages
     if (pinned) rewritePrompt { original.copy(messages = outgoing) }
     val modelResponses = try {
-        discardPrematureAgentExit(requestResponses(stream, executor, config, events, answerOnly, recovery != null, lines != null || focused, focused)).map(::prepareToolCall)
+        discardPrematureAgentExit(requestResponses(stream, executor, config, events,
+            answerOnly || contextOnly, recovery != null, lines != null || focused, focused)).map(::prepareToolCall)
     } finally {
         if (pinned) rewritePrompt { original }
     }
@@ -866,6 +876,9 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
             "Incomplete: the lookup is unresolved. No additional actions ran. Continue with a known file or a narrower scope.",
             ai.koog.prompt.message.ResponseMetaInfo.Empty))
         else searches.select(limitAgentClarifications(allowed, clarificationAttempts))
+    } else if (contextOnly && modelResponses.any { it is Message.Tool.Call }) {
+        listOf(Message.Assistant("The model requested a tool. No action was taken.",
+            ai.koog.prompt.message.ResponseMetaInfo.Empty))
     } else if (answerOnly && modelResponses.any { it is Message.Tool.Call && it.tool != ExitTool.name }) {
         listOf(Message.Assistant("Inspection finished. No additional tool was run.", ai.koog.prompt.message.ResponseMetaInfo.Empty))
     } else if (finalOnly != null && modelResponses.any { it is Message.Tool.Call && it.tool != ExitTool.name }) {

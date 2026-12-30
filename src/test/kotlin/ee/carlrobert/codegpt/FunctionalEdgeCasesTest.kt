@@ -2551,6 +2551,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertNull(index.savedContext())
             assertNull(index.savedGrant())
             assertTrue(capture("Explain this file").contains("Active editor"))
+            val direct = capture("Explain this file. Do not use tools.")
+            assertTrue(direct.contains("Synthetic package rule."))
+            assertTrue(direct.contains("Explain this file. Do not use tools."))
             val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
             val prefKey = "intrapilot.agent.permissions." + project.locationHash
             val before = prefs.getValue(prefKey)
@@ -6141,6 +6144,23 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             runBlocking { agent.close() }
         }
         return requests.single().messages
+    }
+
+    fun testContextOnlyTurnsKeepToolCallsOutOfTheRequestAndExecution() {
+        val prompts = ee.carlrobert.codegpt.agent.AgentSystemPrompts
+        assertTrue(prompts.requestsContextOnly("What is the value? No tools."))
+        assertFalse(prompts.requestsContextOnly("Explain why some agents do not use tools."))
+        assertFalse(prompts.requestsContextOnly("Do not use tools from other projects."))
+        val input = "Read Example.java line 3. Do not call any tools."
+        val answer = runParentFixture(input = input, offered = { assertTrue(it.isEmpty()) }) { turn, prompt ->
+            assertEquals(1, turn)
+            assertTrue(prompt.messages.filterIsInstance<PromptMessage.System>().any {
+                it.content.contains("No tools or actions are available")
+            })
+            assertTrue(prompt.messages.none { it is PromptMessage.Tool.Result })
+            listOf(searchCall("unexpected"))
+        }
+        assertEquals("The model requested a tool. No action was taken.", answer)
     }
 
     fun testSingleDocumentQuestionUsesCompleteReadAndKeepsPartialPagesOpen() {
