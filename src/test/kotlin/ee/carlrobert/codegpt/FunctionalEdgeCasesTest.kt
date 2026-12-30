@@ -2579,7 +2579,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally {
             session.scheduled = false
             index.resumeAutomatic()
-            manager.removeSession(session.sessionId)
+            manager.getTabbedPane().closeSession(session.sessionId)
+            assertNull(manager.getSession(session.sessionId))
         }
     }
 
