@@ -19,6 +19,7 @@ import com.intellij.openapi.components.service
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.tools.LoadSkillTool
+import ee.carlrobert.codegpt.agent.tools.ReadTool
 import ee.carlrobert.codegpt.agent.tools.TaskTool
 import ee.carlrobert.codegpt.agent.tools.runChildTask
 import ee.carlrobert.codegpt.settings.agents.AgentChoice
@@ -595,6 +596,71 @@ class SkillsTest : BasePlatformTestCase() {
                 ToolRunContext.cleanupSession(session)
             }
         }
+    }
+
+    fun testNaturalInspectRoutesPreserveScopeAndLineNumbers() {
+        fun request(text: String, names: List<String> = listOf("IntelliJSearch", "Read")) =
+            ee.carlrobert.codegpt.agent.strategy.ExplicitInspection.select(MessageWithContext(text), names)
+        for (input in listOf("Where does 'small example' appear in docs/Intro.md?",
+            "Find \"small example\" in docs/Intro.md and quote the matching sentence.",
+            "docs/Intro.md i\u00e7inde 'small example' ara",
+            "docs/Intro.md'de 'small example' hangi sat\u0131rda ge\u00e7iyor?")) {
+            val call = requireNotNull(request(input)) { input }
+            assertEquals("IntelliJSearch", call.tool)
+            val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as IntelliJSearchTool.Args
+            assertEquals(IntelliJSearchTool.Args("small example", "file", "docs/Intro.md",
+                mode = "text", outputMode = "content"), args)
+        }
+        for (input in listOf("What is on line 3 of docs/Intro.md?", "docs/Intro.md'de 3. sat\u0131rda ne yaz\u0131yor?")) {
+            val call = requireNotNull(request(input)) { input }
+            assertEquals("Read", call.tool)
+            assertEquals(ReadTool.Args("docs/Intro.md", 3, 1), ToolSpecs.decodeArgsOrNull(call.tool, call.content))
+        }
+        fun document(input: String, names: List<String> = listOf("Read")) =
+            ee.carlrobert.codegpt.agent.strategy.ExplicitInspection.documentRead(MessageWithContext(input), names)
+        assertNotNull(document("What kind of project does docs/Intro.md describe? Quote the sentence exactly."))
+        assertNotNull(document("docs/Intro.md dosyas\u0131n\u0131 \u00f6zetle"))
+        assertNull(document("Summarize docs/Intro.md and delete it"))
+        assertNull(document("What does docs/Intro.md say about other.md?"))
+        assertNull(document("Summarize docs/Intro.md", emptyList()))
+        val scoped = requireNotNull(request("Find 'small example' under the folder src/main"))
+        assertEquals(IntelliJSearchTool.Args("small example", "directory", "src/main", mode = "text",
+            outputMode = "content"), ToolSpecs.decodeArgsOrNull(scoped.tool, scoped.content))
+        val range = requireNotNull(request("Show me lines 7-11 of src/Entry.kt"))
+        assertEquals(ReadTool.Args("src/Entry.kt", 7, 5), ToolSpecs.decodeArgsOrNull(range.tool, range.content))
+        assertNull(request("Find example in docs/Intro.md", listOf("Read")))
+        for (input in listOf("Find example in ../outside.md", "Find example in /outside.txt", "Find foo in a.md and b.md",
+            "Do not find bar in a.md", "Find foo in a.md and edit it", "Show lines 3-2 of a.md",
+            "Show lines 1-501 of a.md", "What is on line 0 of a.md?", "Find foo in .env.local")) {
+            assertNull(input, request(input))
+        }
+    }
+
+    fun testLookupArgumentsAreCorrectedWithoutDroppingFilters() {
+        fun normalized(raw: String, tool: String = "IntelliJSearch"): String {
+            val call = Message.Tool.Call("lookup", tool, raw, ResponseMetaInfo.Empty)
+            val safe = prepareToolCall(call) as Message.Tool.Call
+            assertEquals(call.id, safe.id)
+            assertEquals(safe.content, prepareToolCall(safe).content)
+            return safe.content
+        }
+        val search = normalized("""{"query":"Sample","mode":"TEXT","file_path":"docs/Intro.md","offset":"3","case_sensitive":"true","output_mode":"CONTENT","limit":"2.0"}""")
+        assertEquals(IntelliJSearchTool.Args("Sample", "file", "docs/Intro.md", mode = "text",
+            outputMode = "content", limit = 2, caseSensitive = true), ToolSpecs.decodeArgsOrNull("IntelliJSearch", search))
+        val listing = normalized("""{"pattern":"*","mode":"list","offset":"20"}""")
+        assertEquals(20, (ToolSpecs.decodeArgsOrNull("IntelliJSearch", listing) as IntelliJSearchTool.Args).offset)
+        assertEquals(ReadTool.Args("src/A.kt", 5, 1, 18), ToolSpecs.decodeArgsOrNull("Read",
+            normalized("""{"path":"src/A.kt","offset":"5","column":18}""", "Read")))
+        for (raw in listOf(
+            """{"pattern":"x","scope":"file"}""",
+            """{"pattern":"x","path":"a.md","file_path":"b.md"}""",
+            """{"pattern":"x","path":"a.md","path":"b.md"}""",
+            """{"pattern":"x","filePath":"a.md","scope":"project"}""",
+            """{"pattern":"x","directory":"docs"}""",
+            """{"pattern":"x","case_sensitive":"sometimes"}""",
+            """{"pattern":"x","mode":"text","offset":3}"""
+        )) assertEquals("{}", normalized(raw))
+        assertEquals("{}", normalized("""{"file_path":"x","path":"y"}""", "Read"))
     }
 
     fun testReadOnlyNormalizesExactIntegralRanges() {

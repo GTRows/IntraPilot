@@ -69,7 +69,8 @@ class IntelliJSearchTool(
         static Spring routes and resolved Java calls. Omit fileType, and use a scope containing both client and server.
         Use 'impact' with package.Class#method or package.Class#method:declarationLine for resolved Java references up to three hops.
         Empty text searches may try up to two user dictionary alternatives, reported separately.
-        Text search returns at most one match per line. Provide a path to narrow the search.
+        For a phrase in one file use {"pattern":"example","mode":"text","scope":"file","path":"src/Example.kt"}.
+        Return at most one match per line. For specific line numbers use Read, never a search offset.
         On timeout use the partial locations with Read, a narrower path or an independent task. Never assume absence.
     """.trimIndent(),
     hookManager = hookManager,
@@ -80,7 +81,8 @@ class IntelliJSearchTool(
         const val NAME = "IntelliJSearch"
 
         internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
-            indexing -> 1500L
+            // A map waits for smart mode and then resolves symbols in the same bounded read.
+            indexing && !args.mode.equals("map", true) -> 1500L
             args.scope.equals("file", true) || args.mode.equals("list", true) -> 5000L
             args.path != null || args.scope.equals("directory", true) -> 10000L
             args.mode.lowercase() in setOf("text", "glob", "regex", "impact", "callers", "usages", "implementations") -> 15000L
@@ -134,7 +136,7 @@ class IntelliJSearchTool(
             "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java method names, usages or implementations for qualified Java symbols, impact for Java reference chains or web:relative/page.jsp flows, map for a ranked project overview"
         )
         val mode: String = "names",
-        @property:LLMDescription("Skip this many entries in list mode, starting at zero")
+        @property:LLMDescription("Only for mode=list. Skip this many entries, starting at zero. Omit for text search.")
         val offset: Int = 0
     ) {
         internal fun validationError(): String? = when {

@@ -88,6 +88,68 @@ private val exitArgumentsMapper = ObjectMapper()
 
 internal object ExplicitInspection {
     private const val FILE = """(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.[a-zA-Z0-9_-]+"""
+    private const val NUMBER = """([1-9][0-9]{0,8})"""
+    private const val TERM = """("[^"\r\n]{1,200}"|'[^'\r\n]{1,200}'|[\p{L}\p{N}_./#-]{1,200})"""
+    private val range = Regex(
+        """(?:show(?: me)?|read|quote|what is on|what's on) lines? $NUMBER(?:\s*(?:-|to|through)\s*$NUMBER)? (?:of|in|from) ($FILE)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val rangeLast = Regex(
+        """($FILE)(?:['\u2019]?(?:da|de|ta|te)| dosyas\u0131nda| dosyas\u0131n\u0131n)? $NUMBER(?:\s*-\s*$NUMBER)?\.? """ +
+            """(?:sat\u0131r(?:\u0131|lar\u0131|\u0131n\u0131|lar\u0131n\u0131)? (?:g\u00f6ster|oku)|sat\u0131rda ne (?:var|yaz\u0131yor))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val directorySearch = Regex(
+        """(?:find|search for) $TERM (?:in|under) (?:the )?(?:directory|folder) ([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val find = Regex(
+        """(?:(?:find|search for|locate) (?:the (?:word|text|phrase) )?$TERM (?:in|within)|""" +
+            """where (?:does $TERM (?:appear|occur)|is $TERM) in) (?:the file )?($FILE)(?: and (?:show|quote) the matching (?:line|sentence))?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val findLast = Regex(
+        """($FILE)(?:['\u2019]?(?:da|de|ta|te)| dosyas\u0131nda| (?:dosyas\u0131 )?i\u00e7inde) $TERM """ +
+            """(?:(?:kelimesi|ifadesi|metni)(?:ni|nin)? )?(?:ara|bul|nerede ge\u00e7iyor|hangi sat\u0131rda(?: ge\u00e7iyor)?|""" +
+            """(?:ge\u00e7en|ge\u00e7ti\u011fi) sat\u0131r\u0131 (?:g\u00f6ster|bul|yaz))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun scopedLookup(command: String, registered: Collection<String>, id: String): Message.Tool.Call? {
+        val text = command.removeSuffix("?")
+        val meta = ai.koog.prompt.message.ResponseMetaInfo.Empty
+        if (ReadTool.NAME in registered) {
+            val first = range.matchEntire(text)
+            val match = first ?: rangeLast.matchEntire(text)
+            if (match != null) {
+                val path = match.groupValues[if (first != null) 3 else 1]
+                val index = if (first != null) 1 else 2
+                val start = match.groupValues[index].toInt()
+                val count = (match.groups[index + 1]?.value?.toInt() ?: start) - start + 1
+                if (count !in 1..ReadTool.MAX_READ_LINES) return null
+                return Message.Tool.Call(id, ReadTool.NAME, kotlinx.serialization.json.Json.encodeToString(
+                    ReadTool.Args.serializer(), ReadTool.Args(path, offset = start, limit = count)), meta)
+            }
+        }
+        if (IntelliJSearchTool.NAME !in registered) return null
+        val directory = directorySearch.matchEntire(text)
+        val first = find.matchEntire(text)
+        val (path, term) = if (directory != null) {
+            directory.groupValues[2] to directory.groupValues[1]
+        } else if (first != null) {
+            first.groupValues.last() to first.groupValues.drop(1).first { it.isNotEmpty() }
+        } else {
+            val match = findLast.matchEntire(text) ?: return null
+            match.groupValues[1] to match.groupValues[2]
+        }
+        val pattern = if (term.first() in "\"'") term.substring(1, term.lastIndex) else term
+        if (pattern.isBlank()) return null
+        val scope = if (directory != null) "directory" else "file"
+        val args = IntelliJSearchTool.Args(pattern, scope = scope, path = path, mode = "text", outputMode = "content")
+        return Message.Tool.Call(id, IntelliJSearchTool.NAME,
+            kotlinx.serialization.json.Json.encodeToString(IntelliJSearchTool.Args.serializer(), args), meta)
+    }
+
     private val read = Regex(
         """(?:read |use (?:the )?read tool (?:once )?(?:on |to inspect )(?:the relative path )?)""" +
             """($FILE)(?: with offset ([1-9][0-9]{0,8}) and limit ([1-9][0-9]{0,2}))?""", RegexOption.IGNORE_CASE
@@ -108,17 +170,44 @@ internal object ExplicitInspection {
     )
     private val compound = Regex("""\b(?:not|unless|instead|except|then|and|before|afterwards|without)\b""", RegexOption.IGNORE_CASE)
 
-    fun select(message: MessageWithContext, registered: Collection<String>): Message.Tool.Call? {
-        if (!message.uiVisible || message.text != message.uiText || message.tags.isNotEmpty() ||
-            message.submittedLinks.isNotEmpty() || message.text.length > 1024) return null
+    private val documentQuestion = Regex(
+        """(?:what|which|how|why|when|where|who)(?: [\p{L}0-9_-]+){0,12} (?:does|did) ($FILE) """ +
+            """(?:describe|say|contain|document|specify|define|explain|mention|recommend|require|list)""" +
+            """(?: [\p{L}0-9_-]+){0,12}\?(?: (?:quote|show|cite) (?:the )?(?:sentence|passage|line|text)(?: exactly| verbatim)?\.?)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val documentSummary = Regex(
+        """(?:what(?:'s| is) in |summarize |explain )(?:the file )?($FILE)[.?]?|""" +
+            """($FILE)(?:(?:['\u2019]?(?:da|de|ta|te)| dosyas\u0131nda) ne (?:var|yaz\u0131yor|anlat\u0131l\u0131yor)|""" +
+            """ ne anlat\u0131yor|(?: dosyas\u0131n\u0131)? \u00f6zetle)[.?]?""", RegexOption.IGNORE_CASE
+    )
+
+    fun documentRead(message: MessageWithContext, registered: Collection<String>): Message.Tool.Call? {
+        if (ReadTool.NAME !in registered || !eligible(message)) return null
         val text = message.text.trim()
+        if (compound.containsMatchIn(text)) return null
+        val match = documentQuestion.matchEntire(text) ?: documentSummary.matchEntire(text) ?: return null
+        val file = match.groupValues.drop(1).single { it.isNotEmpty() }
+        return Message.Tool.Call("call_document_" + java.util.UUID.randomUUID(), ReadTool.NAME,
+            kotlinx.serialization.json.Json.encodeToString(ReadTool.Args.serializer(), ReadTool.Args(file)),
+            ai.koog.prompt.message.ResponseMetaInfo.Empty)
+    }
+
+    private fun eligible(message: MessageWithContext) = message.uiVisible && message.text == message.uiText &&
+        message.tags.isEmpty() && message.submittedLinks.isEmpty() && message.text.length <= 1024
+
+    fun select(message: MessageWithContext, registered: Collection<String>): Message.Tool.Call? {
+        if (!eligible(message)) return null
+        val text = message.text.trim()
+        val id = "call_inspect_" + java.util.UUID.randomUUID()
+        scopedLookup(text.removeSuffix("."), registered, id)?.let { return it }
         val command = text.substringBefore(". ").removeSuffix(".")
         val instructions = text.substringAfter(". ", "").removeSuffix(".").split(". ")
         if (instructions.size > 2 || instructions.any {
                 it.isNotEmpty() && !restriction.matches(it) && (!responseRequest.matches(it) || compound.containsMatchIn(it))
             }) return null
-        val id = "call_inspect_" + java.util.UUID.randomUUID()
         val meta = ai.koog.prompt.message.ResponseMetaInfo.Empty
+        if (instructions.any { it.isNotEmpty() }) scopedLookup(command, registered, id)?.let { return it }
         inventory.matchEntire(command)?.let {
             if ("IntelliJ" !in registered) return null
             val action = it.groupValues[1].lowercase()
@@ -160,6 +249,7 @@ internal class SingleRunStrategyProvider(
             val planCreated = AtomicBoolean(false)
             val clarificationAttempts = AtomicInteger()
             var inspection: String? = null
+            var readingDocument = false
             var progress = ToolRunProgress(project = project, taskRecovery = true)
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
@@ -167,6 +257,7 @@ internal class SingleRunStrategyProvider(
                 // Checkpoint deserialization drops transient IDE tags. Use this run's original input.
                 val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 inspection = null
+                readingDocument = false
                 clarificationAttempts.set(0)
                 progress = ToolRunProgress(project = project, taskRecovery = true)
                 project.getServiceIfCreated(AgentToolWindowContentManager::class.java)?.getSession(sessionId)?.let {
@@ -211,7 +302,10 @@ internal class SingleRunStrategyProvider(
                     }
 
                     if (message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
-                        ExplicitInspection.select(message, tools.map { it.name })?.let { call ->
+                        val registered = tools.map { it.name }
+                        val document = ExplicitInspection.documentRead(message, registered)
+                        readingDocument = document != null
+                        (document ?: ExplicitInspection.select(message, registered))?.let { call ->
                             inspection = call.id
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)
@@ -242,6 +336,13 @@ internal class SingleRunStrategyProvider(
                     val turn = currentCoroutineContext()[TurnEvidence]
                     val before = turn?.sourceGeneration()
                     val results = progress.execute(environment, calls, readers)
+                    if (readingDocument) {
+                        val page = results.singleOrNull()?.result?.let {
+                            ToolSpecs.decodeResultOrNull(ReadTool.NAME, it) as? ReadTool.Result.Success
+                        }
+                        if (page != null && (page.truncated || page.clipped)) inspection = null
+                        readingDocument = false
+                    }
                     if (turn != null && before != null) {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { turn.observe(calls, results, before) }
                     }

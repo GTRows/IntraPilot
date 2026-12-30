@@ -567,6 +567,8 @@ internal class AgentToolSchemaGenerator : OpenAICompatibleToolDescriptorSchemaGe
         }
 
         return when (toolDescriptor.name) {
+            "Read" -> schema.required("file_path")
+            "IntelliJSearch" -> schema.required("pattern")
             "Edit" -> schema.required("file_path", "old_string", "new_string", "short_description")
             "EditSymbol" -> schema.required("file_path", "symbol", "new_body", "short_description")
             "MultiEdit" -> schema.required("file_path", "edits", "short_description")

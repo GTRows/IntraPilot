@@ -5740,6 +5740,54 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         return requests.single().messages
     }
 
+    fun testSingleDocumentQuestionUsesCompleteReadAndKeepsPartialPagesOpen() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "docs/Guide.md", "First paragraph.\nSecond paragraph.")
+        addSearchFile(root, "docs/Long.md", "First paragraph.\n" + "More text.\n".repeat(550) + "Last paragraph.")
+        for (partial in listOf(false, true)) {
+            val path = if (partial) "docs/Long.md" else "docs/Guide.md"
+            var tools = setOf<String>()
+            val answer = runParentFixture(input = "What does $path describe? Quote the sentence exactly.",
+                offered = { tools = it.map { tool -> tool.name }.toSet() }) { turn, prompt ->
+                assertEquals(1, turn)
+                val call = prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().single()
+                assertEquals(ReadTool.NAME, call.tool)
+                assertThat(call.content).contains(path)
+                val result = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().single()
+                assertEquals(call.id, result.id)
+                assertThat(result.content).contains("First paragraph")
+                if (partial) {
+                    assertTrue(ReadTool.NAME in tools)
+                    assertThat(result.content).doesNotContain("Last paragraph")
+                } else {
+                    assertTrue(tools.isEmpty())
+                    assertThat(result.content).contains("Second paragraph")
+                }
+                listOf(PromptMessage.Assistant("Summary.", ResponseMetaInfo.Empty))
+            }
+            assertEquals("Summary.", answer)
+        }
+    }
+
+    fun testNaturalSearchReachesOnlyRequestedFileAndOneAnswer() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "docs/Intro.md", "A small example lives here.")
+        addSearchFile(root, "other/Intro.md", "A small example must remain private.")
+        var requests = 0
+        val output = runParentFixture(input = "Where does 'small example' appear in docs/Intro.md?",
+            offered = { assertTrue(it.isEmpty()) }) { _, prompt ->
+            requests++
+            val call = prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().single()
+            assertEquals(IntelliJSearchTool.NAME, call.tool)
+            val observation = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().single()
+            assertEquals(call.id, observation.id)
+            assertThat(observation.content).contains("lives here").doesNotContain("remain private")
+            listOf(PromptMessage.Assistant("Found on the first line.", ResponseMetaInfo.Empty))
+        }
+        assertEquals(1, requests)
+        assertEquals("Found on the first line.", output)
+    }
+
     fun testInspectionStreamsOneVisibleAnswerFromTheRealRead() {
         addSearchFile(useSearchContentRoot(), "sample/Result.kt", "class SyntheticResult\n")
         val output = StringBuilder()
@@ -6195,6 +6243,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(IntelliJSearchTool.budgetMillis(wide, false) > IntelliJSearchTool.budgetMillis(args, false))
         assertTrue(IntelliJSearchTool.budgetMillis(args, false) > IntelliJSearchTool.budgetMillis(single, false))
         assertTrue(IntelliJSearchTool.budgetMillis(wide, true) < IntelliJSearchTool.budgetMillis(single, false))
+        val map = args.copy(mode = "map")
+        assertEquals(IntelliJSearchTool.budgetMillis(map, false), IntelliJSearchTool.budgetMillis(map, true))
         val names = runSearch(args.copy(mode = "names", pattern = "*"))
         assertEquals(setOf("Top.txt", "deep"), names.matches.map { it.text }.toSet())
         val hit = runSearch(args.copy(outputMode = "files_with_matches"))

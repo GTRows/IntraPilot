@@ -60,19 +60,71 @@ private fun normalizeToolArgumentsElement(element: JsonElement): JsonObject? {
 }
 
 private val wholeNumber = Regex("[0-9]+(?:[.]0+)?")
+private val lookupParser = com.fasterxml.jackson.databind.ObjectMapper()
+    .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+    .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+private val readFields = setOf("file_path", "offset", "limit", "column")
+private val searchFields = setOf("pattern", "mode", "scope", "path", "caseSensitive", "fileType", "outputMode", "limit", "offset")
 
-private fun normalizedRead(args: JsonObject): JsonObject? {
-    val fields = args.toMutableMap()
-    for (name in listOf("offset", "limit", "column")) {
-        val field = args[name] ?: continue
-        if (field == JsonNull) continue
-        val raw = (field as? JsonPrimitive)?.content?.trim() ?: return null
-        if (raw.length > 64 || !wholeNumber.matches(raw)) return null
-        val value = raw.substringBefore('.').toIntOrNull() ?: return null
-        if (value < 1 || name == "limit" && value > ReadTool.MAX_READ_LINES) return null
-        fields[name] = JsonPrimitive(value)
+private fun JsonElement.whole(): Int? {
+    val raw = (this as? JsonPrimitive)?.content?.trim() ?: return null
+    if (raw.length > 64 || !wholeNumber.matches(raw)) return null
+    return raw.substringBefore('.').toIntOrNull()
+}
+
+private fun normalizedLookup(raw: String, search: Boolean): String? {
+    // Reject duplicate or unrecognized fields before a permissive decoder can drop the requested scope.
+    val args = runCatching {
+        val root = lookupParser.readTree(raw)
+        val text = if (root.isTextual) root.textValue() else raw
+        val node = if (root.isTextual) lookupParser.readTree(text) else root
+        if (!node.isObject) return null
+        agentJson.parseToJsonElement(text) as JsonObject
+    }.getOrNull() ?: return null
+    val fields = linkedMapOf<String, JsonElement>()
+    val permitted = if (search) searchFields else readFields
+    for ((name, value) in args) {
+        val key = when (name) {
+            "file_path", "filePath", "path" -> if (search) "path" else "file_path"
+            "case_sensitive" -> "caseSensitive"
+            "output_mode" -> "outputMode"
+            "file_type" -> "fileType"
+            "query" -> "pattern"
+            else -> name
+        }
+        if (key !in permitted || key in fields) return null
+        fields[key] = when {
+            value == JsonNull && name == key && key !in setOf("file_path", "pattern") -> value
+            key in setOf("offset", "limit", "column") -> {
+                val number = value.whole() ?: return null
+                if (number < 1 && !(search && key == "offset")) return null
+                if (!search && key == "limit" && number > ReadTool.MAX_READ_LINES) return null
+                JsonPrimitive(number)
+            }
+            key == "caseSensitive" -> JsonPrimitive((value as? JsonPrimitive)?.content?.lowercase()
+                ?.toBooleanStrictOrNull() ?: return null)
+            value !is JsonPrimitive || !value.isString || value.content.isBlank() -> return null
+            key in setOf("scope", "mode", "outputMode") -> JsonPrimitive(value.content.lowercase())
+            else -> value
+        }
     }
-    return JsonObject(fields)
+    if (!search) {
+        if ("column" in fields && fields["column"] != JsonNull) {
+            if (fields["limit"] == null || fields["limit"] == JsonNull) fields["limit"] = JsonPrimitive(1)
+            if (fields["limit"] != JsonPrimitive(1)) return null
+        }
+    } else {
+        if ("file_path" in args || "filePath" in args) {
+            if (fields["scope"] == null || fields["scope"] == JsonNull) fields["scope"] = JsonPrimitive("file")
+            if (fields["scope"] != JsonPrimitive("file")) return null
+        }
+        if (fields["mode"] == JsonPrimitive("text") && fields["scope"] == JsonPrimitive("file") &&
+            fields["path"] is JsonPrimitive && fields["path"] != JsonNull) {
+            // Text matching is not paginated. The line number belongs to Read.
+            fields.remove("offset")
+        }
+    }
+    return JsonObject(fields).toString()
 }
 
 internal const val INVALID_EDIT_HINT =
@@ -96,16 +148,19 @@ private fun validationHint(tool: String): String? = when (tool) {
     DiagnosticsTool.NAME -> "Diagnostics requires file_path and an optional filter of errors_only or all."
     ReadTool.NAME -> "Read requires file_path and positive whole numbers for offset and limit (maximum 500 lines). Optional column requires limit=1."
     TodoWriteTool.NAME -> "Each todo needs content, activeForm and status (PENDING, IN_PROGRESS or COMPLETED). No tasks changed."
-    IntelliJSearchTool.NAME -> "Use a pattern and scope project, module, directory or file. Directory and file require a path."
+    IntelliJSearchTool.NAME -> "Use a pattern and scope project, module, directory or file. Directory and file require a path. " +
+        "For literal text in one file use mode=text, scope=file, path and pattern. Omit offset except for list. " +
+        "For line numbers use Read with file_path, offset and limit. Keep the requested scope."
     else -> null
 }
 
 internal fun prepareToolCall(response: Message.Response): Message.Response {
     if (response !is Message.Tool.Call || validationHint(response.tool) == null) return response
-    val json = normalizeToolArgumentsJson(response.content)
-    val normalized = if (response.tool == ReadTool.NAME && json != null) {
-        normalizedRead(agentJson.parseToJsonElement(json) as JsonObject)?.toString()
-    } else json
+    val normalized = when (response.tool) {
+        ReadTool.NAME -> normalizedLookup(response.content, search = false)
+        IntelliJSearchTool.NAME -> normalizedLookup(response.content, search = true)
+        else -> normalizeToolArgumentsJson(response.content)
+    }
     val safe = normalized?.takeIf {
         val decoded = ToolSpecs.decodeArgsOrNull(response.tool, it)
         when (decoded) {
