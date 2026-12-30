@@ -198,7 +198,10 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             }
             val id = if (unchanged) requireNotNull(old).id else UUID.randomUUID().toString()
             if (secret.isNotEmpty()) {
-                require(!hint.contains(String(secret)) && !label.contains(String(secret)) && !url.contains(String(secret)))
+                val privateValues = if (auth?.interactive == true) IntegrationPolicy.mapper.readTree(String(secret))
+                    .take(2).map { it.asText() }.filter { it.isNotBlank() } else listOf(String(secret))
+                val visible = listOf(hint, label, url, auth?.tokenUrl, auth?.client, auth?.scope)
+                require(privateValues.none { value -> visible.any { it?.contains(value) == true } })
                 tokens.put(id, secret)?.fill(' ')
             }
             val app = NamedApp(label, url, id, old?.binding.orEmpty(), write.isSelected, enabled.isSelected, hint, update.isSelected, auth)

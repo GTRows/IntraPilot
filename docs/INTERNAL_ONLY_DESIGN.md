@@ -210,3 +210,7 @@ No corporate deployment endpoint/model identifier/token/source is available in
 this public project. Use synthetic fixtures, then verify actual server tool
 calling and real network confinement on the approved deployment environment.
 Do not claim deployment approval based on technical feasibility alone.
+
+## 0.4.0 test boundaries
+
+Standing app approval is separate from the model and applies only to one exact recurring request. No model-controlled substitution, relay or response ingestion is allowed. OAuth token traffic uses the same pinned private HTTPS transport. Managed installations cannot opt out of their policy. Concurrent coding workers share a file ownership table and serialize mutation reviews.

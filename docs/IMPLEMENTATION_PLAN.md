@@ -143,3 +143,7 @@ Only bootstrap verification is available. No task above is marked complete.
 This plan does not authorize uploading company context or inventing actual
 deployment endpoint values. Marketplace publishing follows a concrete reviewed
 release artifact; the inherited fork must never be presented as that artifact.
+
+## 0.4.0 validation
+
+Test overlapping search hits, file conflicts and revoked coding permission. Check PKCE state, token response handling, schedule binding and missed runs using synthetic data. Compare the packaged plugin with the reviewed source.

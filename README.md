@@ -41,6 +41,10 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## 0.4.0 preview
+
+Optional project memory, parallel coding agents, fixed API schedules and OAuth app credentials are described below. All are opt-in. The unsigned test package is for approved synthetic data. Network and process confinement still require independent verification.
+
 ## 0.3.1 preview
 
 This unsigned GitHub pre-release is for organization-approved synthetic testing only. Independent network and process isolation checks remain pending.

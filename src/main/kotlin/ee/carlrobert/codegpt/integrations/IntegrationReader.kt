@@ -235,6 +235,7 @@ internal object IntegrationReader {
     internal suspend fun namedRequest(app: NamedApp, args: WorkflowTool.Args, allowed: () -> Unit): String {
         val uri = app.target(args)
         allowed()
+        check(CredentialsStore.bindingId(app.credential) == app.binding)
         val host = uri.host
         val addresses = if (host.all { it.isDigit() || it == '.' }) listOf(host)
             else java.net.InetAddress.getAllByName("$host.").map { it.hostAddress }

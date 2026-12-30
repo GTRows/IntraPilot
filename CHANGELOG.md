@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+- Remember scoped file relationships and analyze Java declarations across sessions with separate standing consent.
+- Run up to three independent coding tasks concurrently with serialized review and exclusive file ownership within a batch.
+- Keep distinct searches available to exploration helpers when several queries match the same file.
+- Add private HTTPS OAuth client credentials and authorization code with PKCE, including refresh rotation.
+- Approve one exact repeating API operation in Workflows. Bind it to the project, schedule, request and connection. Keep responses outside model context.
+- Retain both security gates. This preview has no production approval.
+
 ## [0.3.1] - 2026-12-30
 
 GitHub pre-release for synthetic testing only.

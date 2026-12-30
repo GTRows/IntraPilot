@@ -78,3 +78,7 @@ Do not use inherited runtime settings as trusted deployment policy.
   plugin runtime and does not establish product network confinement.
 - Read-only review of the AI Base integration found no actionable defects and
   independently checked ownership, preservation, ignore rules, and doctor/diff.
+
+## 0.4.0 integration candidate
+
+Combined the scoped memory changes with workflow and delegation updates. Validation is pending for the combined build. No production acceptance.
