@@ -13,11 +13,31 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.agent.AgentRunMode
 import ee.carlrobert.codegpt.conversations.Conversation
-import ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState
+import ee.carlrobert.codegpt.toolwindow.agent.ui.AgentToolWindowLandingPanel
+import ee.carlrobert.codegpt.ui.PilotIcon
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.util.ui.JBUI
 import java.awt.CardLayout
+import java.awt.BorderLayout
 import java.util.*
 import javax.swing.JComponent
 import javax.swing.JPanel
+
+internal data class AgentLayout(val history: Int, val details: Int, val overlay: Boolean) {
+    companion object {
+        fun resolve(width: Int, drawer: Boolean, medium: Boolean, left: Boolean, right: Boolean): AgentLayout {
+            val wide = width >= 900
+            val narrow = width < 500
+            val showHistory = if (wide) left else if (narrow) drawer else medium
+            val history = when {
+                !showHistory -> 0
+                narrow -> width
+                else -> (width / 4).coerceIn(196, 254).coerceAtMost(width - 300)
+            }
+            return AgentLayout(history, if (wide && right) (width / 5).coerceIn(208, 288) else 0, narrow && drawer)
+        }
+    }
+}
 
 class AgentToolWindowPanel(
     private val project: Project
@@ -33,6 +53,62 @@ class AgentToolWindowPanel(
     private val centerLayout = CardLayout()
     private val centerPanel = JPanel(centerLayout)
     private var landingPanel: AgentToolWindowTabPanel? = null
+    private val prefs = PropertiesComponent.getInstance()
+    private var drawer = false
+    private var medium = prefs.getBoolean("intrapilot.layout.medium", false)
+    private var left = prefs.getBoolean("intrapilot.layout.history", true)
+    private var right = prefs.getBoolean("intrapilot.layout.details", true)
+    private var rail: AgentToolWindowLandingPanel? = null
+    private val detailsToolbar = createDetailsToolbar()
+
+    private val workspace = object : JPanel(BorderLayout()) {
+        override fun doLayout() {
+            detailsToolbar.isVisible = width >= JBUI.scale(900)
+            val scale = JBUI.scale(100) / 100f
+            if (width >= JBUI.scale(500)) drawer = false
+            val mode = AgentLayout.resolve((width / scale).toInt(), drawer, medium, left, right)
+            if (mode.history > 0 && rail == null) {
+                val sidebar = AgentToolWindowLandingPanel(project)
+                sidebar.name = "agent.history"
+                sidebar.onNavigate = { closeDrawer() }
+                Disposer.register(this@AgentToolWindowPanel, sidebar)
+                rail = sidebar
+                add(sidebar, BorderLayout.WEST)
+            }
+            rail?.let {
+                it.isVisible = mode.history > 0
+                val size = JBUI.size(mode.history, 0)
+                if (it.preferredSize != size) it.preferredSize = size
+            }
+            centerPanel.isVisible = !mode.overlay
+            val active = if (tabbedPane.tabCount == 0) landingPanel else contentManager.getActiveTabPanel()
+            active?.setDetailsWidth(mode.details)
+            super.doLayout()
+        }
+    }
+
+    private fun closeDrawer() {
+        if (!drawer) return
+        drawer = false
+        workspace.revalidate()
+        workspace.repaint()
+    }
+
+    private fun toggleHistory() {
+        when {
+            workspace.width < JBUI.scale(500) -> drawer = !drawer
+            workspace.width < JBUI.scale(900) -> {
+                medium = !medium
+                prefs.setValue("intrapilot.layout.medium", medium, false)
+            }
+            else -> {
+                left = !left
+                prefs.setValue("intrapilot.layout.history", left, true)
+            }
+        }
+        workspace.revalidate()
+        workspace.repaint()
+    }
 
     init {
         tabbedPane.setTabLifecycleCallbacks(
@@ -41,12 +117,18 @@ class AgentToolWindowPanel(
         )
         centerPanel.add(tabbedPane, TABS_CARD)
         toolbar = createToolbar()
-        setContent(centerPanel)
+        workspace.add(centerPanel, BorderLayout.CENTER)
+        tabbedPane.addChangeListener { workspace.revalidate() }
+        setContent(workspace)
         showLandingView()
     }
 
     private fun createToolbar(): JComponent {
         val actionGroup = DefaultActionGroup().apply {
+            add(object : AnAction(CodeGPTBundle.get("ui.layout.history"), null, PilotIcon.SIDEBAR) {
+                override fun actionPerformed(e: AnActionEvent) = toggleHistory()
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            })
             add(object : AnAction(
                 CodeGPTBundle.get("ui.agent.newAgent"),
                 CodeGPTBundle.get("ui.agent.createANewAgentSession"),
@@ -66,8 +148,6 @@ class AgentToolWindowPanel(
                 CodeGPTBundle.get("ui.agent.startAnAgentSessionWhoseHistoryIsKeptOnlyWhileItsTabIsOpen"),
                 AllIcons.General.History
             ) {
-                override fun displayTextInToolbar(): Boolean = true
-
                 override fun actionPerformed(e: AnActionEvent) {
                     contentManager.createNewAgentTab(temporary = true)
                 }
@@ -79,8 +159,6 @@ class AgentToolWindowPanel(
                 CodeGPTBundle.get("ui.agent.newPlan.description"),
                 AllIcons.Actions.Edit
             ) {
-                override fun displayTextInToolbar(): Boolean = true
-
                 override fun actionPerformed(e: AnActionEvent) {
                     val session = AgentSession(
                         sessionId = UUID.randomUUID().toString(),
@@ -111,8 +189,29 @@ class AgentToolWindowPanel(
         val toolbar = ActionManager.getInstance()
             .createActionToolbar("AgentToolWindow", actionGroup, true)
         toolbar.targetComponent = this
-        return BorderLayoutPanel().addToLeft(toolbar.component)
+        return BorderLayoutPanel().addToLeft(toolbar.component).addToRight(detailsToolbar)
     }
+
+    private fun createDetailsToolbar(): JComponent {
+        val details = object : AnAction(CodeGPTBundle.get("ui.layout.details"), null, PilotIcon.DETAILS) {
+            override fun actionPerformed(e: AnActionEvent) {
+                right = !right
+                prefs.setValue("intrapilot.layout.details", right, true)
+                workspace.revalidate()
+                workspace.repaint()
+            }
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        }
+        val actions = ActionManager.getInstance().createActionToolbar(
+            "IntraPilot.Details", DefaultActionGroup(details), true)
+        actions.targetComponent = this
+        return actions.component.apply {
+            name = "agent.details.toggle"
+            isVisible = false
+        }
+    }
+
+    internal fun hasLandingDraft() = landingPanel?.hasDraft() == true
 
     fun getTabbedPane(): AgentToolWindowTabbedPane = tabbedPane
 
@@ -121,15 +220,16 @@ class AgentToolWindowPanel(
     }
 
     private fun showTabsView() {
-        disposeLandingPanel()
+        closeDrawer()
+        if (!hasLandingDraft()) disposeLandingPanel()
         centerLayout.show(centerPanel, TABS_CARD)
     }
 
     private fun showLandingView() {
-        disposeLandingPanel()
-        val panel = createLandingPanel()
-        landingPanel = panel
-        centerPanel.add(panel, LANDING_CARD)
+        val panel = landingPanel ?: createLandingPanel().also {
+            landingPanel = it
+            centerPanel.add(it, LANDING_CARD)
+        }
         centerLayout.show(centerPanel, LANDING_CARD)
         panel.requestFocusForTextArea()
         centerPanel.revalidate()
@@ -145,13 +245,11 @@ class AgentToolWindowPanel(
             project = project,
             agentSession = draftSession,
             initialMessageSubmitHandler = { message ->
-                val initialState = ToolWindowInitialState(
-                    conversation = draftSession.conversation,
-                    tags = message.tags
-                )
-                disposeLandingPanel()
-                val panel = contentManager.createNewAgentTab(draftSession)
-                panel.restoreDraftState(initialState)
+                val panel = requireNotNull(landingPanel)
+                check(panel.getAgentSession() === draftSession)
+                landingPanel = null
+                centerPanel.remove(panel)
+                contentManager.openPanel(panel, select = true)
                 panel.submitMessage(message)
             }
         )

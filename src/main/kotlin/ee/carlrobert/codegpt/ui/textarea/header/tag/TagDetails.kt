@@ -148,13 +148,14 @@ data class PersonaTagDetails(var personaDetails: PersonaDetails) :
 
 data class GitCommitTagDetails(
     val commitHash: String,
-    val fullMessage: String
-) : TagDetails(commitHash.take(6), AllIcons.Vcs.CommitNode) {
+    val fullMessage: String,
+    val repository: String? = null
+) : TagDetails((repository?.let { "$it / " } ?: "") + commitHash.take(7), AllIcons.Vcs.CommitNode) {
     override fun getTooltipText(): String = fullMessage
 }
 
-class CurrentGitChangesTagDetails :
-    TagDetails("Current Git Changes", AllIcons.Vcs.CommitNode) {
+class CurrentGitChangesTagDetails(val repository: String? = null) :
+    TagDetails(repository?.let { "Changes / $it" } ?: "Current Git Changes", AllIcons.Vcs.CommitNode) {
     override fun getTooltipText(): String? = null
 }
 

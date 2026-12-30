@@ -48,7 +48,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.Serializable
-import kotlin.time.Duration.Companion.seconds
 
 class IntelliJSearchTool(
     private val project: Project,
@@ -63,12 +62,15 @@ class IntelliJSearchTool(
         Search the current project. Use mode 'names' (default) for file, class, and symbol names.
         Use mode 'text' for literal text in project documents, such as routes and error messages.
         Use mode 'callers' with an exact Java method name to find IntelliJ-resolved references and their enclosing methods.
+        Use 'usages' or 'implementations' with a qualified Java class (package.Type) or package.Type#method.
+        Results stay inside the requested scope. All overloads of the specified method are considered.
         Use 'map' with * or a keyword for a bounded local module, file and Java symbol map with inferred calls.
         Use 'impact' with web:project/relative/page.jsp or web:project/relative/app.js to follow local scripts,
         static Spring routes and resolved Java calls. Omit fileType, and use a scope containing both client and server.
         Use 'impact' with package.Class#method or package.Class#method:declarationLine for resolved Java references up to three hops.
         Empty text searches may try up to two user dictionary alternatives, reported separately.
         Text search returns at most one match per line. Provide a path to narrow the search.
+        On timeout use the partial locations with Read, a narrower path or an independent task. Never assume absence.
     """.trimIndent(),
     hookManager = hookManager,
     sessionId = sessionId,
@@ -76,6 +78,15 @@ class IntelliJSearchTool(
 
     companion object {
         const val NAME = "IntelliJSearch"
+
+        internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
+            indexing -> 1500L
+            args.scope.equals("file", true) || args.mode.equals("list", true) -> 5000L
+            args.path != null || args.scope.equals("directory", true) -> 10000L
+            args.mode.lowercase() in setOf("text", "glob", "regex", "impact", "callers", "usages", "implementations") -> 15000L
+            else -> 8000L
+        }
+
         internal const val TIMEOUT_MESSAGE = "Search timed out. Match count unknown. Narrow the scope or use Read on a known file. Do not repeat the same search."
         const val MAX_CONTEXT_CHARS = 200
         const val MAX_OUTPUT_LINES = 100
@@ -120,7 +131,7 @@ class IntelliJSearchTool(
         val limit: Int? = null,
 
         @property:LLMDescription(
-            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java references, impact for Java reference chains or web:relative/page.jsp flows, map for a ranked project overview"
+            "Use names for symbols, text for literal contents, regex for bounded line patterns, glob for file names, list for direct entries in a directory (pattern *), callers for Java method names, usages or implementations for qualified Java symbols, impact for Java reference chains or web:relative/page.jsp flows, map for a ranked project overview"
         )
         val mode: String = "names",
         @property:LLMDescription("Skip this many entries in list mode, starting at zero")
@@ -128,7 +139,7 @@ class IntelliJSearchTool(
     ) {
         internal fun validationError(): String? = when {
             pattern.isBlank() || pattern.length > MAX_CONTEXT_CHARS -> "Search pattern must contain 1 to 200 characters."
-            mode.lowercase() !in setOf("names", "text", "callers", "regex", "glob", "list", "map", "impact") -> "Use names, text, callers, regex, glob, list, map or impact."
+            mode.lowercase() !in setOf("names", "text", "callers", "regex", "glob", "list", "map", "impact", "usages", "implementations") -> "Use names, text, callers, regex, glob, list, map, impact, usages or implementations."
             offset !in 0..10000 || offset != 0 && !mode.equals("list", true) -> "Use offset 0 to 10000 only for list."
             mode.equals("list", true) && (scope.equals("file", true) || scope.equals("module", true)) ->
                 "Use directory scope or omit scope to list the project root."
@@ -146,19 +157,66 @@ class IntelliJSearchTool(
     enum class Status { COMPLETE, TIMED_OUT, FAILED, DENIED }
 
     @Serializable
+    enum class Coverage { COMPLETE, PARTIAL, UNKNOWN }
+
+    @Serializable
+    enum class Evidence { RESOLVED, LITERAL, CANDIDATE, UNKNOWN }
+
+    @Serializable
+    enum class Limit { TRAVERSAL, RESOLUTION, DOCUMENT, UNSUPPORTED, DEPTH, RESULT_CAP, ALIAS, TIMEOUT, DENIED, OFFSET, REWRITTEN }
+
+    @Serializable
     data class Result(
         val pattern: String,
         val scope: String,
         val totalMatches: Int?,
         val matches: List<SearchMatch>,
         val output: String,
-        val status: Status = when {
-            matches.isEmpty() && output.startsWith("Search timed out.") -> Status.TIMED_OUT
-            matches.isEmpty() && output.startsWith("Search failed:") -> Status.FAILED
-            totalMatches == null -> Status.FAILED
-            else -> Status.COMPLETE
+        val status: Status = if (totalMatches == null) Status.FAILED else Status.COMPLETE,
+        val coverage: Coverage = Coverage.UNKNOWN,
+        val resolution: Coverage = Coverage.UNKNOWN,
+        val evidence: Evidence = Evidence.UNKNOWN,
+        val limits: List<Limit> = emptyList(),
+        val displayClipped: Boolean = false
+    ) {
+        fun definitiveEmpty() = status == Status.COMPLETE && coverage == Coverage.COMPLETE &&
+            evidence == Evidence.LITERAL && limits.isEmpty() && totalMatches == 0 && matches.isEmpty() && !displayClipped
+
+        fun denied() = status == Status.DENIED || Limit.DENIED in limits
+        fun timedOut() = status == Status.TIMED_OUT || Limit.TIMEOUT in limits
+
+        internal fun withAlternatives(attempts: List<Pair<String, Result>>, limit: Int): Result {
+            val groups = mutableListOf("Original literal: no matches.")
+            val hits = mutableListOf<SearchMatch>()
+            val reasons = linkedSetOf<Limit>()
+            for ((term, result) in attempts) {
+                reasons.addAll(result.limits)
+                if (result.status != Status.COMPLETE) {
+                    reasons += Limit.ALIAS
+                    if (result.status == Status.TIMED_OUT) {
+                        reasons += Limit.TIMEOUT
+                        if (result.matches.isNotEmpty()) {
+                            hits += result.matches.take(limit - hits.size)
+                            groups += result.output
+                        }
+                    }
+                    if (result.status == Status.DENIED) reasons += Limit.DENIED
+                    groups += "Alternative search incomplete (${result.status})."
+                    break
+                }
+                if (result.coverage != Coverage.COMPLETE) reasons += Limit.ALIAS
+                groups += "Alternative '$term':\n" + result.output.ifBlank { "No matches." }
+                hits += result.matches
+            }
+            if (hits.size >= limit) reasons += Limit.RESULT_CAP
+            val raw = groups.joinToString("\n")
+            return copy(totalMatches = hits.size, matches = hits, output = raw.truncate(MAX_OUTPUT_CHARS),
+                coverage = if (reasons.isEmpty()) Coverage.COMPLETE else Coverage.PARTIAL,
+                evidence = Evidence.CANDIDATE, limits = reasons.toList(),
+                displayClipped = raw.length > MAX_OUTPUT_CHARS || raw.count { it == '\n' } >= MAX_OUTPUT_LINES ||
+                    attempts.any { it.second.displayClipped })
         }
-    )
+    }
 
     @Serializable
     data class SearchMatch(
@@ -174,10 +232,18 @@ class IntelliJSearchTool(
         args.validationError()?.let { return failedSearch(it) }
         val mode = args.mode.lowercase()
         val maxResults = (args.limit ?: 10).coerceIn(1, 50)
+        val budget = budgetMillis(args, com.intellij.openapi.project.DumbService.isDumb(project))
+        val window = if (mode in setOf("text", "glob", "regex")) ScanWindow(System.nanoTime(), budget) else null
         val first = try {
-            withTimeout(5.seconds) { search(args, mode, maxResults) }
+            withTimeout(budget) {
+                if (window != null) scan(args, maxResults, window)
+                else if (mode == "names" && args.pattern == "*" && args.path != null && args.scope.equals("directory", true))
+                    search(args, "list", maxResults)
+                else search(args, mode, maxResults)
+            }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            if (window != null && window.hits.isNotEmpty()) return partialScan(args, window)
             return recoverTimeout(args)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -187,26 +253,24 @@ class IntelliJSearchTool(
             return failedSearch("Check the search pattern and project scope.")
         } ?: return failedSearch("Check the project path and the file or directory scope.")
 
-        if (first.status != Status.COMPLETE || mode != "text" || !expandDictionary || first.matches.isNotEmpty()) return first
+        if (first.timedOut() && first.matches.isEmpty() && window != null) {
+            val fallback = recoverTimeout(args)
+            return if (fallback.matches.isEmpty()) first else fallback
+        }
+        if (mode != "text" || !expandDictionary || !first.definitiveEmpty()) return first
         val terms = searchVariants(project.service<ProjectCodeMap>().dictionary(), args.pattern, args.caseSensitive == true)
         if (terms.isEmpty()) return first
-        val results = mutableListOf<SearchMatch>()
-        val groups = mutableListOf("Original literal: no matches.")
+        val attempts = mutableListOf<Pair<String, Result>>()
         val alternate = IntelliJSearchTool(project, alternateSession, alternateHooks).also { it.expandDictionary = false }
+        var remaining = maxResults
         for (term in terms) {
             currentCoroutineContext().ensureActive()
-            if (results.size == maxResults) break
-            // Each distinct term goes through the normal hooks and permission check.
-            val result = alternate.execute(args.copy(pattern = term, limit = maxResults - results.size))
-            if (result.status != Status.COMPLETE) {
-                groups += "Alternative search incomplete (${result.status})."
-                break
-            }
-            groups += "Alternative '$term':\n" + result.output.ifBlank { "No matches." }
-            results += result.matches
+            val result = alternate.execute(args.copy(pattern = term, limit = remaining))
+            attempts += term to result
+            remaining -= result.matches.size
+            if (result.status != Status.COMPLETE || remaining <= 0) break
         }
-        return first.copy(totalMatches = results.size, matches = results,
-            output = groups.joinToString("\n").truncate(MAX_OUTPUT_CHARS))
+        return first.withAlternatives(attempts, maxResults)
     }
 
     private val alternateSession = sessionId
@@ -215,7 +279,7 @@ class IntelliJSearchTool(
 
     internal suspend fun recoverTimeout(args: Args): Result {
         currentCoroutineContext().ensureActive()
-        val leads = if (args.mode.equals("text", true) && args.validationError() == null) {
+        val leads = if (args.mode.lowercase() in setOf("text", "names") && args.validationError() == null) {
             try {
                 withTimeout(900L) { search(args, "exactFilename", (args.limit ?: 3).coerceIn(1, 3)) }?.matches.orEmpty()
             } catch (_: TimeoutCancellationException) {
@@ -235,10 +299,85 @@ class IntelliJSearchTool(
             leads.joinToString("\n") {
                 relativeLocation(it.file) + (it.line?.let { n -> ":$n (literal match)" } ?: " (exact filename)")
             }
-        return Result(args.pattern, args.scope ?: "project", null, leads, output, Status.TIMED_OUT)
+        return Result(args.pattern, args.scope ?: "project", null, leads, output, Status.TIMED_OUT,
+            evidence = Evidence.CANDIDATE, limits = listOf(Limit.TIMEOUT))
     }
 
-    private suspend fun search(args: Args, mode: String, limit: Int): Result? = withContext(Dispatchers.IO) {
+    internal class ScanWindow(
+        val started: Long,
+        val budgetMillis: Long,
+        val clock: () -> Long = System::nanoTime
+    ) {
+        val completed = HashSet<VirtualFile>()
+        val hits = mutableListOf<SearchMatch>()
+        val limits = linkedSetOf<Limit>()
+        var revision: Any? = null
+        var passes = 0
+        fun nearDeadline() = clock() - started >= (budgetMillis - 300) * 1_000_000L
+
+        // Only a successfully completed read action may advance the cursor.
+        inner class Page {
+            val files = HashSet<VirtualFile>()
+            private val start = clock()
+            var paused = false
+                private set
+
+            fun seen(file: VirtualFile) = file in completed || file in files
+
+            fun accept(file: VirtualFile): Boolean {
+                if (files.isNotEmpty() && (clock() - start >= 750_000_000L || files.size >= 4096 || nearDeadline())) {
+                    paused = true
+                    return false
+                }
+                files.add(file)
+                return true
+            }
+        }
+    }
+
+    private data class Step(val result: Result, val page: ScanWindow.Page? = null)
+
+    internal suspend fun scan(args: Args, maxResults: Int, window: ScanWindow): Result? {
+        require(window.revision == null && maxResults in 1..50)
+        val mode = args.mode.lowercase()
+        val generation = ee.carlrobert.codegpt.agent.searchRevision(project)
+        window.revision = generation
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val step = searchPage(args, mode, maxResults, window) ?: return null
+            val page = step.page
+            val result = step.result
+            window.passes++
+            if (generation != ee.carlrobert.codegpt.agent.searchRevision(project))
+                return failedSearch("Project or access rules changed. Discarded the interrupted scan.")
+            if (page == null || !page.paused) return result
+            window.completed.addAll(page.files)
+            window.hits.addAll(result.matches.drop(window.hits.size))
+            window.limits.addAll(result.limits)
+            if (window.nearDeadline()) return partialScan(args, window)
+            if (window.completed.size >= 100_000) return result.copy(
+                limits = (window.limits + Limit.TRAVERSAL).toList(), coverage = Coverage.PARTIAL,
+                output = "Partial scan. Narrow the directory to continue.\n" + result.output)
+            kotlinx.coroutines.yield()
+        }
+    }
+
+    private fun partialScan(args: Args, window: ScanWindow): Result {
+        if (window.revision != ee.carlrobert.codegpt.agent.searchRevision(project))
+            return failedSearch("Project or access rules changed. Discarded the interrupted scan.")
+        val leads = window.hits.map { it.copy(context = null, text = "") }
+        val output = TIMEOUT_MESSAGE + "\nPartial scan. Checked " + window.completed.size +
+            " files. Continue with a smaller directory or Read these locations.\n" +
+            leads.joinToString("\n") { relativeLocation(it.file) + (it.line?.let { n -> ":$n" } ?: "") }
+        return Result(args.pattern, args.scope ?: args.path ?: "project", null, leads, output.truncate(MAX_OUTPUT_CHARS),
+            Status.TIMED_OUT, Coverage.PARTIAL, evidence = Evidence.LITERAL,
+            limits = (window.limits + Limit.TIMEOUT).toList(), displayClipped = output.length > MAX_OUTPUT_CHARS)
+    }
+
+    private suspend fun search(args: Args, mode: String, limit: Int): Result? =
+        searchPage(args, mode, limit, null)?.result
+
+    private suspend fun searchPage(args: Args, mode: String, limit: Int, window: ScanWindow?): Step? = withContext(Dispatchers.IO) {
         val target = args.path?.let { resolvePath(it) }
         if (args.path != null && target == null) return@withContext null
         if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
@@ -248,25 +387,36 @@ class IntelliJSearchTool(
             searchContext.ensureActive()
             ProgressManager.checkCanceled()
         }
-        val promise = ReadAction.nonBlocking<Result> {
+        val promise = ReadAction.nonBlocking<Step> {
             check()
+            if (window != null && window.revision != ee.carlrobert.codegpt.agent.searchRevision(project))
+                return@nonBlocking Step(failedSearch("Project or access rules changed during the scan."))
             val scope = createSearchScope(args, target)
+            val limits = linkedSetOf<Limit>().apply { window?.let { addAll(it.limits) } }
+            val page = window?.Page()
+            if (window != null && window.hits.isNotEmpty()) {
+                val access = SearchScopeAccess(project, args, scope)
+                if (window.hits.any { hit -> resolvePath(hit.file)?.let(access::accepts) != true })
+                    return@nonBlocking Step(failedSearch("A previous match is no longer accessible."))
+            }
             val (matches, note) = when (mode) {
-                "map" -> project.service<ProjectCodeMap>().collect(args, target, scope, limit, check)
+                "map" -> project.service<ProjectCodeMap>().collect(args, target, scope, limit, check, limits)
                 "impact" -> try {
-                    if (args.pattern.startsWith("web:")) webImpact(project, args, target, scope, limit, check)
-                    else javaImpact(project, args, scope, limit, check)
+                    if (args.pattern.startsWith("web:")) webImpact(project, args, target, scope, limit, check, limits)
+                    else javaImpact(project, args, scope, limit, check, limits)
                 } catch (problem: ImpactProblem) {
-                    return@nonBlocking failedSearch(problem.reason)
+                    return@nonBlocking Step(failedSearch(problem.reason))
                 }
                 "exactFilename" -> {
                     val files = exactFilename(args, scope, limit, check)
                     val symbol = args.pattern.matches(Regex("[a-zA-Z_][a-zA-Z_0-9]{2,99}"))
-                    if (files.isEmpty() && symbol) searchText(args, target, scope, limit, check, indexedOnly = true) to ""
+                    if (files.isEmpty() && args.mode.equals("text", true) && (symbol || args.pattern.matches(Regex("[0-9]{3,}")))) searchText(args, target, scope, limit, check, indexedOnly = true) to ""
                     else files to ""
                 }
                 "list" -> listItems(args, target, limit, check) to ""
-                "glob", "regex", "text" -> searchText(args, target, scope, limit, check) to ""
+                "glob", "regex", "text" -> searchText(args, target, scope, limit, check, limits = limits,
+                    page = page, prior = window?.hits.orEmpty()) to ""
+                "usages", "implementations" -> findRelated(args, scope, limit, check) to ""
                 "callers" -> findMethodCallers(args, scope, limit, check) to ""
                 else -> searchEverywhere(args, scope, limit, check) to ""
             }
@@ -276,9 +426,30 @@ class IntelliJSearchTool(
                 if (mode == "list" && matches.size == limit && args.offset + limit <= 10000)
                     append("\nNext page offset: " + (args.offset + limit))
             }
-            Result(args.pattern, args.scope ?: args.path ?: "project", matches.size, matches, output)
+            if (matches.size >= limit) limits += Limit.RESULT_CAP
+            if (args.offset > 0) limits += Limit.OFFSET
+            val evidence = when (mode) {
+                "text", "regex", "glob", "list" -> Evidence.LITERAL
+                "callers", "usages", "implementations" -> Evidence.RESOLVED
+                "impact" -> if (args.pattern.startsWith("web:")) Evidence.CANDIDATE else Evidence.RESOLVED
+                else -> Evidence.CANDIDATE
+            }
+            val coverage = when {
+                limits.isNotEmpty() -> Coverage.PARTIAL
+                mode in setOf("text", "regex", "glob") -> Coverage.COMPLETE
+                else -> Coverage.UNKNOWN
+            }
+            val resolution = when {
+                Limit.RESOLUTION in limits || Limit.DEPTH in limits -> Coverage.PARTIAL
+                evidence == Evidence.RESOLVED && limits.isEmpty() -> Coverage.COMPLETE
+                else -> Coverage.UNKNOWN
+            }
+            Step(Result(args.pattern, args.scope ?: args.path ?: "project", matches.size, matches,
+                output.truncate(MAX_OUTPUT_CHARS), coverage = coverage, evidence = evidence,
+                resolution = resolution, limits = limits.toList(),
+                displayClipped = output.length > MAX_OUTPUT_CHARS || output.count { it == '\n' } >= MAX_OUTPUT_LINES), page)
         }.inSmartMode(project).expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
-        suspendCancellableCoroutine<Result> { continuation ->
+        suspendCancellableCoroutine<Step> { continuation ->
             continuation.invokeOnCancellation { promise.cancel(true) }
             promise.onSuccess { continuation.resume(it) }
             promise.onError { continuation.resumeWithException(it) }
@@ -309,7 +480,7 @@ class IntelliJSearchTool(
             totalMatches = null,
             matches = emptyList(),
             output = deniedReason,
-            status = Status.DENIED
+            status = Status.DENIED, limits = listOf(Limit.DENIED)
         )
     }
 
@@ -402,13 +573,17 @@ class IntelliJSearchTool(
         scope: GlobalSearchScope,
         limit: Int,
         checkCancelled: () -> Unit,
-        indexedOnly: Boolean = false
+        indexedOnly: Boolean = false,
+        limits: MutableSet<Limit> = linkedSetOf(),
+        page: ScanWindow.Page? = null,
+        prior: List<SearchMatch> = emptyList()
     ): List<SearchMatch> {
         val access = ProjectFileAccess(project.basePath)
         val visible = project.service<ProxyAISettingsService>().searchVisibility()
         val index = ProjectFileIndex.getInstance(project)
-        val matches = mutableListOf<SearchMatch>()
+        val matches = prior.toMutableList()
 
+        if (args.mode.equals("text", true) && args.pattern.any { it == '\n' || it == '\r' }) limits += Limit.UNSUPPORTED
         val flags = if (args.caseSensitive == true) emptySet() else setOf(RegexOption.IGNORE_CASE)
         val glob = if (args.mode.equals("glob", true)) Regex(args.pattern.map {
             when (it) {
@@ -420,20 +595,24 @@ class IntelliJSearchTool(
         val regex = if (args.mode.equals("regex", true)) Regex(args.pattern, flags) else null
         fun visit(file: VirtualFile): Boolean {
             checkCancelled()
-            if (file.isDirectory || !file.isInLocalFileSystem || !scope.contains(file) ||
+            if (file.isDirectory || page?.seen(file) == true || !file.isInLocalFileSystem || !scope.contains(file) ||
                 !matchesFileType(file, args.fileType) || !visible(file) || !index.isInContent(file)
             ) return true
 
+            if (page != null && !page.accept(file)) return !page.paused
             if (glob != null) {
-                if (glob.matches(GuardedLine(file.name, checkCancelled)) && runCatching { access.resolve(file.path) }.isSuccess)
-                    matches.add(SearchMatch(file.path, null, null, file.name, null))
+                if (glob.matches(GuardedLine(file.name, checkCancelled))) {
+                    if (runCatching { access.resolve(file.path) }.isSuccess)
+                        matches.add(SearchMatch(file.path, null, null, file.name, null))
+                    else limits += Limit.DOCUMENT
+                }
                 return matches.size < limit
             }
+            if (file.fileType.isBinary) return true
             val content = runCatching {
                 val path = java.nio.file.Path.of(file.path)
                 require(path.isAbsolute)
                 access.readChecked(path) { size ->
-                    require(!file.fileType.isBinary)
                     val document = FileDocumentManager.getInstance().getCachedDocument(file)
                     if (document != null) {
                         require(document.textLength <= ProjectFileAccess.MAX_BYTES)
@@ -446,7 +625,10 @@ class IntelliJSearchTool(
                     }
                 }
             }.onFailure { if (it is ProcessCanceledException || it is CancellationException || it is Error) throw it }
-                .getOrNull() ?: return true
+                .getOrNull() ?: run {
+                    limits += Limit.DOCUMENT
+                    return true
+                }
 
             if (regex == null) {
                 scanLiteral(content, args.pattern, args.caseSensitive != true, checkCancelled) { line, col, start, end ->
@@ -489,7 +671,7 @@ class IntelliJSearchTool(
                     priority.size < 64
                 }, args.caseSensitive == true)
                 for (file in priority) if (!visit(file)) break
-                if (!indexedOnly && matches.size == limit) return matches
+                if (!indexedOnly && (matches.size == limit || page?.paused == true)) return matches
             }
         }
         if (indexedOnly) {
@@ -504,10 +686,14 @@ class IntelliJSearchTool(
             candidates.add(file)
             candidates.size < 4096
         }, scope) == TextSearchService.TextSearchResult.FINISHED
+        // Check indexed candidates before walking unrelated roots, even for substring matches.
+        for (file in candidates) {
+            if (file !in priority && !visit(file)) return matches
+        }
         val documents = FileDocumentManager.getInstance()
         fun remaining(file: VirtualFile): Boolean {
             checkCancelled()
-            if (file in priority || file.isDirectory) return true
+            if (file in priority || file in candidates || file.isDirectory) return true
             if (covered && file !in candidates && !documents.isFileModified(file) &&
                 substringIndex!!.isInSearchableScope(file, project)) return true
             return visit(file)
@@ -518,6 +704,51 @@ class IntelliJSearchTool(
             else -> visit(target)
         }
         return matches
+    }
+
+    private fun findRelated(
+        args: Args, scope: GlobalSearchScope, limit: Int, check: () -> Unit
+    ): List<SearchMatch> {
+        val name = args.pattern.trim()
+        require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*(#[A-Za-z_$][A-Za-z0-9_$]*)?")))
+        val paths = ProjectFileAccess(project.basePath)
+        val visible = project.service<ProxyAISettingsService>().searchVisibility()
+        val index = ProjectFileIndex.getInstance(project)
+        fun allowed(file: VirtualFile) = file.isInLocalFileSystem && scope.contains(file) &&
+            index.isInContent(file) && visible(file) && runCatching { paths.resolve(file.path) }.isSuccess
+        val results = linkedMapOf<Pair<String, Int>, SearchMatch>()
+        fun collect(element: PsiElement, offset: Int, label: String): Boolean {
+            check()
+            val source = element.containingFile ?: return true
+            val file = source.virtualFile ?: return true
+            if (!allowed(file) || !matchesFileType(file, args.fileType)) return true
+            val (line, column) = computeLineCol(PsiDocumentManager.getInstance(project).getDocument(source), offset)
+            results[file.path to offset] = SearchMatch(file.path, line, column, label, getContextText(source, offset))
+            return results.size < limit
+        }
+        val classes = JavaPsiFacade.getInstance(project).findClasses(name.substringBefore('#'), scope)
+        for (type in classes) {
+            check()
+            if (type.containingFile?.virtualFile?.let(::allowed) != true) continue
+            val targets = if ('#' in name) type.findMethodsByName(name.substringAfter('#'), false).toList() else listOf(type)
+            for (target in targets) {
+                if (args.mode.equals("usages", true)) {
+                    com.intellij.psi.search.searches.ReferencesSearch.search(target, scope).forEach(Processor { ref ->
+                        collect(ref.element, ref.element.textRange.startOffset + ref.rangeInElement.startOffset, "Usage of $name")
+                    })
+                } else if (target is PsiMethod) {
+                    com.intellij.psi.search.searches.OverridingMethodsSearch.search(target, scope, true).forEach(Processor {
+                        collect(it, it.textOffset, "Override in " + it.containingClass?.qualifiedName.orEmpty())
+                    })
+                } else {
+                    com.intellij.psi.search.searches.ClassInheritorsSearch.search(type, scope, true).forEach(Processor {
+                        collect(it, it.textOffset, "Subtype " + it.qualifiedName.orEmpty())
+                    })
+                }
+                if (results.size >= limit) return results.values.toList()
+            }
+        }
+        return results.values.toList()
     }
 
     private fun findMethodCallers(
@@ -715,13 +946,13 @@ class IntelliJSearchTool(
         return when (outputMode) {
             "files_with_matches" -> {
                 val lines = displayed.map { it.file }.distinct()
-                lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
+                lines.joinToString("\n")
             }
 
             "count" -> {
                 val fileCounts = displayed.groupBy { it.file }.mapValues { it.value.size }
                 val lines = fileCounts.map { "${it.key}: ${it.value}" }
-                lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
+                lines.joinToString("\n")
             }
 
             "content" -> {
@@ -739,7 +970,7 @@ class IntelliJSearchTool(
                         ?.let { " | $it" } ?: ""
                     "$location: ${match.text}$context"
                 }
-                lines.take(MAX_OUTPUT_LINES).joinToString("\n").truncate(MAX_OUTPUT_CHARS)
+                lines.joinToString("\n")
             }
 
             else -> displayed.joinToString("\n") { "${it.file}: ${it.text}" }
@@ -748,7 +979,7 @@ class IntelliJSearchTool(
 
     override fun encodeResultToString(result: Result, serializer: JSONSerializer): String {
         when (result.status) {
-            Status.TIMED_OUT -> return if (result.matches.isEmpty()) TIMEOUT_MESSAGE
+            Status.TIMED_OUT -> return if (result.matches.isEmpty() && result.coverage != Coverage.PARTIAL) TIMEOUT_MESSAGE
                 else result.output.truncate(MAX_OUTPUT_CHARS).truncateToolResult()
             Status.FAILED -> return result.output.truncateToolResult()
             Status.DENIED -> return "Search denied. No results were obtained. Respect the current permissions."
@@ -769,7 +1000,15 @@ class IntelliJSearchTool(
         val s = buildString {
             appendLine("Pattern: ${result.pattern}")
             appendLine("Scope: ${result.scope}")
-            appendLine("Total matches: ${result.totalMatches}")
+            if (result.coverage == Coverage.COMPLETE && result.evidence == Evidence.LITERAL &&
+                result.limits.isEmpty() && !result.displayClipped) {
+                appendLine("Total matches: ${result.totalMatches}")
+            } else {
+                appendLine("Returned matches: ${result.matches.size}. Coverage: ${result.coverage}. Evidence: ${result.evidence}.")
+                if (result.limits.isNotEmpty()) appendLine("Limits: ${result.limits.joinToString()}.")
+                if (result.displayClipped) appendLine("Display clipped.")
+                if (result.matches.isEmpty()) appendLine("Absence is not established.")
+            }
             if (result.matches.isNotEmpty()) {
                 appendLine()
                 appendLine(limitedOutput)

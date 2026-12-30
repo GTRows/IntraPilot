@@ -10,7 +10,6 @@ import ee.carlrobert.codegpt.settings.models.ModelSettings
 import ee.carlrobert.codegpt.ui.textarea.TagProcessorFactory
 import ee.carlrobert.codegpt.ui.textarea.header.tag.TagDetails
 import ee.carlrobert.codegpt.ui.textarea.header.tag.CurrentGitChangesTagDetails
-import ee.carlrobert.codegpt.util.GitUtil
 import ee.carlrobert.codegpt.util.ThinkingOutputParser
 import ee.carlrobert.codegpt.util.file.FileUtil
 import kotlinx.coroutines.runBlocking
@@ -36,12 +35,9 @@ class PromptEnhancer(private val project: Project) {
         sessionId: String?
     ): PromptEnhancement {
         val trimmedPrompt = prompt.trim()
-        val gitDiff = if (tags.any { it is CurrentGitChangesTagDetails }) {
-            GitUtil.getCurrentChanges(project)?.trim().orEmpty()
-        } else {
-            ""
-        }
-        val tagsContext = buildTagsContext(tags)
+        val (changes, context) = tags.filter { it.selected }.partition { it is CurrentGitChangesTagDetails }
+        val gitDiff = buildTagsContext(changes)
+        val tagsContext = buildTagsContext(context)
         val historyContext = buildHistoryContext(sessionId)
 
         val modelService = service<ModelSettings>()

@@ -145,7 +145,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         sessionStates[sessionId] = TabState(status = TabStatus.STOPPED, unseen = false)
 
         setTabComponentAt(insertionIndex, createTabButtonPanel(title, TabStatus.STOPPED))
-        toolWindowPanel.requestFocusForTextArea()
+        if (select) toolWindowPanel.requestFocusForTextArea()
 
         if (wasEmpty) {
             onTabsOpened()

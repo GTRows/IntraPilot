@@ -202,7 +202,7 @@ class UserInputPanel @JvmOverloads constructor(
         object : AnAction(
             CodeGPTBundle.get("smartTextPane.submitButton.title"),
             CodeGPTBundle.get("smartTextPane.submitButton.description"),
-            IconUtil.scale(Icons.Send, null, 0.85f)
+            ee.carlrobert.codegpt.ui.PilotIcon.SEND
         ) {
             override fun actionPerformed(e: AnActionEvent) {
                 handleSubmit(promptTextField.getExpandedText())
@@ -216,7 +216,7 @@ class UserInputPanel @JvmOverloads constructor(
         object : AnAction(
             CodeGPTBundle.get("smartTextPane.stopButton.title"),
             CodeGPTBundle.get("smartTextPane.stopButton.description"),
-            AllIcons.Actions.Suspend
+            ee.carlrobert.codegpt.ui.PilotIcon.STOP
         ) {
             override fun actionPerformed(e: AnActionEvent) {
                 onStop()
@@ -224,6 +224,7 @@ class UserInputPanel @JvmOverloads constructor(
         },
         "STOP"
     ).apply {
+        isVisible = false
         isEnabled = false
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
     }
@@ -439,6 +440,7 @@ class UserInputPanel @JvmOverloads constructor(
         if (enabled) cancelSuggestions()
         suggestButton?.isEnabled = !enabled
         stopButton.isEnabled = enabled
+        stopButton.isVisible = enabled
     }
 
     fun addSelection(editorFile: VirtualFile, selectionModel: SelectionModel) {
@@ -1088,7 +1090,7 @@ class UserInputPanel @JvmOverloads constructor(
             menuHeight + headerHeight + textFieldHeight + footerHeight + insets.top + insets.bottom
 
         val oldSize = preferredSize
-        val newSize = Dimension(JBUI.scale(600), desiredHeight.coerceAtLeast(JBUI.scale(80)))
+        val newSize = Dimension(JBUI.scale(600), desiredHeight.coerceAtLeast(JBUI.scale(if (featureType == FeatureType.AGENT) 108 else 80)))
         if (oldSize != newSize) {
             preferredSize = newSize
             revalidate()

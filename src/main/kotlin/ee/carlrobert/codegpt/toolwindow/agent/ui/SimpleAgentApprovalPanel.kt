@@ -99,13 +99,13 @@ class SimpleAgentApprovalPanel(
     private fun createDetailsArea(text: String): JBTextArea {
         return JBTextArea(text).apply {
             isEditable = false
-            isFocusable = false
+            isFocusable = true
             lineWrap = true
             wrapStyleWord = false
             isOpaque = false
-            border = JBUI.Borders.empty()
-            font = JBUI.Fonts.smallFont()
-            foreground = JBUI.CurrentTheme.Label.disabledForeground()
+            font = JBUI.Fonts.label()
+            foreground = com.intellij.util.ui.UIUtil.getLabelForeground()
+            border = JBUI.Borders.emptyRight(12)
         }
     }
 }

@@ -11,6 +11,7 @@ import com.intellij.psi.search.PsiSearchHelper
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.Processor
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Args
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Limit
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.SearchMatch
 
 private val scriptSrc = Regex("""(?i)<script\b[^>]{0,512}?\s+src\s*=\s*["'](/?[a-z0-9_./-]{1,180}\.js)(?:\?[^'"<>]{0,120})?["']""")
@@ -27,18 +28,21 @@ private fun mapping(owner: PsiModifierListOwner, optional: Boolean): String? {
 }
 
 internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope: GlobalSearchScope, limit: Int,
-                       check: () -> Unit): Pair<List<SearchMatch>, String> {
+                       check: () -> Unit, limits: MutableSet<Limit>): Pair<List<SearchMatch>, String> {
     val root = requireNotNull(project.basePath).trimEnd('/') + "/"
     val access = SearchScopeAccess(project, args, scope)
     val docs = FileDocumentManager.getInstance()
     val manager = PsiDocumentManager.getInstance(project)
     val out = linkedSetOf<SearchMatch>()
+    limits += Limit.UNSUPPORTED
     var partial = false
     fun eligible(file: VirtualFile): Boolean {
         check()
         if (!access.accepts(file) || file.fileType.isBinary || file.length > ProjectFileAccess.MAX_BYTES) return false
         val doc = docs.getCachedDocument(file) ?: return true
-        return doc.textLength <= ProjectFileAccess.MAX_BYTES && manager.isCommitted(doc)
+        if (doc.textLength <= ProjectFileAccess.MAX_BYTES && manager.isCommitted(doc)) return true
+        limits += Limit.DOCUMENT
+        return false
     }
     fun local(path: String): VirtualFile? {
         if (!path.startsWith(root) || path.removePrefix(root).split('/').any { it in setOf("", ".", "..") }) return null
@@ -56,7 +60,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
     fun literals(file: VirtualFile, regex: Regex, found: (String, Int) -> Unit) {
         check()
         val doc = docs.getDocument(file)
-        if (doc == null || !manager.isCommitted(doc)) { partial = true; return }
+        if (doc == null || !manager.isCommitted(doc)) { limits += Limit.DOCUMENT; partial = true; return }
         val stop = minOf(doc.textLength, 65536)
         if (doc.textLength > stop) partial = true
         for ((index, hit) in regex.findAll(IntelliJSearchTool.GuardedLine(doc.charsSequence.subSequence(0, stop).toString(), check, 1_000_000)).withIndex()) {
@@ -109,11 +113,19 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         val params = method.parameterList.parameters.take(8).joinToString(",") { it.typeElement?.text?.take(32) ?: "?" }
         val label = "${method.containingClass?.qualifiedName}#${method.name}($params)"
         out += SearchMatch(file.path, doc.getLineNumber(method.textOffset) + 1, null, label.take(160), via)
-        if (depth >= 2) return
+        if (depth >= 2) {
+            limits += Limit.DEPTH
+            return
+        }
         method.body?.accept(object : JavaRecursiveElementWalkingVisitor() {
             override fun visitElement(element: PsiElement) {
                 check()
-                if (++visits > 4096 || resolutions >= 64 || out.size >= limit) { partial = true; stopWalking(); return }
+                if (++visits > 4096 || resolutions >= 64 || out.size >= limit) {
+                    if (resolutions >= 64) limits += Limit.RESOLUTION
+                    partial = true
+                    stopWalking()
+                    return
+                }
                 if (element is PsiMethodCallExpression &&
                     PsiTreeUtil.getParentOfType(element, PsiMethod::class.java) == method) {
                     resolutions++
@@ -121,6 +133,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
                     val next = target.element as? PsiMethod
                     if (target.isValidResult && next != null)
                         emit(next, "PSI-resolved call from ${method.name} at line ${doc.getLineNumber(element.textOffset) + 1}", depth + 1)
+                    else limits += Limit.RESOLUTION
                 }
                 super.visitElement(element)
             }
@@ -162,6 +175,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             partial = true
         }
     }
+    if (partial || words.size > 8) limits += Limit.TRAVERSAL
     return out.take(limit) to ("Static candidates only. Runtime dispatch and dynamic paths are unresolved." +
         if (partial || out.size >= limit || words.size > 8) " Partial coverage. Narrow the scope." else "")
 }

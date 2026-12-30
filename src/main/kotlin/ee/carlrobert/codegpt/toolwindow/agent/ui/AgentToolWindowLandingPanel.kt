@@ -4,6 +4,8 @@ package ee.carlrobert.codegpt.toolwindow.agent.ui
 
 import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.openapi.application.runInEdt
+import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -25,7 +27,6 @@ import ee.carlrobert.codegpt.agent.ProxyAIAgent.loadProjectInstructions
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointConversationMapper
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
-import ee.carlrobert.codegpt.settings.GeneralSettings
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ProxyAISubagent
 import ee.carlrobert.codegpt.settings.agents.SubagentsConfigurable
@@ -38,17 +39,14 @@ import ee.carlrobert.codegpt.settings.skills.SkillDescriptor
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.tokens.TokenComputationService
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
+import ee.carlrobert.codegpt.toolwindow.agent.AgentTabTitleNotifier
 import ee.carlrobert.codegpt.toolwindow.agent.history.AgentHistoryListPanel
-import ee.carlrobert.codegpt.toolwindow.ui.ResponseMessagePanel
 import ee.carlrobert.codegpt.ui.UIUtil
-import ee.carlrobert.codegpt.ui.UIUtil.createTextPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import ee.carlrobert.codegpt.util.coroutines.DisposableCoroutineScope
 import com.intellij.openapi.Disposable
 import java.awt.Color
-import java.awt.Desktop
-import java.net.URI
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JPanel
@@ -59,6 +57,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         private val logger = thisLogger()
     }
 
+    internal var onNavigate: () -> Unit = {}
     private val historyService = project.service<AgentCheckpointHistoryService>()
     private val historyListPanel = AgentHistoryListPanel(defaultLimit = 5)
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
@@ -80,7 +79,11 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
     init {
         isOpaque = false
-        historyListPanel.onOpen = { thread -> openCheckpointThread(thread) }
+        historyListPanel.onNew = { category ->
+            onNavigate()
+            project.service<AgentToolWindowContentManager>().createNewAgentTab().getAgentSession().initialCategory = category
+        }
+        historyListPanel.onOpen = { thread -> openCheckpointThread(thread); onNavigate() }
         historyListPanel.onPin = { thread ->
             updateHistory(thread.agentId) { historyService.setPinned(thread.agentId, !thread.pinned) }
         }
@@ -101,6 +104,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         addHierarchyListener {
             if (!disposed && isShowing && loadedTitles != historyService.titleRevision) loadHistory()
         }
+        project.messageBus.connect(this).subscribe(AgentTabTitleNotifier.AGENT_TAB_TITLE_TOPIC,
+            object : AgentTabTitleNotifier {
+                override fun updateTabTitle(sessionId: String, title: String) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        if (!disposed && isShowing && loadedTitles != historyService.titleRevision) loadHistory()
+                    }
+                }
+            })
         addToCenter(buildContent())
         loadHistory()
     }
@@ -113,66 +124,39 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         }
     }
 
-    private fun primaryMessagePanel(): ResponseMessagePanel {
-        return ResponseMessagePanel().apply {
-            addContent(
-                BorderLayoutPanel().apply {
-                    border = JBUI.Borders.empty(0)
-                    addToTop(topPanel())
-                    addToCenter(centerPanel())
-                }
-            )
-        }
-    }
-
-    private fun topPanel(): JPanel {
-        return BorderLayoutPanel().apply {
+    private fun primaryMessagePanel() = BorderLayoutPanel().apply {
+        border = JBUI.Borders.empty(12, 10)
+        val setup = JPanel().apply {
             isOpaque = false
-            addToCenter(createTextPane(welcomeMessage(), false))
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            alignmentX = LEFT_ALIGNMENT
+            isVisible = false
         }
-    }
-
-
-    private fun centerPanel(): JPanel {
-        val panel = BorderLayoutPanel()
-        panel.addToTop(topSectionsPanel())
-        panel.addToCenter(previousChatsPanel())
-        return panel
-    }
-
-    private fun topSectionsPanel(): JPanel {
-        val panel = JPanel()
-        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-        panel.alignmentX = LEFT_ALIGNMENT
-        panel.add(actionsListPanel())
-        panel.add(Box.createVerticalStrut(12))
-        panel.add(projectInfoPanel())
-        panel.add(Box.createVerticalStrut(12))
-        return panel
-    }
-
-    private fun actionsListPanel(): JPanel {
-        val panel = JPanel()
-        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-        panel.border = JBUI.Borders.emptyTop(8)
-        panel.alignmentX = LEFT_ALIGNMENT
-
-        panel.add(createLabel(CodeGPTBundle.get("ui.agent.quickActions")))
-        panel.add(Box.createVerticalStrut(6))
-
-        val itemsPanel = JPanel()
-        itemsPanel.layout = BoxLayout(itemsPanel, BoxLayout.Y_AXIS)
-        itemsPanel.border = JBUI.Borders.emptyLeft(16)
-        itemsPanel.alignmentX = LEFT_ALIGNMENT
-
-        itemsPanel.add(createLink(CodeGPTBundle.get("ui.agent.manageSubagents")) {
-            ShowSettingsUtil.getInstance()
-                .showSettingsDialog(project, SubagentsConfigurable::class.java)
-        })
-
-
-        panel.add(itemsPanel)
-        return panel
+        val actions = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = JBUI.Borders.empty(8, 4)
+            isOpaque = false
+            add(createLink(CodeGPTBundle.get("ui.agent.projectSetup")) {
+                if (setup.componentCount == 1) setup.add(com.intellij.ui.components.JBScrollPane(projectInfoPanel()).apply {
+                    preferredSize = JBUI.size(160, 140)
+                    border = null
+                })
+                setup.isVisible = !setup.isVisible
+                revalidate()
+            }.apply { icon = PilotIcon.SETTINGS; border = JBUI.Borders.emptyBottom(10) })
+            add(createLink(CodeGPTBundle.get("ui.agent.workflows")) {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project,
+                    ee.carlrobert.codegpt.integrations.WorkflowConfigurable::class.java)
+            }.apply { icon = PilotIcon.HISTORY })
+        }
+        val helpers = createLink(CodeGPTBundle.get("ui.agent.manageSubagents")) {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, SubagentsConfigurable::class.java)
+            }.apply { icon = PilotIcon.PERSON }
+        setup.add(helpers)
+        border = JBUI.Borders.compound(
+            JBUI.Borders.customLine(JBColor.border(), 0, 0, 0, 1), JBUI.Borders.empty(4, 10, 8, 10))
+        addToCenter(previousChatsPanel())
+        addToBottom(BorderLayoutPanel().addToTop(setup).addToBottom(actions))
     }
 
     private fun projectInfoPanel(): JPanel {
@@ -263,7 +247,11 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             alignmentX = LEFT_ALIGNMENT
             isOpaque = false
-            add(createLabel(CodeGPTBundle.get("ui.agent.previousChats")))
+            add(createLabel(CodeGPTBundle.get("ui.agent.previousChats")).apply {
+                icon = PilotIcon.HISTORY
+                font = font.deriveFont(java.awt.Font.BOLD)
+                border = JBUI.Borders.emptyTop(12)
+            })
             add(Box.createVerticalStrut(6))
         })
         panel.addToCenter(historyListPanel)
@@ -310,13 +298,14 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     ) {
         if (disposed || project.isDisposed) return
         val snapshot = historySnapshot
+        val category = historyListPanel.categories.selected
         val revision = historyRevision
         backgroundScope.launch {
             val rows = try {
                 snapshot ?: historyService.listThreads(onFirstRows = if (query.isEmpty() && offset == 0) { initial ->
                     runInEdt {
                         if (!disposed && !project.isDisposed && revision == historyRevision) {
-                            historyListPanel.showInitialRows(initial)
+                            historyListPanel.showInitialRows(initial.filter { category == null || HistoryFolders.label(it.agentId) == category })
                         }
                     }
                 } else null)
@@ -326,13 +315,18 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 logger.warn("Could not list history: ${failure.javaClass.simpleName}")
                 null
             }
-            val page = rows?.let { historyService.page(it, query, offset, limit) }
+            val page = rows?.let { threads ->
+                if (snapshot == null) HistoryFolders.remember(threads.map { HistoryFolders.label(it.agentId) })
+                val matching = if (category == null) threads else threads.filter { HistoryFolders.label(it.agentId) == category }
+                historyService.page(matching, query, offset, limit)
+            }
             runInEdt {
                 if (disposed || project.isDisposed) return@runInEdt
                 if (revision != historyRevision || page == null) {
                     onResult(emptyList(), false, -1)
                     return@runInEdt
                 }
+                if (snapshot == null) historyListPanel.categories.refresh()
                 historySnapshot = rows
                 onResult(page.items, page.hasMore, page.total)
             }
@@ -429,17 +423,6 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
     override fun dispose() {
         disposed = true
         backgroundScope.dispose()
-    }
-
-    private fun welcomeMessage(): String {
-        val name = GeneralSettings.getCurrentState().displayName
-        return """
-            <html>
-            <p style="margin-top: 4px; margin-bottom: 4px;">
-            Hi <strong>$name</strong>, I'm <strong>IntraPilot Agent</strong>! I can navigate project files, propose code changes, and coordinate tasks using your approved internal AI model.
-            </p>
-            </html>
-        """.trimIndent()
     }
 
     private fun defaultInstructionsContent() = """

@@ -10,12 +10,13 @@ import com.intellij.psi.search.searches.MethodReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.Processor
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Args
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Limit
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.SearchMatch
 
 internal class ImpactProblem(val reason: String) : IllegalArgumentException(reason)
 
 internal fun javaImpact(project: Project, args: Args, scope: GlobalSearchScope, limit: Int,
-                        check: () -> Unit): Pair<List<SearchMatch>, String> {
+                        check: () -> Unit, limits: MutableSet<Limit>): Pair<List<SearchMatch>, String> {
     val access = SearchScopeAccess(project, args, scope)
     val index = ProjectFileIndex.getInstance(project)
     val documents = PsiDocumentManager.getInstance(project)
@@ -63,8 +64,11 @@ internal fun javaImpact(project: Project, args: Args, scope: GlobalSearchScope, 
             val file = element.containingFile ?: return@Processor true
             val vf = file.virtualFile ?: return@Processor true
             if (!eligible(vf) || !reference.isReferenceTo(target)) return@Processor true
-            val doc = documents.getDocument(file) ?: return@Processor true
-            if (!documents.isCommitted(doc)) return@Processor true
+            val doc = documents.getDocument(file)
+            if (doc == null || !documents.isCommitted(doc)) {
+                limits += Limit.DOCUMENT
+                return@Processor true
+            }
             val offset = element.textRange.startOffset + reference.rangeInElement.startOffset
             if (offset !in 0..doc.textLength) return@Processor true
             val row = doc.getLineNumber(offset)
@@ -73,10 +77,13 @@ internal fun javaImpact(project: Project, args: Args, scope: GlobalSearchScope, 
             val kind = if (index.isInTestSourceContent(vf)) "test" else "source"
             results[vf.path to offset] = SearchMatch(vf.path, row + 1, offset - doc.getLineStartOffset(row),
                 "$label -> ${qualified(target)}", "Resolved reference, hop $depth, $kind")
-            if (caller != null && depth < 3 && seen.add(caller)) queue.add(caller to depth + 1)
+            if (caller != null && seen.add(caller)) {
+                if (depth < 3) queue.add(caller to depth + 1) else limits += Limit.DEPTH
+            }
             results.size < limit && visited < 256
         })
     }
+    if (queue.isNotEmpty() || visited >= 256) limits += Limit.TRAVERSAL
     val note = "Resolved references up to 3 hops in scope. Runtime and inferred dispatch excluded." +
         if (queue.isNotEmpty() || results.size >= limit || visited >= 256) " Partial: traversal limit reached." else ""
     return results.values.toList() to note

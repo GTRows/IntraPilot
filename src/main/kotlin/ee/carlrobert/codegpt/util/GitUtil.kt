@@ -7,7 +7,6 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.diff.impl.patch.IdeaTextPatchBuilder
 import com.intellij.openapi.diff.impl.patch.UnifiedDiffWriter
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.openapi.vcs.VcsException
 import com.intellij.openapi.vcs.changes.Change
@@ -30,27 +29,52 @@ object GitUtil {
 
     data class CommitSummary(val hash: String, val subject: String, val fullMessage: String)
 
-    @Throws(VcsException::class)
-    @JvmStatic
-    fun getProjectRepository(project: Project): GitRepository? {
-        val repositoryManager = project.service<GitRepositoryManager>()
-        return try {
-            repositoryManager.getRepositoryForFile(project.guessProjectDir())
-                ?: repositoryManager.repositories.firstOrNull()
-        } catch (e: Exception) {
-            logger.warn("Failed to get git repository", e)
-            repositoryManager.repositories.firstOrNull()
-        }
+    internal fun roots(project: Project): Map<String, GitRepository> {
+        val base = project.basePath?.toNioPathOrNull() ?: return emptyMap()
+        return project.service<GitRepositoryManager>().repositories.mapNotNull { repo ->
+            val path = repo.root.toNioPath()
+            if (!path.startsWith(base) || path != base && ModelFileAccess.projectPath(project, path.toString()) == null)
+                return@mapNotNull null
+            base.relativize(path).joinToString("/").ifEmpty { "." } to repo
+        }.toMap().toSortedMap()
     }
 
-    fun getCurrentChanges(project: Project): String? {
+    internal fun owner(roots: Collection<java.nio.file.Path>, path: java.nio.file.Path) =
+        roots.filter { path.startsWith(it) }.maxByOrNull { it.nameCount }
+
+    @JvmStatic
+    fun getProjectRepository(project: Project): GitRepository? = roots(project).values.singleOrNull()
+
+    internal fun selectedRoot(project: Project, name: String?): GitRepository? =
+        if (name == null) getProjectRepository(project) else roots(project)[name]
+
+    internal fun groupChanges(project: Project, changes: Collection<Change>): Map<String, List<Change>> {
+        val roots = roots(project).entries.associate { it.value.root.toNioPath() to it.key }
+        return changes.groupBy { change ->
+            val owners = listOfNotNull(change.beforeRevision, change.afterRevision).map {
+                roots[owner(roots.keys, java.nio.file.Path.of(it.file.path))]
+            }.distinct()
+            owners.singleOrNull() ?: throw VcsException("Select changes within mapped project Git roots.")
+        }.toSortedMap()
+    }
+
+    fun getCurrentChanges(project: Project) = getCurrentChanges(project, null)
+
+    fun getCurrentChanges(project: Project, root: String?): String? {
         try {
             val repoRootPath = project.basePath?.toNioPathOrNull() ?: return null
-            val changes = ChangeListManager.getInstance(project).allChanges
+            val allChanges = ChangeListManager.getInstance(project).allChanges
                 .filter { change ->
                     change.virtualFile?.let { !it.fileType.isBinary } ?: false
                 }
 
+            val changes = if (root == null) allChanges else {
+                val selected = selectedRoot(project, root) ?: return null
+                val vcs = com.intellij.openapi.vcs.ProjectLevelVcsManager.getInstance(project)
+                allChanges.filter { change ->
+                    listOfNotNull(change.beforeRevision, change.afterRevision).all { vcs.getVcsRootFor(it.file) == selected.root }
+                }
+            }
             requireProjectChanges(project, changes)
 
             val patches = IdeaTextPatchBuilder.buildPatch(

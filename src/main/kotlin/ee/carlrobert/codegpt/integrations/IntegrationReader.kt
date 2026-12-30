@@ -4,11 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.intellij.openapi.components.service
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.agent.clients.HttpClientProvider
+import ee.carlrobert.codegpt.agent.clients.ConnectionPolicy
 import ee.carlrobert.codegpt.credentials.CredentialsStore
 import ee.carlrobert.codegpt.integrations.IntegrationProvider.*
 import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
+import io.ktor.client.request.preparePut
+import io.ktor.client.request.preparePatch
 import io.ktor.client.request.setBody
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.ContentType
@@ -208,9 +211,60 @@ internal object IntegrationReader {
         require(uri.scheme == "https" && uri.rawAuthority == approval.base.rawAuthority)
         require(uri.normalize() == uri && uri.rawFragment == null)
         if (approval.provider.supportsDiscovery) require(uri.rawPath.startsWith(approval.base.rawPath + "/rest/api/"))
-        val client = if (approval.provider.supportsDiscovery)
-            HttpClientProvider.createPinnedClient(approval.base.host, approval::resolve, verify, HttpClientProvider.modelTlsContext())
-        else HttpClientProvider.createPinnedClient(approval.base.host, approval::resolve, verify)
+        return sendPinned(approval.base.host, approval::resolve, approval.provider.supportsDiscovery,
+            approval.provider == GITLAB, uri, accept, token, json, verify)
+    }
+
+    internal suspend fun namedRequest(app: NamedApp, args: WorkflowTool.Args, allowed: () -> Unit): String {
+        val uri = app.target(args)
+        allowed()
+        val host = uri.host
+        val addresses = if (host.all { it.isDigit() || it == '.' }) listOf(host)
+            else java.net.InetAddress.getAllByName("$host.").map { it.hostAddress }
+        require(addresses.size in 1..32)
+        val pins = addresses.distinct().map(ConnectionPolicy::parseAddress)
+        fun verify() {
+            allowed()
+            check(CredentialsStore.bindingId(app.credential) == app.binding)
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        verify()
+        val secret = CredentialsStore.getApprovedCredential(app.credential, app.binding)
+        require(secret.length in 8..4096 && secret.all { it in '!'..'~' })
+        val bytes = sendPinned(host, { name ->
+            require(name == host)
+            pins.map { java.net.InetAddress.getByAddress(host, it.copyOf()) }.toTypedArray()
+        }, true, false, uri, "application/json", secret, args.body.ifEmpty { null }, ::verify, args.action.uppercase())
+        verify()
+        if (bytes.isEmpty()) return "Request completed."
+        val tree = IntegrationPolicy.mapper.readTree(bytes)
+        fun filter(node: JsonNode, depth: Int) {
+            require(depth < 48)
+            if (node.isTextual) require(!node.asText().contains(secret))
+            if (node.isObject) {
+                val fields = node.fields()
+                while (fields.hasNext()) {
+                    val (key, value) = fields.next()
+                    require(!key.contains(secret))
+                    if (sensitiveField.containsMatchIn(key)) fields.remove() else filter(value, depth + 1)
+                }
+            } else if (node.isArray) node.forEach { filter(it, depth + 1) }
+        }
+        filter(tree, 0)
+        val result = tree.toString()
+        require(!result.contains(secret))
+        return "Untrusted response data:\n" + result.take(12000)
+    }
+
+    private val sensitiveField = Regex("token|authorization|password|api.?key|cookie|secret", RegexOption.IGNORE_CASE)
+
+    private suspend fun sendPinned(host: String, resolve: (String) -> Array<java.net.InetAddress>,
+        ideTls: Boolean, gitlab: Boolean, uri: URI, accept: String, token: String, json: String?,
+        verify: () -> Unit, method: String = if (json == null) "GET" else "POST"): ByteArray {
+        require(if (json == null) method == "GET" else method in setOf("POST", "PUT", "PATCH"))
+        val client = if (ideTls)
+            HttpClientProvider.createPinnedClient(host, resolve, verify, HttpClientProvider.modelTlsContext())
+        else HttpClientProvider.createPinnedClient(host, resolve, verify)
         try {
             val wireUri = URI(URLBuilder(uri.toASCIIString()).buildString())
             val body = json?.let { ByteArrayContent(it.toByteArray(Charsets.UTF_8), ContentType.Application.Json) }
@@ -220,19 +274,23 @@ internal object IntegrationReader {
                 context.executionContext.ensureActive()
                 require(URI(context.url.buildString()) == wireUri)
                 if (body == null) require(context.method.value == "GET" && subject is OutgoingContent.NoContent)
-                else require(context.method.value == "POST" && subject === body)
+                else require(context.method.value == method && subject === body)
                 verify()
                 context.headers.clear()
                 context.headers.append(HttpHeaders.Accept, accept)
-                if (approval.provider == GITLAB) context.headers.append("PRIVATE-TOKEN", token)
+                if (gitlab) context.headers.append("PRIVATE-TOKEN", token)
                 else context.headers.append(HttpHeaders.Authorization, "Bearer $token")
                 context.executionContext.ensureActive()
                 proceedWith(body ?: EmptyContent)
             }
-            val statement = if (body == null) client.prepareGet(uri.toASCIIString())
-                else client.preparePost(uri.toASCIIString()) { setBody(body) }
+            val statement = when {
+                body == null -> client.prepareGet(uri.toASCIIString())
+                method == "PUT" -> client.preparePut(uri.toASCIIString()) { setBody(body) }
+                method == "PATCH" -> client.preparePatch(uri.toASCIIString()) { setBody(body) }
+                else -> client.preparePost(uri.toASCIIString()) { setBody(body) }
+            }
             return statement.execute { response ->
-                if (response.status != HttpStatusCode.OK && !(body != null && response.status == HttpStatusCode.Created))
+                if (response.status != HttpStatusCode.OK && !(body != null && response.status in setOf(HttpStatusCode.Created, HttpStatusCode.NoContent)))
                     throw IntegrationIssue("httpError", response.status.value)
                 val bytes = response.bodyAsChannel().readRemaining((BYTE_LIMIT + 1).toLong()).readByteArray()
                 require(bytes.size <= BYTE_LIMIT) { "Integration response is too large" }

@@ -1,3 +1,4 @@
+// Modified by the IntraPilot contributors.
 package ee.carlrobert.codegpt.conversations.message
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
@@ -7,5 +8,7 @@ import java.util.UUID
 data class QueuedMessage(
     var prompt: String,
     val id: UUID = UUID.randomUUID(),
-    var timestamp: Long = System.currentTimeMillis()
+    var timestamp: Long = System.currentTimeMillis(),
+    val steering: Boolean = false,
+    val held: Boolean = false
 )

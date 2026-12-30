@@ -3,10 +3,9 @@
 package ee.carlrobert.codegpt.toolwindow.agent
 
 import com.intellij.diff.DiffManager
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
-import com.intellij.openapi.actionSystem.AnAction
-import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.Disposable
@@ -240,7 +239,13 @@ class AgentToolWindowTabPanel(
     private val runCardsByMessageId = linkedMapOf<UUID, RunCardState>()
     private var activeRunMessageId: UUID? = null
     private var recoveredConversationJob: Job? = null
-    private var activeLandingPanel: AgentToolWindowLandingPanel? = null
+    private val thread = BorderLayoutPanel()
+    private val transcript = createScrollPaneWithSmartScroller(scrollablePanel)
+    private val inlineActivity = BorderLayoutPanel()
+    private val activity = BorderLayoutPanel()
+    private var details: JComponent? = null
+    private var detailsWidth = 0
+    private var welcome: JComponent? = null
 
     private val timelineController = AgentSessionTimelineController(
         project = project,
@@ -273,6 +278,10 @@ class AgentToolWindowTabPanel(
         },
         onRunFinishedCallback = { successful ->
             markActiveRunCompleted(successful)
+            if (project.service<AgentService>().getPendingMessages(sessionId).any { it.held }) {
+                userInputPanel.setStopEnabled(false)
+                refreshQueuedMessages()
+            }
         },
         onRunCheckpointUpdatedCallback = { runMessageId, ref ->
             updateRunCheckpoint(runMessageId, ref)
@@ -331,8 +340,9 @@ class AgentToolWindowTabPanel(
     }
 
     private fun setupUI() {
-        addToCenter(createScrollPaneWithSmartScroller(scrollablePanel))
-        addToBottom(createUserPromptPanel())
+        thread.addToCenter(transcript)
+        thread.addToBottom(createUserPromptPanel())
+        addToCenter(readingColumn(thread))
     }
 
     private fun createUserPromptPanel(): JComponent {
@@ -341,55 +351,67 @@ class AgentToolWindowTabPanel(
             isOpaque = false
         }
 
-        topContainer.add(JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEFT, 8, 1)).apply {
+        fun row() = JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEADING, 8, 3)).apply {
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
-            add(compactLink)
-            if (agentSession.mode == AgentRunMode.PLAN) {
-                add(planHandoffLink)
-            } else {
-                add(branchLink)
+        }
+        fun ActionLink.symbol(image: javax.swing.Icon) = apply {
+            icon = image
+            if (toolTipText.isNullOrEmpty()) toolTipText = text
+            font = JBUI.Fonts.smallFont()
+            foreground = JBColor.foreground()
+        }
+        val workspace = WorkspaceActions(project, sessionId, backgroundScope, conversation.isTemporary,
+            { userInputPanel.getSelectedTags() }, userInputPanel::addContextTag, userInputPanel::appendDraftReference,
+            agentSession, eventHandler, userInputPanel::currentPromptText) { profile ->
+            val message = MessageWithContext(userInputPanel.currentPromptText(), userInputPanel.getSelectedTags(),
+                pinnedContext = agentSession.pinnedContext)
+            message.readOnly = profile == null
+            message.delegateTo = profile
+            submitMessage(message)
+        }
+        val extras = row().apply {
+            isVisible = false
+            add(ActionLink("Context") { inspectContext() }.symbol(AllIcons.Actions.DependencyAnalyzer))
+            add(ActionLink("Monitor") { showMonitor() }.symbol(AllIcons.General.InspectionsEye))
+            add(compactLink.symbol(AllIcons.Actions.GC))
+            if (agentSession.mode == AgentRunMode.BUILD) {
+                add(branchLink.symbol(AllIcons.Actions.SplitVertically))
+                add(ActionLink("Check Java") { checkJava() }.symbol(AllIcons.General.InspectionsOK))
+                add(ActionLink("Resume task") { chooseCheckpoint(it.source as JComponent) }.symbol(PilotIcon.HISTORY))
             }
-            add(ActionLink("Monitor") { showMonitor() })
-            add(ActionLink("Context") { inspectContext() })
-            add(ActionLink("PDF") { addPdfText() })
-            add(ActionLink("Side question") { askAside() })
-            add(pinnedContextLink)
+            add(ActionLink("Feedback") { feedback.show(it.source as JComponent) }.symbol(PilotIcon.CHAT))
+            add(ActionLink("PDF") { addPdfText() }.symbol(AllIcons.Actions.ListFiles))
+            add(ActionLink("Side question") { askAside() }.symbol(AllIcons.General.ContextHelp))
+            add(goalLink.symbol(AllIcons.Actions.PinTab))
+            add(pinnedContextLink.symbol(AllIcons.Actions.PinTab))
+            add(ActionLink(CodeGPTBundle.get("ui.history.findInConversation")) {
+                TranscriptSearchDialog.show(project, scrollablePanel)
+            }.symbol(PilotIcon.SEARCH))
             if (loadProjectInstructions(project.basePath, agentSession.ruleSource) != null) {
                 add(JBLabel(CodeGPTBundle.get("ui.agent.projectRuleSource", agentSession.ruleSource.fileName)))
             }
-            add(ActionLink(CodeGPTBundle.get("ui.history.findInConversation")) {
-                TranscriptSearchDialog.show(project, scrollablePanel)
-            })
-            add(compactStatus)
+        }
+        topContainer.add(row().apply {
+            add(ActionLink("Workspace") { workspace.show(it.source as JComponent) }.symbol(PilotIcon.FOLDER))
+            add(ActionLink("Tasks") { workPlan.show(it.source as JComponent) }.symbol(PilotIcon.TASKS))
+            add(ActionLink(CodeGPTBundle.get("ui.agent.moreActions")) { event ->
+                extras.isVisible = !extras.isVisible
+                (event.source as ActionLink).text = CodeGPTBundle.get(
+                    if (extras.isVisible) "ui.agent.lessActions" else "ui.agent.moreActions")
+                topContainer.revalidate()
+                topContainer.repaint()
+            }.symbol(PilotIcon.MORE))
         })
-
-        topContainer.add(JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEFT, 8, 1)).apply {
-            isOpaque = false
-            alignmentX = LEFT_ALIGNMENT
-            if (agentSession.mode == AgentRunMode.BUILD) {
-                add(ActionLink("Check Java") { checkJava() })
-                add(ActionLink("Resume task") { chooseCheckpoint(it.source as JComponent) })
-            }
-            add(goalLink)
-            add(ActionLink("Tasks") { workPlan.show(it.source as JComponent) })
-            add(ActionLink("Feedback") { feedback.show(it.source as JComponent) })
-            val workspace = WorkspaceActions(project, sessionId, backgroundScope, conversation.isTemporary,
-                { userInputPanel.getSelectedTags() }, userInputPanel::addContextTag, userInputPanel::appendDraftReference,
-                agentSession, eventHandler, userInputPanel::currentPromptText) { profile ->
-                val message = MessageWithContext(userInputPanel.currentPromptText(), userInputPanel.getSelectedTags(),
-                    pinnedContext = agentSession.pinnedContext)
-                message.readOnly = profile == null
-                message.delegateTo = profile
-                submitMessage(message)
-            }
-            add(ActionLink("Workspace") { workspace.show(it.source as JComponent) })
-        })
-        rollbackPanel.alignmentX = LEFT_ALIGNMENT
-        if (agentSession.mode == AgentRunMode.BUILD) topContainer.add(rollbackPanel)
-
-        todoListPanel.alignmentX = LEFT_ALIGNMENT
-        topContainer.add(todoListPanel)
+        if (agentSession.mode == AgentRunMode.PLAN) topContainer.add(planHandoffLink.symbol(AllIcons.Actions.Execute))
+        topContainer.add(extras)
+        compactStatus.alignmentX = LEFT_ALIGNMENT
+        topContainer.add(compactStatus)
+        if (agentSession.mode == AgentRunMode.BUILD) activity.addToTop(rollbackPanel)
+        activity.addToCenter(todoListPanel)
+        inlineActivity.alignmentX = LEFT_ALIGNMENT
+        inlineActivity.addToCenter(activity)
+        topContainer.add(inlineActivity)
 
         queuedMessageContainer.alignmentX = LEFT_ALIGNMENT
         topContainer.add(queuedMessageContainer)
@@ -403,12 +425,7 @@ class AgentToolWindowTabPanel(
         return BorderLayoutPanel()
             .addToTop(loadingContainer)
             .addToCenter(
-                BorderLayoutPanel().withBorder(
-                    JBUI.Borders.compound(
-                        JBUI.Borders.customLine(JBColor.border(), 1, 0, 0, 0),
-                        JBUI.Borders.empty(8)
-                    )
-                )
+                BorderLayoutPanel().withBorder(JBUI.Borders.empty(4, 12, 12, 12))
                     .addToTop(topContainer)
                     .addToCenter(userInputPanel)
             )
@@ -418,10 +435,12 @@ class AgentToolWindowTabPanel(
         if (text.isBlank()) return
         val message = MessageWithContext(text, userInputPanel.getSelectedTags(), pinnedContext = agentSession.pinnedContext)
         message.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(userInputPanel.text)
-        if (initialMessageSubmitHandler != null) {
+        if (initialMessageSubmitHandler != null &&
+            project.service<AgentToolWindowContentManager>().getSession(sessionId) !== agentSession) {
             initialMessageSubmitHandler.invoke(message)
             return
         }
+        message.steer = userInputPanel.isStopActive() && message.submittedLinks.isEmpty()
         submitMessage(message)
     }
 
@@ -434,7 +453,7 @@ class AgentToolWindowTabPanel(
         }
         if (reviewJob != null) return
         val review = try {
-            if (message.readOnly || message.delegateTo != null) null else ReviewCommand.parse(message.text)
+            if (agentSession.scheduled || message.readOnly || message.delegateTo != null) null else ReviewCommand.parse(message.text)
         } catch (problem: ReviewProblem) {
             OverlayUtil.showNotification(problem.explanation, NotificationType.WARNING)
             return
@@ -459,12 +478,15 @@ class AgentToolWindowTabPanel(
             val queued = MessageWithContext(
                 message.text, draftAttachments(message.tags, keepOtherTags = true),
                 uiText = message.uiText, pinnedContext = message.pinnedContext
-            ).also { it.submittedLinks = message.submittedLinks }
+            ).also {
+                it.submittedLinks = message.submittedLinks
+                it.steer = message.steer && message.submittedLinks.isEmpty()
+            }
             agentService.addToQueue(queued, sessionId)
+            userInputPanel.setStopEnabled(true)
             refreshQueuedMessages()
             userInputPanel.clearText()
             userInputPanel.setSubmitEnabled(true)
-            userInputPanel.setStopEnabled(true)
             return
         }
 
@@ -638,9 +660,13 @@ class AgentToolWindowTabPanel(
 
     private fun displayLandingView() {
         clearLandingView()
-        val landingPanel = createLandingView()
-        activeLandingPanel = landingPanel
-        scrollablePanel.displayLandingView(landingPanel)
+        val start = welcomeView { draft ->
+            if (userInputPanel.currentPromptText().isBlank()) userInputPanel.setTextAndFocus(draft)
+            else userInputPanel.appendDraftReference(draft)
+        }
+        welcome = start
+        thread.remove(transcript)
+        thread.addToCenter(start)
     }
 
     private fun displayRecoveredConversation() {
@@ -888,15 +914,37 @@ class AgentToolWindowTabPanel(
                 !rawResult.contains("error", ignoreCase = true)
     }
 
-    private fun createLandingView(): AgentToolWindowLandingPanel {
-        return AgentToolWindowLandingPanel(project)
+    private fun clearLandingView() {
+        val initial = welcome ?: return
+        thread.remove(initial)
+        welcome = null
+        thread.addToCenter(transcript)
+        thread.revalidate()
+        thread.repaint()
     }
 
-    private fun clearLandingView() {
-        scrollablePanel.clearLandingViewIfVisible()
-        activeLandingPanel?.let { Disposer.dispose(it) }
-        activeLandingPanel = null
+    internal fun setDetailsWidth(width: Int) {
+        if (width == detailsWidth) return
+        detailsWidth = width
+        if (width == 0) {
+            details?.isVisible = false
+            inlineActivity.addToCenter(activity)
+        } else {
+            val pane = details ?: sessionDetails(
+                project, agentSession, tagManager, activity, tokenUsageCounterPanel,
+                ::inspectContext, { anchor -> workPlan.show(anchor) }, this
+            ).also { details = it; addToRight(it) }
+            if (activity.parent === inlineActivity) {
+                (pane.getClientProperty("activityHost") as BorderLayoutPanel).addToCenter(activity)
+            }
+            pane.preferredSize = JBUI.size(width, 0)
+            pane.isVisible = true
+        }
+        revalidate()
+        repaint()
     }
+
+    internal fun hasDraft() = userInputPanel.hasDraftOrRun() || userInputPanel.getSelectedTags().isNotEmpty()
 
     fun getSessionId(): String = sessionId
 
@@ -925,6 +973,7 @@ class AgentToolWindowTabPanel(
             if (editingTurn !== sheet || revised && input.text.isBlank()) return
             val next = if (!revised || input.text == message.uiText) message else
                 MessageWithContext(input.text, message.tags, pinnedContext = message.pinnedContext).also {
+                    it.held = message.held
                     it.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(input.text)
                 }
             project.service<AgentService>().restoreTurn(sessionId, next, position)
@@ -946,7 +995,14 @@ class AgentToolWindowTabPanel(
         val service = project.service<AgentService>()
         val messages = service.getPendingMessages(sessionId)
             .filter { it.uiVisible }
-            .map { QueuedMessage(if (it.steer) "[Steer next] " + it.uiText else it.uiText, it.id) }
+            .map {
+                val prefix = when {
+                    it.held -> CodeGPTBundle.get("ui.queue.held") + " "
+                    it.steer -> CodeGPTBundle.get("ui.queue.guidance") + " "
+                    else -> ""
+                }
+                QueuedMessage(prefix + it.uiText, it.id, steering = it.steer, held = it.held)
+            }
         queuedMessageContainer.removeAll()
         editingTurn?.let { queuedMessageContainer.add(it) }
         removedTurn?.let { removed ->
@@ -1775,30 +1831,23 @@ class AgentToolWindowTabPanel(
     private fun addPromptActions(panel: UserMessagePanel, messageId: UUID, prompt: String) {
         panel.addCopyAction { CopyAction.copyToClipboard(prompt) }
         if (agentSession.mode == AgentRunMode.PLAN) return
-        fun action(title: String, description: String, icon: javax.swing.Icon, code: String, invoke: () -> Unit) {
-            panel.addHeaderAction(object : AnAction(title, description, icon) {
-                override fun actionPerformed(event: AnActionEvent) = invoke()
-            }, code)
-        }
-        action(CodeGPTBundle.get("ui.agent.editPrompt"), "Edit here and continue from this prompt", AllIcons.Actions.Edit, "EDIT_PROMPT") {
+        panel.addEditPromptAction {
             if (canEditHere()) panel.editHere(prompt) { revised -> openPromptBranch(messageId, revised) }
         }
-        action(CodeGPTBundle.get("ui.agent.branchInNewChat"), CodeGPTBundle.get("ui.agent.openANewAgentTabThroughThisPrompt"), AllIcons.General.Add, "BRANCH_PROMPT") {
-            openPromptBranch(messageId)
-        }
-        action(CodeGPTBundle.get("ui.agent.replyToPrompt"), CodeGPTBundle.get("ui.agent.quoteThisPromptInTheComposer"), AllIcons.General.Balloon, "REPLY_PROMPT") {
+        panel.addBranchAction({ openPromptBranch(messageId) }, { true })
+        panel.addMenuAction("REPLY_PROMPT", CodeGPTBundle.get("ui.agent.replyToPrompt"), AllIcons.General.Balloon) {
             userInputPanel.quotePrompt(prompt)
         }
-        action(CodeGPTBundle.get("ui.agent.pinnedContext"), CodeGPTBundle.get("ui.agent.pinnedContextPrompt"), AllIcons.General.Add, "PIN_AGENT_CONTEXT") {
+        panel.addMenuAction("PIN_AGENT_CONTEXT", CodeGPTBundle.get("ui.agent.pinnedContext"), AllIcons.Actions.PinTab) {
             editPinnedContext(prompt)
         }
-        action(CodeGPTBundle.get("ui.agent.undoPromptChanges"), CodeGPTBundle.get("ui.agent.previewAndUndoThisPromptSFileChanges"), AllIcons.Actions.Undo, "UNDO_PROMPT") {
-            undoPromptChanges(messageId)
-        }
-        action("Summarize range", "Summarize before or after this prompt", AllIcons.Actions.Preview, "SUMMARIZE_RANGE") {
+        panel.addMenuAction("SUMMARIZE_RANGE", "Summarize range", AllIcons.Actions.Preview) {
             summarizeRange(messageId)
         }
-        action("Redo", "Preview and reapply the last prompt undo", AllIcons.Actions.Redo, "REDO_PROMPT") {
+        panel.addMenuAction("UNDO_PROMPT", CodeGPTBundle.get("ui.agent.undoPromptChanges"), AllIcons.Actions.Undo) {
+            undoPromptChanges(messageId)
+        }
+        panel.addMenuAction("REDO_PROMPT", "Redo prompt changes", AllIcons.Actions.Redo) {
             undoPromptChanges(messageId, true)
         }
     }
@@ -1850,13 +1899,15 @@ class AgentToolWindowTabPanel(
                 val manager = project.service<AgentToolWindowContentManager>()
                 if (revised != null) {
                     val attachments = draftAttachments(target.attachments)
-                    val next = manager.replaceEditedTab(this@AgentToolWindowTabPanel, session) ?: run {
-                        SessionWriteScope.set(project, session.sessionId, null)
-                        return@withContext
+                    withContext(kotlinx.coroutines.NonCancellable) install@ {
+                        val next = manager.replaceEditedTab(this@AgentToolWindowTabPanel, session) ?: run {
+                            SessionWriteScope.set(project, session.sessionId, null)
+                            return@install
+                        }
+                        next.tagManager.clear()
+                        attachments.forEach(next.userInputPanel::addContextTag)
+                        next.userInputPanel.submitEditedPrompt(revised)
                     }
-                    next.tagManager.clear()
-                    attachments.forEach(next.userInputPanel::addContextTag)
-                    next.userInputPanel.submitEditedPrompt(revised)
                     return@withContext
                 }
                 val panel = manager.createNewAgentTab(session)

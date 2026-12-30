@@ -9,6 +9,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.agent.context.LessonPromotion
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
@@ -474,10 +475,15 @@ class AgentEventHandler(
             request.type == ToolApprovalType.WRITE && request.payload !is WritePayload ||
             request.type == ToolApprovalType.EDIT && request.payload !is EditPayload) return false
         val deferred = CompletableDeferred<Boolean>(currentCoroutineContext()[Job])
+        val promotion = project.getServiceIfCreated(LessonPromotion::class.java)
+            ?.takeIf { request.operation?.mutates == true && it.active(sessionId) }
+        var accepted = false
         try {
             request.operation?.let { op ->
                 request.policy = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    project.service<ProxyAISettingsService>().permissionFor(op.tool, request.target)
+                    val decision = project.service<ProxyAISettingsService>().permissionFor(op.tool, request.target)
+                    if (promotion == null || decision == ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.DENY)
+                        decision else ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.ASK
                 }
             }
             runInEdt {
@@ -491,8 +497,10 @@ class AgentEventHandler(
                     }
                 }
             }
-            return deferred.await()
+            accepted = deferred.await()
+            return accepted
         } finally {
+            if (!accepted) promotion?.stop(sessionId)
             deferred.cancel()
             ApplicationManager.getApplication().invokeLater {
                 approvalQueue.removeAll { it.deferred === deferred }
@@ -799,7 +807,19 @@ class AgentEventHandler(
         }
     }
 
-    override fun onSteeringAccepted() = runInEdt { if (!project.isDisposed) steeringAccepted() }
+    override fun onSteeringAccepted(prompts: List<String>) {
+        val body = currentResponseBody
+        runInEdt {
+            if (closed || project.isDisposed || currentResponseBody !== body) return@runInEdt
+            steeringAccepted()
+            prompts.forEach { text ->
+                body?.addToolStatusPanel(com.intellij.ui.components.JBLabel(
+                    CodeGPTBundle.get("ui.queue.guidance") + " " + text.take(160).replace('\n', ' '),
+                    ee.carlrobert.codegpt.ui.PilotIcon.CHAT, javax.swing.SwingConstants.LEADING
+                ))
+            }
+        }
+    }
 
     override fun onQueuedMessagesResolved(message: MessageWithContext?) {
         if (message != null && message.uiVisible) onQueuedMessagePromoted(message)

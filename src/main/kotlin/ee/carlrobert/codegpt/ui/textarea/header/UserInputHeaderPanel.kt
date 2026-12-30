@@ -20,7 +20,7 @@ import com.intellij.openapi.ui.JBMenuItem
 import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.components.JBLabel
-import com.intellij.util.IconUtil
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.EditorNotifier
@@ -311,9 +311,8 @@ class UserInputHeaderPanel(
             isOpaque = false
             border = null
             toolTipText = CodeGPTBundle.get("userInput.addContextTooltip")
-            icon = IconUtil.scale(AllIcons.General.InlineAdd, null, 0.75f)
-            rolloverIcon = IconUtil.scale(AllIcons.General.InlineAddHover, null, 0.75f)
-            pressedIcon = IconUtil.scale(AllIcons.General.InlineAddHover, null, 0.75f)
+            getAccessibleContext().accessibleName = toolTipText
+            icon = PilotIcon.NEW
         }
 
         override fun paintComponent(g: Graphics) {

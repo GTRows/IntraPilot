@@ -29,7 +29,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * Wraps a [PromptExecutor] and retries the LLM call on network/timeouts.
+ * Wraps a [PromptExecutor] and retries transient server failures before any output arrives.
  */
 class RetryingPromptExecutor(
     private val delegate: PromptExecutor,
@@ -67,6 +67,12 @@ class RetryingPromptExecutor(
                 .filterIsInstance<KoogHttpClientException>()
                 .firstNotNullOfOrNull { it.statusCode }
             return statusCode in RETRYABLE_HTTP_STATUS_CODES
+        }
+
+        internal fun canReplay(error: Throwable): Boolean {
+            val causes = generateSequence(error) { it.cause }.take(10)
+            return causes.none { it is CancellationException || it.isRetryableTimeout() ||
+                it is KoogHttpClientException && it.statusCode in setOf(408, 504) } && isRetryableFailure(error)
         }
 
         private fun Throwable.isRetryableTimeout(): Boolean {
@@ -107,7 +113,7 @@ class RetryingPromptExecutor(
                     }
                 }
                 .catch { error ->
-                    val retryable = isRetryableFailure(error)
+                    val retryable = canReplay(error)
                     val shouldRetry =
                         retryable && !hasReceivedData && attemptNum < retryPolicy.maxAttempts
                     logger.warn {
@@ -204,7 +210,7 @@ class RetryingPromptExecutor(
                 }
             } catch (t: Throwable) {
                 lastError = t
-                val retryable = isRetryableFailure(t)
+                val retryable = canReplay(t)
                 if (!retryable || attempt >= retryPolicy.maxAttempts) throw t
 
                 waitingForRetrySuccess = true

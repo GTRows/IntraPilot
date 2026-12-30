@@ -6,7 +6,7 @@ import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
 import ee.carlrobert.codegpt.CodeGPTBundle
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.SearchTextField
-import com.intellij.icons.AllIcons
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
@@ -44,6 +44,8 @@ class AgentHistoryListPanel(
     var onLoadPage: ((query: String, offset: Int, limit: Int, onResult: (List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit) -> Unit)? =
         null
 
+    internal var onNew: ((String) -> Unit)? = null
+    internal val categories = HistoryFolders.Picker(::reload) { onNew?.invoke(it) }
     private val searchField = SearchTextField()
     private val statusLabel = JBLabel().apply {
         font = JBFont.small()
@@ -53,6 +55,7 @@ class AgentHistoryListPanel(
     private val listModel = DefaultListModel<AgentHistoryThreadSummary>()
     private val historyList = JBList(listModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
+        emptyText.text = ""
         cellRenderer = AgentHistoryCellRenderer()
         fixedCellHeight = 54
         visibleRowCount = defaultLimit ?: 5
@@ -131,11 +134,14 @@ class AgentHistoryListPanel(
     }
 
     private fun setupUI() {
-        searchField.textEditor.emptyText.text = "Search checkpoint conversations"
+        searchField.textEditor.emptyText.text = "Search conversations"
         searchField.border = JBUI.Borders.empty(4, 0, 2, 0)
         historyList.border = JBUI.Borders.emptyTop(4)
 
-        val historyActions = JButton(AllIcons.General.GearPlain).apply {
+        val historyActions = JButton(PilotIcon.MORE).apply {
+            preferredSize = JBUI.size(26, 26)
+            isContentAreaFilled = false
+            border = JBUI.Borders.empty(3)
             toolTipText = CodeGPTBundle.get("ui.history.conversationActions")
             accessibleContext.accessibleName = toolTipText
             isEnabled = false
@@ -148,7 +154,8 @@ class AgentHistoryListPanel(
         val topPanel = BorderLayoutPanel()
             .addToTop(BorderLayoutPanel().addToCenter(searchField).addToRight(historyActions))
             .addToBottom(statusLabel)
-        addToTop(topPanel)
+        topPanel.border = JBUI.Borders.emptyTop(6)
+        addToTop(BorderLayoutPanel().addToTop(categories).addToCenter(topPanel))
         addToCenter(listScrollPane)
     }
 
@@ -218,9 +225,12 @@ class AgentHistoryListPanel(
         menu.add(JMenuItem(if (thread.pinned) "Unpin" else "Pin").apply {
             addActionListener { onPin?.invoke(thread) }
         })
-        menu.add(JMenuItem("Set folder...").apply {
+        menu.add(JMenuItem(CodeGPTBundle.get("ui.category.move"), PilotIcon.FOLDER).apply {
             addActionListener {
-                if (HistoryFolders.choose(anchor, thread.agentId)) historyList.repaint()
+                if (HistoryFolders.choose(anchor, thread.agentId)) {
+                    categories.refresh()
+                    reload()
+                }
             }
         })
         menu.add(JMenuItem("Archive").apply {
@@ -246,6 +256,7 @@ class AgentHistoryListPanel(
 
         val previousSelection = historyList.selectedValue?.latest
         val querySnapshot = currentQuery
+        val categorySnapshot = categories.selected
         val offset = if (reset) 0 else listModel.size
         val requestSnapshot = ++requestId
 
@@ -261,7 +272,7 @@ class AgentHistoryListPanel(
                 loadFailed()
                 return@loader
             }
-            if (querySnapshot != currentQuery) {
+            if (querySnapshot != currentQuery || categorySnapshot != categories.selected) {
                 isLoading = false
                 if (resetRequested) {
                     resetRequested = false
@@ -345,7 +356,7 @@ class AgentHistoryListPanel(
         statusLabel.text = when {
             isLoading && loaded == 0 -> "Loading..."
             currentTotal == 0 && queryActive -> "No results"
-            currentTotal == 0 -> "No threads"
+            currentTotal == 0 -> ""
             isLoading -> "Showing $loaded of $currentTotal..."
             else -> "Showing $loaded of $currentTotal"
         }

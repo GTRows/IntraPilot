@@ -54,13 +54,36 @@ class AgentConfigurable(project: Project) : Configurable {
         preset("Allow all eligible") { if (it.reusable) AgentChoice.ALLOW else AgentChoice.ASK }
         preset("Deny all") { AgentChoice.DENY }
         form.addComponent(presets)
-        inputs.forEach { (op, input) ->
-            input.accessibleContext.accessibleName = op.label
-            form.addLabeledComponent(op.label, input)
+        val ide = setOf(AgentOperation.IDE_INSPECT, AgentOperation.IDE_NAVIGATE, AgentOperation.BREAKPOINT,
+            AgentOperation.LAUNCH, AgentOperation.DEBUG, AgentOperation.EVALUATE,
+            AgentOperation.VCS_INSPECT, AgentOperation.VCS_SHARE, AgentOperation.VCS_CHANGE)
+        fun permissions(operations: Collection<AgentOperation>, note: String): JComponent {
+            val rows = FormBuilder.createFormBuilder().setVerticalGap(5)
+            operations.forEach { op ->
+                val input = inputs.getValue(op)
+                input.accessibleContext.accessibleName = op.label
+                rows.addLabeledComponent(op.label, input)
+            }
+            rows.addComponent(JBLabel("<html>$note</html>").apply {
+                foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
+            })
+            return rows.addComponentFillVertically(JPanel(), 0).panel.apply {
+                border = com.intellij.util.ui.JBUI.Borders.empty(8)
+            }
         }
-        form.addComponent(JBLabel("<html>Applies to Agent and its subagents in this project. Automatic edits can replace file contents without another prompt.<br>Only trusted projects can reuse approvals. Project restrictions still apply. PRs and comments always require confirmation.</html>"))
+        val tabs = com.intellij.ui.components.JBTabbedPane().apply {
+            addTab("IntelliJ", com.intellij.icons.AllIcons.Actions.StartDebugger,
+                permissions(ide, "Enable IDE tools in Workflows for this trusted project.<br>" +
+                    "Review VCS changes, diff sharing and debugger actions individually."))
+            addTab("Agent and subagents", ee.carlrobert.codegpt.ui.PilotIcon.AGENT,
+                permissions(inputs.keys - ide, "Automatic edits can replace files without asking again.<br>" +
+                    "Project restrictions apply. PRs and comments always require approval."))
+        }
+        form.addComponent(tabs)
         reset()
-        return form.addComponentFillVertically(JPanel(), 0).panel
+        return form.addComponentFillVertically(JPanel(), 0).panel.apply {
+            border = com.intellij.util.ui.JBUI.Borders.empty(8)
+        }
     }
 
     override fun isModified() = inputs.any { (op, input) -> input.selectedItem != preferences.choice(op) }

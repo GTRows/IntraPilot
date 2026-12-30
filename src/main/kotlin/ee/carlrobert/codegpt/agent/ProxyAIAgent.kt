@@ -123,8 +123,7 @@ object ProxyAIAgent {
                 prompt = prompt("proxyai-agent") {
                     val defaultPrompt = AgentSystemPrompts.createSystemPrompt(project, provider, modelSelection)
                     system(if (mode == AgentRunMode.PLAN) {
-                        defaultPrompt + "\n\nYou are in read-only Plan mode. Inspect the project and ask questions if " +
-                            "needed. Return an implementation plan with verification steps. Do not implement it."
+                        defaultPrompt + AgentSystemPrompts.PLAN_INSTRUCTION
                     } else defaultPrompt)
 
                     if (primary != null) user("Selected specialist instructions. Respect tool permissions.\n" + primary.objective.take(6000))
@@ -317,7 +316,7 @@ object ProxyAIAgent {
     }
 
 
-    private fun createToolRegistry(
+    internal fun createToolRegistry(
         linkReader: ReadInternalLinksTool?,
         project: Project,
         events: AgentEvents,
@@ -333,8 +332,24 @@ object ProxyAIAgent {
         val policy = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
             .getSession(sessionId)?.delegation ?: Delegation()
         val permitted = policy.tools()
+        val workflows = service<ee.carlrobert.codegpt.integrations.LocalWorkflows>().forProject(project)
+        val scheduled = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+            .getSession(sessionId)?.scheduled == true
         fun enabled(tool: SubagentTool) = permitted == null || tool in permitted
         return ToolRegistry {
+            if (mode == AgentRunMode.BUILD && permitted == null &&
+                ((!scheduled && (workflows.terminal || workflows.scheduling || workflows.worktrees)) || workflows.apps.any { it.enabled })) {
+                tool(ee.carlrobert.codegpt.integrations.WorkflowTool(project, sessionId, hookManager, workflows, scheduled) { title, details ->
+                    events.approveToolCall(ToolApprovalRequest(ToolApprovalType.GENERIC, title, details))
+                })
+            }
+            if (scheduled) {
+                tool(ExitTool)
+                return@ToolRegistry
+            }
+            if (mode == AgentRunMode.BUILD && permitted == null && workflows.ide) {
+                tool(ee.carlrobert.codegpt.agent.tools.IdeTool(project, sessionId, hookManager, events::approveToolCall))
+            }
             if (linkReader != null) tool(linkReader)
             val sources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
             if (permitted == null && sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources))

@@ -28,7 +28,6 @@ import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowContentManager
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ChatMessageResponseBody
 import ee.carlrobert.codegpt.toolwindow.chat.ui.ImageAccordion
 import ee.carlrobert.codegpt.toolwindow.chat.ui.SelectedFilesAccordion
-import ee.carlrobert.codegpt.ui.IconActionButton
 import ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor
 import ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor.Companion.formatConversation
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
@@ -89,67 +88,30 @@ class UserMessagePanel @JvmOverloads constructor(
             getUserIcon(),
             SwingConstants.LEADING
         )
-            .setAllowAutoWrapping(true)
             .withFont(JBFont.label().asBold())
             .apply {
-                iconTextGap = 6
+                iconTextGap = JBUI.scale(6)
             }
     }
 
     fun addReloadAction(onReload: Runnable) {
-        addIconActionButton(
-            IconActionButton(
-                object : AnAction(
-                    CodeGPTBundle.get("shared.reload"),
-                    CodeGPTBundle.get("shared.reloadDescription"),
-                    Actions.Refresh
-                ) {
-                    override fun actionPerformed(e: AnActionEvent) {
-                        onReload.run()
-                    }
-                },
-                "RELOAD"
-            )
-        )
+        addMenuAction("RELOAD", CodeGPTBundle.get("shared.reload"), Actions.Refresh) { onReload.run() }
     }
 
     fun addEditPromptAction(edit: Runnable) {
-        addHeaderRightComponent(JButton(Actions.Edit).apply {
-            toolTipText = CodeGPTBundle.get("ui.agent.editPrompt")
-            accessibleContext.accessibleName = toolTipText
-            border = JBUI.Borders.empty(1)
-            isContentAreaFilled = false
-            addActionListener { edit.run() }
-        })
+        addHeaderAction(object : AnAction(CodeGPTBundle.get("ui.agent.editPrompt"), null, Actions.Edit) {
+            override fun actionPerformed(e: AnActionEvent) = edit.run()
+        }, "EDIT_PROMPT")
     }
 
     fun addBranchAction(onBranch: Runnable, canBranch: BooleanSupplier) {
-        addHeaderRightComponent(JButton(Actions.Copy).apply {
-            toolTipText = CodeGPTBundle.get("ui.agent.branchInNewChat")
-            accessibleContext.accessibleName = toolTipText
-            border = JBUI.Borders.empty(1)
-            isContentAreaFilled = false
-            addActionListener {
-                if (canBranch.asBoolean) onBranch.run()
-            }
-        })
+        addMenuAction("BRANCH_PROMPT", CodeGPTBundle.get("ui.agent.branchInNewChat"), AllIcons.General.Add) {
+            if (canBranch.asBoolean) onBranch.run()
+        }
     }
 
     fun addDeleteAction(onDelete: Runnable) {
-        addIconActionButton(
-            IconActionButton(
-                object : AnAction(
-                    CodeGPTBundle.get("shared.delete"),
-                    CodeGPTBundle.get("shared.deleteDescription"),
-                    Actions.GC
-                ) {
-                    override fun actionPerformed(e: AnActionEvent) {
-                        onDelete.run()
-                    }
-                },
-                "DELETE"
-            )
-        )
+        addMenuAction("DELETE", CodeGPTBundle.get("shared.delete"), Actions.GC) { onDelete.run() }
     }
 
     private fun setupAdditionalContext() {
@@ -176,7 +138,7 @@ class UserMessagePanel @JvmOverloads constructor(
             promptCards.revalidate()
             promptCards.repaint()
         }
-        editor.add(JLabel("Continue here with prior messages only. Check attachments before sending."), java.awt.BorderLayout.NORTH)
+        editor.add(JBLabel("Continue from here. Check attachments before sending.").setAllowAutoWrapping(true), java.awt.BorderLayout.NORTH)
         editor.add(com.intellij.ui.components.JBScrollPane(input), java.awt.BorderLayout.CENTER)
         editor.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT)).apply {
             add(JButton("Cancel").apply { addActionListener { closeEditor() } })

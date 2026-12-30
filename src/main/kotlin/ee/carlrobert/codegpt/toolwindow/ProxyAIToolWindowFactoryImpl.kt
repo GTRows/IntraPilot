@@ -2,9 +2,14 @@
 
 package ee.carlrobert.codegpt.toolwindow
 
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowType
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
 import ee.carlrobert.codegpt.CodeGPTBundle
@@ -20,7 +25,21 @@ internal object ProxyAIToolWindowFactoryImpl {
     fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         toolWindow.stripeTitle = "IntraPilot"
         toolWindow.title = "IntraPilot"
-        toolWindow.setTitleActions(listOf(OpenSettingsAction()))
+        val detach = object : AnAction(CodeGPTBundle.get("ui.layout.detach"), null, PilotIcon.WINDOW) {
+            override fun actionPerformed(e: AnActionEvent) {
+                val type = if (toolWindow.type == ToolWindowType.WINDOWED) ToolWindowType.DOCKED else ToolWindowType.WINDOWED
+                toolWindow.setType(type) { toolWindow.show() }
+            }
+
+            override fun update(e: AnActionEvent) {
+                val windowed = toolWindow.type == ToolWindowType.WINDOWED
+                e.presentation.text = CodeGPTBundle.get(if (windowed) "ui.layout.dock" else "ui.layout.detach")
+                e.presentation.icon = if (windowed) PilotIcon.SIDEBAR else PilotIcon.WINDOW
+            }
+
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        }
+        toolWindow.setTitleActions(listOf(detach, OpenSettingsAction()))
         val agentToolWindowPanel = AgentToolWindowPanel(project).also {
             Disposer.register(toolWindow.disposable, it)
         }
@@ -28,9 +47,9 @@ internal object ProxyAIToolWindowFactoryImpl {
         val chatHistoryToolWindow = ChatHistoryToolWindow(project)
         val chatHistoryPanel = chatHistoryToolWindow.getContent()
 
-        addContent(toolWindow, agentToolWindowPanel, CodeGPTBundle.get("settings.navigation.agent"))
-        addContent(toolWindow, chatToolWindowPanel, CodeGPTBundle.get("ui.chat.tab"))
-        addContent(toolWindow, chatHistoryPanel, CodeGPTBundle.get("ui.history.tab"))
+        addContent(toolWindow, agentToolWindowPanel, CodeGPTBundle.get("settings.navigation.agent"), PilotIcon.AGENT)
+        addContent(toolWindow, chatToolWindowPanel, CodeGPTBundle.get("ui.chat.tab"), PilotIcon.CHAT)
+        addContent(toolWindow, chatHistoryPanel, CodeGPTBundle.get("ui.history.tab"), PilotIcon.HISTORY)
 
         toolWindow.addContentManagerListener(object : ContentManagerListener {
             override fun selectionChanged(event: ContentManagerEvent) {
@@ -45,8 +64,11 @@ internal object ProxyAIToolWindowFactoryImpl {
         })
     }
 
-    private fun addContent(toolWindow: ToolWindow, panel: JComponent, displayName: String) {
+    private fun addContent(toolWindow: ToolWindow, panel: JComponent, displayName: String, symbol: javax.swing.Icon) {
         val contentManager = toolWindow.contentManager
-        contentManager.addContent(contentManager.factory.createContent(panel, displayName, false))
+        contentManager.addContent(contentManager.factory.createContent(panel, displayName, false).apply {
+            icon = symbol
+            putUserData(ToolWindow.SHOW_CONTENT_ICON, true)
+        })
     }
 }

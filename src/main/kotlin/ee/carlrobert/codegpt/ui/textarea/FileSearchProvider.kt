@@ -25,12 +25,13 @@ data class FileSearchCandidate(
     val source: FileSearchSource
 )
 
-internal fun VirtualFile.isHiddenFileOrInHiddenDirectory(): Boolean {
+internal fun VirtualFile.isHiddenFileOrInHiddenDirectory(projectRoot: String? = null): Boolean {
     var current: VirtualFile? = this
     while (current != null) {
         if (current.name.startsWith(".") || current.`is`(VFileProperty.HIDDEN)) {
             return true
         }
+        if (projectRoot != null && current.path == projectRoot) break
         current = current.parent
     }
     return false

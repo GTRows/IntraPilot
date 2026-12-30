@@ -70,6 +70,20 @@ class SubagentsForm(private val project: Project) {
                 val idx = list.selectedIndex
                 idx >= 0 && !isBuiltIn(listModel.getElementAt(idx))
             }
+            .addExtraAction(object : AnAction("Add missing read-only specialists", "Add planning, review and debugging profiles",
+                AllIcons.Actions.GroupBy) {
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                override fun actionPerformed(e: AnActionEvent) {
+                    detailsPanel.collect()
+                    val existing = currentFormStates()
+                    val additions = SubagentDefaults.specialists().filter { profile ->
+                        existing.none { it.id == profile.id || it.title.trim().equals(profile.title, true) }
+                    }
+                    additions.forEach { listModel.addElement(it.toDetails()) }
+                    if (additions.isNotEmpty()) list.selectedIndex = listModel.size - additions.size
+                    else OverlayUtil.showNotification("Specialist profiles already present.")
+                }
+            })
             .addExtraAction(object : AnAction("Generate", "Generate from natural language", AllIcons.Actions.IntentionBulb) {
                 override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
                 override fun actionPerformed(e: AnActionEvent) {

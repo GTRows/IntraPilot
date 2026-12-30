@@ -8,6 +8,18 @@ import ai.koog.agents.core.feature.model.AIAgentError
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.serialization.JSONObject
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
+import ee.carlrobert.codegpt.agent.tools.ProjectCodeMap
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.agents.AgentPreferences
 import ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress
 import ee.carlrobert.codegpt.agent.strategy.searchKey
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
@@ -23,7 +35,61 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.security.MessageDigest
 
-internal class ExploreBudget {
+@com.intellij.openapi.components.Service(com.intellij.openapi.components.Service.Level.PROJECT)
+internal class SearchFiles(project: Project) : com.intellij.openapi.Disposable {
+    private val revision = java.util.concurrent.atomic.AtomicLong()
+    private val base = project.basePath?.replace('\\', '/')?.trimEnd('/')
+
+    init {
+        com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this)
+            .subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+                override fun after(events: List<VFileEvent>) {
+                    if (events.any { event -> relevant(event.path) ||
+                            event is VFileMoveEvent && (relevant(event.oldParent.path) || relevant(event.newParent.path)) })
+                        revision.incrementAndGet()
+                }
+            })
+    }
+
+    private fun relevant(path: String) = base == null || path.equals(base, true) || path.startsWith("$base/", true)
+
+    fun snapshot(): Any {
+        val manager = FileDocumentManager.getInstance()
+        return revision.get() to manager.unsavedDocuments.mapNotNull { doc ->
+            manager.getFile(doc)?.path?.takeIf(::relevant)?.let { it to doc.modificationStamp }
+        }.toMap()
+    }
+
+    override fun dispose() = Unit
+}
+
+internal fun searchRevision(project: Project?): Any {
+    if (project == null) return Unit
+    val settings = project.service<ProxyAISettingsService>().getSettings()
+    return listOf(
+        project.basePath, ProjectRootManager.getInstance(project).modificationCount,
+        project.service<SearchFiles>().snapshot(),
+        settings.ignore, settings.permissions, settings.hooks, AgentPreferences(project).revision,
+        TrustedProjects.isProjectTrusted(project), project.service<ProjectCodeMap>().dictionary()
+    )
+}
+
+internal class ExploreBudget(private val project: Project? = null) {
+    private val pending = mutableMapOf<String, IntelliJSearchTool.Args>()
+    private val closed = mutableSetOf<IntelliJSearchTool.Args>()
+    private var generation: Any? = null
+
+    private fun refreshSearches() {
+        val current = searchRevision(project)
+        if (current == generation) return
+        generation = current
+        requested.removeAll { it.first == IntelliJSearchTool.NAME }
+        pending.clear()
+        closed.clear()
+        seenSearches.clear()
+        stagnantSearches = 0
+    }
+
     private val requested = mutableSetOf<Pair<String, JsonObject>>()
     private val paths = mutableMapOf<String?, String>()
     private val seenSearches = mutableSetOf<String>()
@@ -48,6 +114,9 @@ internal class ExploreBudget {
         estimatedTotal += responseTokens
         val batch = responses.filterIsInstance<Message.Tool.Call>()
         if (batch.isEmpty()) return responses
+        pending.clear()
+        val occurrences = batch.groupingBy { it.id }.eachCount()
+        if (batch.any { it.tool == IntelliJSearchTool.NAME }) refreshSearches()
         if (calls >= 24) return incomplete("tool budget reached (24 calls for this subagent)")
         if (rounds >= 12) return incomplete("tool budget reached (12 rounds for this subagent, $calls calls)")
         val capacity = minOf(8, 24 - calls)
@@ -79,10 +148,14 @@ internal class ExploreBudget {
                 ) + args)
                 "Diagnostics" -> JsonObject(mapOf("filter" to JsonPrimitive("errors_only")) + args)
                 else -> searchKey(response)?.let {
+                    if (it.copy(outputMode = null) in closed) return@filter false
                     Json.encodeToJsonElement(IntelliJSearchTool.Args.serializer(), it) as JsonObject
                 } ?: args
             }
             if (!requested.add(response.tool to key)) return@filter false
+            response.id?.takeIf { it.isNotBlank() && occurrences[it] == 1 }?.let { id ->
+                searchKey(response)?.let { pending[id] = it }
+            }
             fresh++
             (args["file_path"] as? JsonPrimitive)?.let { paths[response.id] = it.content.takeLast(160) }
             true
@@ -97,6 +170,11 @@ internal class ExploreBudget {
         invalidRounds = if (results.isNotEmpty() && results.all { it.resultKind is ToolResultKind.ValidationError }) {
             invalidRounds + 1
         } else 0
+        if (pending.isNotEmpty()) {
+            refreshSearches()
+            val counts = results.groupingBy { it.id }.eachCount()
+            pending.keys.removeAll { counts[it] != 1 }
+        }
         var repeatedSearchesOnly = results.isNotEmpty()
         val limit = 24_000 / results.size.coerceAtLeast(1)
         val bounded = results.mapIndexed { index, result ->
@@ -116,12 +194,19 @@ internal class ExploreBudget {
                         }
                     }
                     "IntelliJSearch" -> {
-                        val matches = body.substringAfter("Total matches: ", "").trim()
-                        if (matches.isEmpty() || matches.first() !in '1'..'9') {
+                        val query = result.id?.let { pending.remove(it) }
+                        val search = result.result?.let {
+                            ToolSpecs.decodeResultOrNull(result.tool, it) as? IntelliJSearchTool.Result
+                        }
+                        if (query != null && search != null &&
+                            (search.definitiveEmpty() || search.denied() || search.timedOut())) {
+                            closed.add(query.copy(outputMode = null))
+                        }
+                        if (query == null || search == null || search.matches.isEmpty() || search.denied()) {
                             repeatedSearchesOnly = false
-                        } else if (seenSearches.add(matches)) {
+                        } else if (seenSearches.add(search.matches.toString())) {
                             repeatedSearchesOnly = false
-                            evidence.add("Search matches: " + matches.take(300))
+                            evidence.add("Search matches: " + search.output.take(300))
                         }
                     }
                 }
@@ -153,7 +238,11 @@ internal class ExploreBudget {
     }
 }
 
-internal class ToolRunProgress(private val applied: MutableMap<String, String> = linkedMapOf()) {
+internal class ToolRunProgress(
+    private val applied: MutableMap<String, String> = linkedMapOf(),
+    project: Project? = null,
+    taskRecovery: Boolean = false
+) {
     private val seen = linkedSetOf<String>()
     private val mismatches = mutableMapOf<Pair<String, String>, EditTool.Issue>()
     private val skippedEdits = mutableSetOf<Pair<String, String>>()
@@ -164,7 +253,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
     private var staleRounds = 0
     private var resultsReceived = 0
     private var confirmedChanges = 0
-    val searches = ParentSearchProgress { confirmedChanges }
+    val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery) { confirmedChanges }
 
     fun newInput() {
         searches.reset()
@@ -208,7 +297,8 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
 
     suspend fun execute(
         environment: AIAgentEnvironment,
-        calls: List<Message.Tool.Call>
+        calls: List<Message.Tool.Call>,
+        readers: ReaderBatch? = null
     ): List<ReceivedToolResult> {
         currentCoroutineContext().ensureActive()
         searches.skippedResult(calls)?.let { return listOf(it) }
@@ -236,7 +326,7 @@ internal class ToolRunProgress(private val applied: MutableMap<String, String> =
             }
         }
         val pending = calls.filterIndexed { index, _ -> skipped[index] == null }
-        val executed = if (pending.isEmpty()) emptyList() else environment.executeCheckedTools(pending)
+        val executed = if (pending.isEmpty()) emptyList() else environment.executeCheckedTools(pending, readers)
         currentCoroutineContext().ensureActive()
         val remaining = executed.iterator()
         var progress = false

@@ -6,6 +6,7 @@ import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.agent.context.LessonPromotion
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -217,7 +218,7 @@ class WriteTool(
     private var expectedRun: String? = null
     private val approved = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<Args, ProjectFileAccess.Mutation>())
 
-    private fun checkTarget(path: java.nio.file.Path) {
+    internal fun checkTarget(path: java.nio.file.Path) {
         require(!project.isDisposed && TrustedProjects.isProjectTrusted(project)) { UNTRUSTED }
         expectedRun?.let { run ->
             require(project.service<RollbackService>().activeRunId(sessionId) == run) { "Build run changed" }
@@ -246,8 +247,14 @@ class WriteTool(
 
     internal suspend fun executeApproved(args: Args, mutation: ProjectFileAccess.Mutation): Result {
         currentCoroutineContext().ensureActive()
-        approved[args] = mutation
-        return try { execute(args) } finally { approved.remove(args) }
+        suspend fun apply(): Result {
+            approved[args] = mutation
+            return try { execute(args) } finally { approved.remove(args) }
+        }
+        val review = project.getServiceIfCreated(LessonPromotion::class.java) ?: return apply()
+        return review.applyApproved<Result>(sessionId, mutation,
+            Result.Error(args.filePath, "Review stopped. Recheck the note and index before a new approval."),
+            { it is Result.Success }, ::apply)
     }
 
     override suspend fun doExecute(args: Args): Result {

@@ -7,13 +7,13 @@ import ee.carlrobert.codegpt.ui.textarea.header.tag.CurrentGitChangesTagDetails
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.AbstractLookupActionItem
 import javax.swing.Icon
 
-class IncludeCurrentChangesActionItem : AbstractLookupActionItem() {
+class IncludeCurrentChangesActionItem(private val repository: String? = null) : AbstractLookupActionItem() {
 
     override val displayName: String =
-        CodeGPTBundle.get("suggestionActionItem.includeCurrentChanges.displayName")
-    override val icon: Icon? = null
+        CodeGPTBundle.get("suggestionActionItem.includeCurrentChanges.displayName") + (repository?.let { " / $it" } ?: " / All project roots")
+    override val icon: Icon = com.intellij.icons.AllIcons.Vcs.CommitNode
 
     override fun execute(project: Project, userInputPanel: UserInputPanel) {
-        userInputPanel.addTag(CurrentGitChangesTagDetails())
+        userInputPanel.addTag(CurrentGitChangesTagDetails(repository))
     }
 }

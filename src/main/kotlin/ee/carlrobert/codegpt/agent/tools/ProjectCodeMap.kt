@@ -13,7 +13,10 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.PsiShortNamesCache
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.util.Processor
+import ee.carlrobert.codegpt.agent.context.IndexCoordinator
+import ee.carlrobert.codegpt.agent.context.ProjectFactStore
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Args
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Limit
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.SearchMatch
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import java.time.LocalDateTime
@@ -51,6 +54,7 @@ internal class ProjectCodeMap(private val project: Project) {
     fun dictionary(): String = PropertiesComponent.getInstance(project).getValue(dictionaryKey).orEmpty()
     fun setDictionary(text: String) {
         PropertiesComponent.getInstance(project).setValue(dictionaryKey, text.take(8192).ifBlank { null })
+        project.getServiceIfCreated(IndexCoordinator::class.java)?.stop()
     }
 
     private data class Call(val name: String, val offset: Int, val line: Int)
@@ -69,17 +73,51 @@ internal class ProjectCodeMap(private val project: Project) {
         val file: VirtualFile,
         val stamp: Long,
         val documentStamp: Long?,
-        val symbols: List<Symbol>
+        val symbols: List<Symbol>,
+        val limits: Set<Limit>
     )
-    private val entries = LinkedHashMap<String, Entry>(256, 0.75f, true)
+    private val entries = ProjectFactStore<Entry>()
     @Volatile private var report = "Project map has not been requested yet."
     fun status(): String = report
 
-    private fun extract(file: VirtualFile, check: () -> Unit): List<Symbol> {
-        if (!file.extension.equals("java", true)) return emptyList()
-        val psi = PsiManager.getInstance(project).findFile(file) as? PsiJavaFile ?: return emptyList()
-        val document = PsiDocumentManager.getInstance(project).getDocument(psi) ?: return emptyList()
-        if (!PsiDocumentManager.getInstance(project).isCommitted(document)) return emptyList()
+    fun invalidate(path: String) = entries.discard(path)
+    fun resetFacts() {
+        entries.clear()
+        report = "Project map is cold."
+    }
+    fun factUsage(): Pair<Int, Long> = entries.usage()
+
+    private fun install(entry: Entry, warm: Boolean): Boolean {
+        val path = entry.file.path
+        val weight = 256L + path.length * 2 + entry.symbols.sumOf { symbol ->
+            160L + (symbol.name.length + symbol.label.length) * 2 +
+                symbol.sites.sumOf { 80L + it.name.length * 2 }
+        }
+        return entries.put(path, entry, weight, warm)
+    }
+
+    // Extract in a cancellable smart read, then let the coordinator recheck the disk and scope outside it.
+    internal fun prepareWarm(file: VirtualFile, check: () -> Unit): (() -> Boolean)? {
+        val stamp = file.modificationStamp
+        val limits = linkedSetOf<Limit>()
+        val symbols = extract(file, check, limits)
+        check()
+        if (Limit.DOCUMENT in limits || Limit.UNSUPPORTED in limits || !file.isValid ||
+            file.modificationStamp != stamp || FileDocumentManager.getInstance().isFileModified(file)) return null
+        val entry = Entry(file, stamp, null, symbols, limits)
+        return { install(entry, true) }
+    }
+
+    private fun extract(file: VirtualFile, check: () -> Unit, limits: MutableSet<Limit>): List<Symbol> {
+        fun unavailable(reason: Limit): List<Symbol> {
+            limits += reason
+            return emptyList()
+        }
+        if (!file.extension.equals("java", true)) return unavailable(Limit.UNSUPPORTED)
+        val psi = PsiManager.getInstance(project).findFile(file) as? PsiJavaFile ?: return unavailable(Limit.UNSUPPORTED)
+        val document = PsiDocumentManager.getInstance(project).getDocument(psi) ?: return unavailable(Limit.DOCUMENT)
+        if (!PsiDocumentManager.getInstance(project).isCommitted(document)) return unavailable(Limit.DOCUMENT)
+        if (psi.classes.size > 10) limits += Limit.TRAVERSAL
         val items = mutableListOf<Symbol>()
         var visited = 0
         for (owner in psi.classes.take(10)) {
@@ -88,12 +126,18 @@ internal class ProjectCodeMap(private val project: Project) {
             items += Symbol(qualified.take(140), document.getLineNumber(owner.textOffset) + 1,
                 owner.name.orEmpty().take(80))
             for (method in owner.methods) {
-                if (items.size >= 48) return items
+                if (items.size >= 48) {
+                    limits += Limit.TRAVERSAL
+                    return items
+                }
                 check()
                 val calls = mutableListOf<Call>()
                 method.body?.accept(object : JavaRecursiveElementWalkingVisitor() {
                     override fun visitElement(element: PsiElement) {
-                        if (++visited > 4096 || calls.size >= 24) return
+                        if (++visited > 4096 || calls.size >= 24) {
+                            limits += Limit.TRAVERSAL
+                            return
+                        }
                         if (visited % 64 == 0) check()
                         if (element is PsiMethodCallExpression) {
                             val reference = element.methodExpression
@@ -182,7 +226,7 @@ internal class ProjectCodeMap(private val project: Project) {
     }
 
     internal fun collect(args: Args, target: VirtualFile?, scope: GlobalSearchScope, limit: Int,
-                         check: () -> Unit): Pair<List<SearchMatch>, String> {
+                         check: () -> Unit, limits: MutableSet<Limit>): Pair<List<SearchMatch>, String> {
         val index = ProjectFileIndex.getInstance(project)
         val access = SearchScopeAccess(project, args, scope)
         val nodes = linkedMapOf<VirtualFile, List<Symbol>>()
@@ -217,24 +261,24 @@ internal class ProjectCodeMap(private val project: Project) {
             if (doc != null && (doc.textLength > ProjectFileAccess.MAX_BYTES ||
                     !PsiDocumentManager.getInstance(project).isCommitted(doc))) {
                 skippedIn(file.parent)
+                limits += Limit.DOCUMENT
                 skipped++
                 return true
             }
             val stamp = doc?.takeIf { docs.isDocumentUnsaved(it) }?.modificationStamp
-            val prior = synchronized(entries) { entries[file.path] }
-            val symbols = if (prior != null && prior.file == file && prior.file.isValid &&
+            val prior = entries.find(file.path)
+            val entry = if (prior != null && prior.file == file && prior.file.isValid &&
                 prior.stamp == file.modificationStamp && prior.documentStamp == stamp) {
-                prior.symbols
+                prior
             } else {
-                val fresh = Entry(file, file.modificationStamp, stamp, extract(file, check))
-                synchronized(entries) {
-                    entries[file.path] = fresh
-                    if (entries.size > 256) entries.remove(entries.keys.first())
-                }
+                val fileLimits = linkedSetOf<Limit>()
+                val fresh = Entry(file, file.modificationStamp, stamp, extract(file, check, fileLimits), fileLimits)
+                install(fresh, false)
                 refreshed++
-                fresh.symbols
+                fresh
             }
-            nodes[file] = symbols
+            limits += entry.limits
+            nodes[file] = entry.symbols
             return true
         }
         if (target?.isDirectory != false && query != "*") {
@@ -317,6 +361,9 @@ internal class ProjectCodeMap(private val project: Project) {
                 ranked += score to SearchMatch(file.path, symbol.line, null, symbol.label, context)
             }
         }
+        if (capped) limits += Limit.TRAVERSAL
+        if (skipped > 0) limits += Limit.UNSUPPORTED
+        if (graph.capped) limits += Limit.RESOLUTION
         val coverage = buildString {
             append("Bounded map of ${nodes.size} files in requested scope. ")
             if (capped) append("File or traversal budget reached. ")

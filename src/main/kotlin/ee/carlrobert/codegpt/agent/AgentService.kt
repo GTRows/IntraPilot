@@ -15,10 +15,12 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.agent.context.LessonPromotion
 import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentContextCompaction
 import ee.carlrobert.codegpt.agent.history.AgentMessageHistorySanitizer
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
+import ee.carlrobert.codegpt.agent.learning.LearningCoordinator
 import ee.carlrobert.codegpt.settings.GeneralSettings
 import ee.carlrobert.codegpt.settings.GeneralSettingsState.ResponseLanguage
 import ee.carlrobert.codegpt.settings.models.ModelSettings
@@ -48,6 +50,10 @@ internal fun interface AgentRuntimeFactory {
 
 @Service(Service.Level.PROJECT)
 class AgentService(private val project: Project) {
+    private val terminalJobs = project.service<ee.carlrobert.codegpt.integrations.TerminalJobs>()
+    private val learning = project.service<LearningCoordinator>()
+    private val promotion = project.service<LessonPromotion>()
+
 
     companion object {
         private val logger = thisLogger()
@@ -74,10 +80,12 @@ class AgentService(private val project: Project) {
         val searchSources: Map<ee.carlrobert.codegpt.integrations.IntegrationProvider,
             ee.carlrobert.codegpt.integrations.IntegrationConnection>,
         val reviewRequests: Boolean,
+        val workflows: ee.carlrobert.codegpt.integrations.WorkflowOptions,
     )
 
     private val sessionJobs = ConcurrentHashMap<String, Job>()
     private val compactionJobs = ConcurrentHashMap<String, Job>()
+    internal fun foregroundBusy(): Boolean = sessionJobs.values.any { it.isActive } || compactionJobs.values.any { it.isActive }
     private val compactedContexts = ConcurrentHashMap<String, List<Message>>()
     private val pendingMessages = ConcurrentHashMap<String, ArrayDeque<MessageWithContext>>()
     private val pendingRunContinuations = ConcurrentHashMap<String, PendingRunContinuation>()
@@ -101,11 +109,21 @@ class AgentService(private val project: Project) {
     private val historyService = project.service<AgentCheckpointHistoryService>()
     private val checkpointStorage = historyService.checkpointStorage
 
-    private val pausedJobs = ConcurrentHashMap<String, Job>()
+    private fun stopReview(sessionId: String) {
+        promotion.stop(sessionId)
+        learning.stop(sessionId)
+    }
 
     internal fun pauseQueueAndStop(sessionId: String) {
+        stopReview(sessionId)
         val job = sessionJobs[sessionId] ?: return
-        pausedJobs[sessionId] = job
+        val queue = pendingMessages[sessionId]
+        if (queue != null) synchronized(queue) {
+            queue.forEach {
+                it.steer = false
+                it.held = true
+            }
+        }
         job.cancel()
     }
 
@@ -152,14 +170,17 @@ class AgentService(private val project: Project) {
             if (sessionJobs[sessionId] !== job || job.isCancelled) return false
             val next = queue.firstOrNull { it.uiVisible && it.id == messageId } ?: return false
             queue.removeIf { !it.uiVisible || it === next }
+            next.held = false
             queue.addFirst(next)
         }
+        stopReview(sessionId)
         // Only the old job's completion callback can start the selected turn.
         job.cancel()
         return true
     }
 
     fun addToQueue(message: MessageWithContext, sessionId: String) {
+        stopReview(sessionId)
         val queue = pendingMessages.getOrPut(sessionId) { ArrayDeque() }
         val queueSize = synchronized(queue) {
             queue.add(message)
@@ -220,6 +241,7 @@ class AgentService(private val project: Project) {
         synchronized(queue) {
             val message = queue.firstOrNull { it.id == id && it.uiVisible } ?: return false
             if (sessionJobs[sessionId]?.isActive != true || message.submittedLinks.isNotEmpty()) return false
+            message.held = false
             message.steer = !message.steer
             return true
         }
@@ -302,18 +324,22 @@ class AgentService(private val project: Project) {
         val provider = service<ModelSettings>().getServiceForFeature(FeatureType.AGENT)
         val contentManager = project.service<AgentToolWindowContentManager>()
         val session = contentManager.getSession(sessionId) ?: return
-
+        session.contextBudget.nextTurn()
+        promotion.submitted(sessionId)
+        val ticket = learning.submitted(session, message)
 
         val agentId = session.agentId ?: session.temporaryAgentId
         val runtime = runCatching {
             ensureSessionRuntime(session, provider, events, if (message.readOnly) AgentRunMode.PLAN else session.mode)
         }.onFailure { ex ->
+            stopReview(sessionId)
             logger.warn("Failed to initialize runtime for session=$sessionId type=${ex.javaClass.simpleName}")
             events.onAgentException(provider, ex)
         }.getOrNull() ?: return
 
         launchSessionRun(sessionId, events) {
             try {
+                val evidence = if (promotion.active(sessionId)) null else learning.begin(session, message, ticket)
                 val agent = runtime.service.createAgent(id = agentId)
                 var completed = false
                 val compactedContext = compactedContexts[sessionId]
@@ -326,7 +352,9 @@ class AgentService(private val project: Project) {
                     prepareContinuationForRun(sessionId, agent.id, message)
                     ensureActive()
                     priorCheckpoint = session.resumeCheckpointRef
-                    val answer = agent.run(message, stableKoogRunId(session, agent))
+                    val runId = stableKoogRunId(session, agent)
+                    val answer = if (evidence == null) agent.run(message, runId)
+                        else withContext(evidence) { agent.run(message, runId) }
                     ensureActive()
                     session.rememberAnswer(message.uiText, answer)
                     if (session.mode == AgentRunMode.PLAN) events.onPlanReady(message.id, answer)
@@ -352,12 +380,21 @@ class AgentService(private val project: Project) {
                         }
                     }
                 }
+                ensureActive()
+                if (completed && evidence != null && !project.isDisposed &&
+                    contentManager.getSession(sessionId) === session && sessionJobs[sessionId] === coroutineContext.job &&
+                    getPendingMessages(sessionId).isEmpty()) {
+                    learning.publish(evidence)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (ex: Throwable) {
                 ensureActive()
                 logger.warn("Agent run failed type=${ex.javaClass.simpleName}")
                 events.onAgentException(provider, ex)
+            } finally {
+                learning.finished(sessionId, ticket)
+                if (sessionJobs[sessionId] === coroutineContext.job) promotion.stop(sessionId)
             }
         }
     }
@@ -384,6 +421,8 @@ class AgentService(private val project: Project) {
     }
 
     fun cancelCurrentRun(sessionId: String) {
+        stopReview(sessionId)
+        terminalJobs.stopAll(sessionId)
         clearPendingMessages(sessionId)
         sessionJobs[sessionId]?.cancel()
         compactionJobs[sessionId]?.cancel()
@@ -391,15 +430,16 @@ class AgentService(private val project: Project) {
 
 
     fun removeSession(sessionId: String) {
+        terminalJobs.close(sessionId)
         cancelCurrentRun(sessionId)
         val run = sessionJobs.remove(sessionId)
         fun releaseScope() {
             if (!project.isDisposed && sessionJobs[sessionId] == null) {
+                promotion.reset(sessionId)
                 ee.carlrobert.codegpt.agent.tools.SessionWriteScope.set(project, sessionId, null)
             }
         }
         if (run == null) releaseScope() else run.invokeOnCompletion { releaseScope() }
-        pausedJobs.remove(sessionId)
         pendingMessages.remove(sessionId)
         compactedContexts.remove(sessionId)
         pendingRunContinuations.remove(sessionId)
@@ -493,15 +533,11 @@ class AgentService(private val project: Project) {
 
     internal fun finishAndTakeNext(sessionId: String, completedJob: Job): MessageWithContext? {
         if (!sessionJobs.remove(sessionId, completedJob) || project.isDisposed) return null
-        val paused = pausedJobs.remove(sessionId, completedJob)
         val queue = pendingMessages[sessionId] ?: return null
         return synchronized(queue) {
             // Skill context belongs to the finished run and must never become its own turn.
             queue.removeIf { !it.uiVisible }
-            if (paused) {
-                queue.forEach { it.steer = false }
-                null
-            } else queue.pollFirst()
+            queue.firstOrNull { !it.held }?.also { queue.remove(it) }
         }
     }
 
@@ -571,6 +607,7 @@ class AgentService(private val project: Project) {
             responseLanguage = GeneralSettings.getCurrentState().responseLanguage,
             searchSources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources(),
             internalLinkRead = ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled(),
+            workflows = service<ee.carlrobert.codegpt.integrations.LocalWorkflows>().forProject(project).signature(),
             reviewRequests = ee.carlrobert.codegpt.integrations.ReviewRequests.enabled()
         )
     }

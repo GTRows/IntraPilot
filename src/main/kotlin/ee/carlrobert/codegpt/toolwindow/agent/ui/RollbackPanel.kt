@@ -49,7 +49,9 @@ class RollbackPanel(
     private val onRollbackComplete: () -> Unit
 ) : BorderLayoutPanel(), Disposable {
     private val rollbackService = RollbackService.getInstance(project)
-    private val actionLinksPanel = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
+    private val actionLinksPanel = JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEADING, 6, 2))
+    private var compact = false
+    private var displayed = emptyList<FileChange>()
     private val timeLabel = JBLabel()
     private val changesPanel = JPanel()
     private val scrollPane = JScrollPane(changesPanel)
@@ -82,18 +84,16 @@ class RollbackPanel(
         }
 
         val topPanel = BorderLayoutPanel().apply {
-            addToLeft(headerPanel)
+            addToTop(headerPanel)
             actionLinksPanel.apply {
                 isOpaque = false
                 if (onAttach != null) {
                     add(ActionLink("Review notes") { attachNotes() })
-                    add(Box.createHorizontalStrut(12))
                 }
                 add(keepAllLink)
-                add(Box.createHorizontalStrut(16))
                 add(rollbackAllLink)
             }
-            addToRight(actionLinksPanel)
+            addToCenter(actionLinksPanel)
             border = JBUI.Borders.empty(6, 0)
         }
 
@@ -118,6 +118,15 @@ class RollbackPanel(
             isOpaque = false
         }
 
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) {
+                val next = width in 1 until JBUI.scale(520)
+                if (next == compact) return
+                compact = next
+                timeLabel.isVisible = !compact
+                if (displayed.isNotEmpty()) rebuildRows(displayed)
+            }
+        })
         addToTop(topPanel)
         addToCenter(scrollPane)
         border = JBUI.Borders.compound(
@@ -176,6 +185,7 @@ class RollbackPanel(
         completedAt: Instant?,
         snapshotRunId: String?
     ) {
+        displayed = changes
         lastSnapshotRunId = snapshotRunId
         isVisible = changes.isNotEmpty()
         if (changes.isEmpty()) {
@@ -193,14 +203,18 @@ class RollbackPanel(
         titleLabel.text = "Changes (${changes.size})"
         timeLabel.text = if (timeText.isNotBlank()) "• $timeText" else ""
 
+        rebuildRows(changes)
+        rollbackAllLink.isVisible = true
+        keepAllLink.isVisible = true
+    }
+
+    private fun rebuildRows(changes: List<FileChange>) {
         changesPanel.removeAll()
         changes.forEachIndexed { index, change ->
             if (index > 0) changesPanel.add(Box.createVerticalStrut(4))
             changesPanel.add(createChangeRow(change))
         }
         updateScrollPaneSizing()
-        rollbackAllLink.isVisible = true
-        keepAllLink.isVisible = true
 
         revalidate()
         repaint()
@@ -239,9 +253,19 @@ class RollbackPanel(
             leftFixed.add(changeLabel(change), gbc)
             gbc.gridx = 1
             gbc.insets = Insets(0, 0, 0, 0)
-            leftFixed.add(fileNameComponent(change), gbc)
+            if (compact) {
+                gbc.weightx = 1.0
+                gbc.fill = GridBagConstraints.HORIZONTAL
+            }
+            leftFixed.add(fileNameComponent(change).apply {
+                minimumSize = Dimension(0, preferredSize.height)
+                toolTipText = change.path
+            }, gbc)
             if (change.localChanges || change.interrupted) {
-                gbc.gridx = 2
+                if (compact) {
+                    gbc.gridx = 1
+                    gbc.gridy = 1
+                } else gbc.gridx = 2
                 gbc.insets = Insets(0, 6, 0, 0)
                 leftFixed.add(JBLabel(if (change.interrupted) "Mixed changes" else "Prior changes").apply {
                     toolTipText = if (change.interrupted)
@@ -286,9 +310,19 @@ class RollbackPanel(
                 JBUI.Borders.empty(4, 8)
             )
 
-            add(leftFixed, BorderLayout.WEST)
-            add(description, BorderLayout.CENTER)
-            add(rightFixed, BorderLayout.EAST)
+            if (compact) {
+                add(leftFixed, BorderLayout.NORTH)
+                add(description, BorderLayout.CENTER)
+                add(BorderLayoutPanel().apply {
+                    isOpaque = false
+                    if (stats.componentCount > 0) addToTop(stats)
+                    addToCenter(actions)
+                }, BorderLayout.SOUTH)
+            } else {
+                add(leftFixed, BorderLayout.WEST)
+                add(description, BorderLayout.CENTER)
+                add(rightFixed, BorderLayout.EAST)
+            }
 
             alignmentX = LEFT_ALIGNMENT
         }
@@ -442,7 +476,7 @@ class RollbackPanel(
     }
 
     private fun updateScrollPaneSizing() {
-        val maxVisibleItems = 5
+        val maxVisibleItems = if (compact) 2 else 5
         val componentList = changesPanel.components.toList()
         var visibleRows = 0
         var height = 0

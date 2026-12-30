@@ -40,6 +40,10 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
     private val conversationService = ConversationService.getInstance()
     private val chatHistoryListPanel = ChatHistoryListPanel()
+    private val categories = HistoryFolders.Picker(::sortAndFilterConversations) { category ->
+        val tab = project.getService(ChatToolWindowContentManager::class.java).createNewTabPanel()
+        if (category.isNotEmpty()) HistoryFolders.assign(tab.conversation.id.toString(), category)
+    }
     private val searchField = SearchTextField()
     private var allConversations = listOf<Conversation>()
     private var displayed = listOf<Conversation>()
@@ -107,6 +111,10 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
     private fun setupUI() {
         chatHistoryListPanel.apply {
+            onCategoryChanged = {
+                categories.refresh()
+                sortAndFilterConversations()
+            }
             setOnConversationSelected { conversation ->
                 ConversationsState.getInstance().setCurrentConversation(conversation)
             }
@@ -149,16 +157,12 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             background = UIUtil.getPanelBackground()
         }
 
-        addToTop(topPanel)
+        addToTop(BorderLayoutPanel().addToTop(categories).addToCenter(topPanel))
         addToCenter(chatHistoryListPanel)
     }
 
     private fun createSearchPanel(): JPanel {
-        searchField.apply {
-            textEditor.emptyText.text = CodeGPTBundle.get("conversation.searchField.placeholder")
-            textEditor.border = JBUI.Borders.empty(2)
-            textEditor.background = UIUtil.getPanelBackground().darker()
-        }
+        searchField.textEditor.emptyText.text = CodeGPTBundle.get("conversation.searchField.placeholder")
 
         return panel {
             row {
@@ -391,6 +395,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         filtering = true
         val request = ++revision
         val search = searchField.text.trim()
+        val category = categories.selected
         val filter = projectFilter
         val order = sortOption
         val path = project.basePath
@@ -402,14 +407,17 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                 it.messages.isNotEmpty() && !(it.messages.size == 1 && it.messages[0].response.isNullOrBlank())
             } else snapshot
             val projects = if (load) discoverProjects(rows) else null
+            if (load) HistoryFolders.remember(rows.map { HistoryFolders.label(it.id.toString()) })
             val matching = rows.filter {
                 if (project.isDisposed || request != revision) return@execute
-                filter.matches(it.projectPath, path) && (search.isEmpty() || matchesSearchText(it, search))
+                (category == null || HistoryFolders.label(it.id.toString()) == category) &&
+                    filter.matches(it.projectPath, path) && (search.isEmpty() || matchesSearchText(it, search))
             }
             val result = applySorting(matching, order).sortedByDescending { it.isPinned }
             SwingUtilities.invokeLater {
                 if (project.isDisposed || request != revision) return@invokeLater
                 if (projects != null) projectInfoCache = projects
+                if (load) categories.refresh()
                 allConversations = rows
                 needsLoad = false
                 filtering = false

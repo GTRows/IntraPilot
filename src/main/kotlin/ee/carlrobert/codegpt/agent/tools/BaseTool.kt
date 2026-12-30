@@ -66,7 +66,8 @@ abstract class BaseTool<Args : Any, Result : Any>(
      */
     final override suspend fun execute(args: Args): Result {
         currentCoroutineContext().ensureActive()
-        val toolId = sessionId.let { ToolRunContext.getToolId(it) }
+        val toolId = if (name == TaskTool.NAME) currentCoroutineContext()[ee.carlrobert.codegpt.agent.ParallelChild]?.id
+            ?: ToolRunContext.getToolId(sessionId) else ToolRunContext.getToolId(sessionId)
         var effectiveArgs = args
         val beforePayload = mapOf(
             "tool_name" to name,
@@ -124,7 +125,8 @@ abstract class BaseTool<Args : Any, Result : Any>(
             }
         }
         currentCoroutineContext().ensureActive()
-        var effectiveResult = doExecute(effectiveArgs)
+        val originalResult = doExecute(effectiveArgs)
+        var effectiveResult = originalResult
         currentCoroutineContext().ensureActive()
 
         val afterPayload = mapOf(
@@ -168,6 +170,12 @@ abstract class BaseTool<Args : Any, Result : Any>(
             }
         }
 
+        if (effectiveResult is IntelliJSearchTool.Result &&
+            (effectiveArgs != args || effectiveResult != originalResult)) {
+            @Suppress("UNCHECKED_CAST")
+            return effectiveResult.copy(coverage = IntelliJSearchTool.Coverage.UNKNOWN,
+                limits = effectiveResult.limits + IntelliJSearchTool.Limit.REWRITTEN) as Result
+        }
         return effectiveResult
     }
 

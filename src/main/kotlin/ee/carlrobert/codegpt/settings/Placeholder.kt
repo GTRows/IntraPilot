@@ -47,13 +47,11 @@ class BranchNamePlaceholderStrategy(val project: Project) : PlaceholderStrategy 
         return try {
             ProgressManager.getInstance().runProcessWithProgressSynchronously<String, Exception>(
                 {
-                    val repository = GitUtil.getProjectRepository(project)
-                    if (repository == null) {
-                        logger.error("Couldn't find repository for project")
-                        return@runProcessWithProgressSynchronously "BRANCH-UNKNOWN"
-                    }
-
-                    GitBranchUtil.getBranchNameOrRev(repository)
+                    val roots = GitUtil.roots(project)
+                    roots.entries.joinToString(", ") { (name, repository) ->
+                        val ref = GitBranchUtil.getBranchNameOrRev(repository)
+                        if (roots.size == 1) ref else "$name / $ref"
+                    }.ifEmpty { "BRANCH-UNKNOWN" }
                 },
                 "Getting Commit Diff",
                 true,

@@ -134,18 +134,32 @@ internal class ProjectFileAccess(basePath: String?) {
     private fun directoryKey(path: Path, attrs: BasicFileAttributes): Any {
         noLink(path, attrs)
         require(attrs.isDirectory && path.toRealPath() == path) { "A parent is not a local directory" }
+        return localIdentity(path, attrs)
+    }
+
+    internal fun fileIdentity(path: Path): Any {
+        require(resolve(path.toString()) == path)
+        val attrs = requireNotNull(attributes(path))
+        noLink(path, attrs)
+        require(attrs.isRegularFile)
+        return localIdentity(path, attrs)
+    }
+
+    private fun localIdentity(path: Path, attrs: BasicFileAttributes): Any {
         attrs.fileKey()?.let { return it }
+        val unavailable = if (attrs.isDirectory) "Directory identity is unavailable" else "File identity is unavailable"
         // BasicFileAttributes can omit the file key on Windows even on NTFS.
-        require(System.getProperty("os.name").startsWith("Windows", true)) { "Directory identity is unavailable" }
+        require(System.getProperty("os.name").startsWith("Windows", true)) { unavailable }
         val kernel = Kernel32.INSTANCE
         val handle = kernel.CreateFile(path.toString(), WinNT.FILE_READ_ATTRIBUTES,
             WinNT.FILE_SHARE_READ or WinNT.FILE_SHARE_WRITE or WinNT.FILE_SHARE_DELETE, null,
-            WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_BACKUP_SEMANTICS or WinNT.FILE_FLAG_OPEN_REPARSE_POINT, null)
-        require(handle != null && handle != WinBase.INVALID_HANDLE_VALUE) { "Directory identity is unavailable" }
+            WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_OPEN_REPARSE_POINT or
+                (if (attrs.isDirectory) WinNT.FILE_FLAG_BACKUP_SEMANTICS else 0), null)
+        require(handle != null && handle != WinBase.INVALID_HANDLE_VALUE) { unavailable }
         try {
             val info = WinBase.FILE_ID_INFO()
             require(kernel.GetFileInformationByHandleEx(handle, WinBase.FileIdInfo, info.pointer,
-                WinDef.DWORD(info.size().toLong()))) { "Directory identity is unavailable" }
+                WinDef.DWORD(info.size().toLong()))) { unavailable }
             // Compare the full volume serial number and 128-bit file ID by value.
             return info.pointer.getByteArray(0, info.size()).toList()
         } finally {

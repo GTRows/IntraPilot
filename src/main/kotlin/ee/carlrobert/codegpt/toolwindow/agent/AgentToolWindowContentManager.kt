@@ -65,7 +65,12 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         if (session.conversation.isTemporary && session.displayName.isBlank()) {
             session.displayName = CodeGPTBundle.get("ui.agent.temporaryAgent")
         }
-        val tabPanel = AgentToolWindowTabPanel(project, session)
+        return openPanel(AgentToolWindowTabPanel(project, session), select)
+    }
+
+    internal fun openPanel(tabPanel: AgentToolWindowTabPanel, select: Boolean): AgentToolWindowTabPanel {
+        val session = tabPanel.getAgentSession()
+        check(session.sessionId !in tabPanels)
         activeSessions[session.sessionId] = session
         tabPanels[session.sessionId] = tabPanel
         tabbedPane.addNewTab(tabPanel, select)
@@ -170,6 +175,9 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         val firstRun = session.agentId == null
         session.agentId = agentId
         if (firstRun && agentId != null && !session.conversation.isTemporary) {
+            if (session.initialCategory.isNotEmpty()) {
+                ee.carlrobert.codegpt.toolwindow.history.HistoryFolders.assign(agentId, session.initialCategory)
+            }
             project.service<AgentCheckpointHistoryService>()
                 .rememberTitle(agentId, session.displayName, session.manuallyNamed)
         }

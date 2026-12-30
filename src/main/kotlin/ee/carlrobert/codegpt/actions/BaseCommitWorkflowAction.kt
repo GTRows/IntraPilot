@@ -32,9 +32,7 @@ import ee.carlrobert.codegpt.settings.models.ModelSettingsConfigurable
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.ui.OverlayUtil
 import ee.carlrobert.codegpt.util.GitUtil
-import ee.carlrobert.codegpt.util.GitUtil.getProjectRepository
 import ee.carlrobert.codegpt.util.ThinkingOutputParser
-import git4idea.repo.GitRepository
 import java.io.StringWriter
 import java.nio.file.Path
 
@@ -141,16 +139,12 @@ abstract class BaseCommitWorkflowAction(
     }
 
     private fun getDiff(project: Project, includedChanges: List<Change>): String {
-        return generateDiff(
-            project,
-            includedChanges,
-            getRepository(project).root.toNioPath()
-        )
-    }
-
-    private fun getRepository(project: Project): GitRepository {
-        return getProjectRepository(project)
-            ?: throw IllegalStateException("No repository found for the project.")
+        val groups = GitUtil.groupChanges(project, includedChanges)
+        val roots = GitUtil.roots(project)
+        return groups.entries.joinToString("\n") { (name, changes) ->
+            val diff = generateDiff(project, changes, roots.getValue(name).root.toNioPath())
+            if (roots.size == 1) diff else "Repository: $name\n$diff"
+        }
     }
 
     private fun generateDiff(

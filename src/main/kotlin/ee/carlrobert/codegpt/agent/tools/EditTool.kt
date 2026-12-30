@@ -8,6 +8,7 @@ import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.agent.context.LessonPromotion
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -411,8 +412,14 @@ class EditTool(
 
     internal suspend fun executeApproved(args: Args, plan: Plan): Result {
         currentCoroutineContext().ensureActive()
-        approved[args] = plan
-        return try { execute(args) } finally { approved.remove(args) }
+        suspend fun apply(): Result {
+            approved[args] = plan
+            return try { execute(args) } finally { approved.remove(args) }
+        }
+        val review = project.getServiceIfCreated(LessonPromotion::class.java) ?: return apply()
+        return review.applyApproved<Result>(sessionId, plan.mutation,
+            Result.Error(args.filePath, "Review stopped. Recheck the note and index before a new approval."),
+            { it is Result.Success }, ::apply)
     }
 
     override suspend fun doExecute(args: Args): Result {

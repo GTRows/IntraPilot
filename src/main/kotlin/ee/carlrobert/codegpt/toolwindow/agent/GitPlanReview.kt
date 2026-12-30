@@ -97,9 +97,10 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
     private fun workingTree(): List<GitFilePair> {
         val entries = ChangeListManager.getInstance(project).allChanges
         require(entries.size <= 2000)
+        val roots = project.service<GitRepositoryManager>().repositories.map { it.root.toNioPath() }
         return entries.flatMap { listOfNotNull(it.beforeRevision?.file, it.afterRevision?.file) }
             .filter { !it.isDirectory }.map { Path.of(it.path) }
-            .filter { it.startsWith(root) }.map { root.relativize(it).joinToString("/") }
+            .filter { ee.carlrobert.codegpt.util.GitUtil.owner(roots, it) == root }.map { root.relativize(it).joinToString("/") }
             .distinct().filter(::allowed).map { GitFilePair(it, null, null, true) }
     }
 
@@ -144,7 +145,7 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
 
     suspend fun choose() {
         val base = Path.of(requireNotNull(project.basePath))
-        val repos = project.service<GitRepositoryManager>().repositories.filter { it.root.toNioPath().startsWith(base) }
+        val repos = ee.carlrobert.codegpt.util.GitUtil.roots(project).values.toList()
         repository = repos.singleOrNull() ?: repos.getOrNull(chooseOne("Choose a local repository",
             repos.map { "Root | " + base.relativize(it.root.toNioPath()).toString().ifBlank { "." } })) ?: return
         val head = GitReviewData.hash(requireNotNull(repository.currentRevision))
@@ -193,7 +194,7 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
         withContext(Dispatchers.EDT) {
             ensureActive()
             if (allowed(selected.path) && repository.currentRevision == head)
-                openPlan(("Review these selected changes without writing. Scope: " + labels[index] + "\n" + draft)
+                openPlan(("Review these selected changes without writing. Repository: " + base.relativize(root).joinToString("/").ifEmpty { "." } + "\nScope: " + labels[index] + "\n" + draft)
                     .replace(Regex("(?i)https?://"), "[link omitted] "))
         }
     }

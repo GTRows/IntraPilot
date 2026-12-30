@@ -24,6 +24,9 @@ class CodeGPTProjectActivity : ProjectActivity {
 
     override suspend fun execute(project: Project) {
         EditorActionsUtil.refreshActions()
+        if (!ApplicationManager.getApplication().isUnitTestMode) {
+            project.service<ee.carlrobert.codegpt.integrations.PromptScheduler>().start()
+        }
 
         if (!ApplicationManager.getApplication().isUnitTestMode
             && service<ConfigurationSettings>().state.checkForNewScreenshots

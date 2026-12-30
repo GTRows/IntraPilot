@@ -22,9 +22,18 @@ enum class AgentOperation(val tool: String, val label: String, val default: Agen
     SKILL("LoadSkill", "Load skills", AgentChoice.ASK),
     EDIT("Edit", "Edit project files", AgentChoice.ASK),
     WRITE("Write", "Create or replace files", AgentChoice.ASK),
+    IDE_INSPECT("IdeInspect", "Inspect IDE, debug and Git state", AgentChoice.ASK),
+    IDE_NAVIGATE("IdeNavigate", "Navigate to source and VCS views", AgentChoice.ASK),
+    VCS_INSPECT("VcsInspect", "List shelves and changelists", AgentChoice.ASK),
+    VCS_SHARE("VcsShare", "Share a VCS diff with the model", AgentChoice.ASK),
+    VCS_CHANGE("VcsChange", "Change shelves and changelists", AgentChoice.ASK),
+    BREAKPOINT("Breakpoint", "Change line breakpoints", AgentChoice.ASK),
+    LAUNCH("Launch", "Run or debug an IDE configuration", AgentChoice.ASK),
+    DEBUG("Debug", "Control a debug session", AgentChoice.ASK),
+    EVALUATE("Evaluate", "Evaluate code and share results", AgentChoice.ASK),
     REVIEW("PullRequest", "Post reviews and PRs", AgentChoice.ASK);
 
-    val reusable get() = this != REVIEW
+    val reusable get() = this !in setOf(REVIEW, BREAKPOINT, LAUNCH, DEBUG, EVALUATE, VCS_CHANGE, VCS_SHARE)
     val mutates get() = this == EDIT || this == WRITE
 }
 
@@ -76,13 +85,12 @@ internal class ChatPermissions(private val project: Project) {
             revision = preferences.revision
         }
         val preference = preferences.choice(operation)
-        if (preference == AgentChoice.DENY) return AgentChoice.DENY
+        if (preference == AgentChoice.DENY || request.policy == Decision.DENY) return AgentChoice.DENY
         if (!operation.reusable) return AgentChoice.ASK
         val trusted = TrustedProjects.isProjectTrusted(project)
         if (!trusted) clear()
         val target = request.target
         val policy = request.policy
-        if (policy == Decision.DENY) return AgentChoice.DENY
         val write = request.payload as? ee.carlrobert.codegpt.toolwindow.agent.ui.approval.WritePayload
         if (write != null && write.newDirectoryCount > 0) return AgentChoice.ASK
         val edit = request.payload as? ee.carlrobert.codegpt.toolwindow.agent.ui.approval.EditPayload

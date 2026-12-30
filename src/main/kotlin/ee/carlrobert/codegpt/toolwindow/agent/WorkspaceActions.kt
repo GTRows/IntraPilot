@@ -1,5 +1,6 @@
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import ee.carlrobert.codegpt.integrations.*
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.EDT
@@ -57,7 +58,25 @@ internal class WorkspaceActions(
         }
         if (!TrustedProjects.isProjectTrusted(project)) return notice("Workspace actions require a trusted project.")
         item("Open project titles...") { OpenTitleSearch(project, scope).show() }
-        item("Separate Git working tree...") { workingTree(anchor) }
+        val options = service<LocalWorkflows>().forProject(project)
+        if (ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable) {
+            if (options.worktrees) item("Git worktrees...") { manageTrees() }
+            else item("Separate Git working tree...") { workingTree(anchor) }
+        }
+        if (options.ide) {
+            menu.add(JMenu("Version control").apply {
+                icon = com.intellij.icons.AllIcons.Vcs.CommitNode
+                VcsViews.labels.forEach { (action, label) ->
+                    add(JMenuItem(label).apply {
+                        addActionListener {
+                            if (!VcsViews.open(project, action)) notice("This view is unavailable in the current IDE.")
+                        }
+                    })
+                }
+            })
+        }
+        if (options.background || project.getServiceIfCreated(TerminalJobs::class.java)?.list(sessionId)?.isNotEmpty() == true)
+            item("Background commands...") { TerminalMonitor(project, sessionId).show() }
         item("View or refresh project map") { search("map", "*") }
         item("Find Java impact...") {
             val symbol = Messages.showInputDialog(project, "Qualified class#method or class#method:line", "Java Impact", null)
@@ -77,6 +96,7 @@ internal class WorkspaceActions(
             item("Profiles and delegation...") { profiles() }
         }
         GuidanceActions(project, sessionId, scope, temporary, ::selected, append).addTo(menu)
+        if (!temporary) LocalContextActions(project, session, scope, events, ::selected, draft, append).addTo(menu)
         val current = SessionWriteScope.get(project, sessionId)
         menu.add(JMenuItem(when {
             current == null -> "Writes: project permissions"
@@ -107,6 +127,51 @@ internal class WorkspaceActions(
             }
         }
         menu.show(anchor, 0, anchor.height)
+    }
+
+    private fun manageTrees() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val trees = GitWorktrees(project)
+                fun enabled() = !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
+                    service<LocalWorkflows>().forProject(project).worktrees
+                if (!enabled()) return@launch withContext(Dispatchers.EDT) { notice("Git worktrees unavailable under current policy.") }
+                suspend fun choose(label: String, choices: List<String>) = withContext(Dispatchers.EDT) {
+                    if (choices.isEmpty()) {
+                        notice("No matching repositories or managed copies.")
+                        null
+                    } else choices.getOrNull(Messages.showChooseDialog(project, label, "Git Worktrees", null,
+                        choices.toTypedArray(), choices.first()))
+                }
+                val root = choose("Repository", trees.roots()) ?: return@launch
+                val copies = trees.copies(root)
+                val item = choose("Repository: $root", listOf("Create from HEAD...") + copies) ?: return@launch
+                val create = item !in copies
+                val name = if (create) withContext(Dispatchers.EDT) {
+                    Messages.showInputDialog(project, "Branch intrapilot/<name>. Use letters, numbers, hyphens or underscores.",
+                        "New Worktree", null)?.trim()
+                } ?: return@launch else item
+                if (!GitWorktrees.valid(name)) return@launch withContext(Dispatchers.EDT) { notice("Invalid worktree name.") }
+                if (!create) {
+                    val action = choose("$root   intrapilot/$name", listOf("Open in new window", "Remove clean copy...")) ?: return@launch
+                    if (action == "Open in new window") {
+                        check(enabled() && name in trees.copies(root))
+                        com.intellij.ide.impl.ProjectUtil.openOrImport(trees.target(root, name), null, true)
+                        return@launch
+                    }
+                }
+                val result = trees.request(if (create) "worktree_create" else "worktree_remove", root, name, ::enabled) { title, preview ->
+                    withContext(Dispatchers.EDT) { textDialog(title, preview, false, if (create) "Create" else "Remove") != null }
+                }
+                withContext(Dispatchers.EDT) { notice(result) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                withContext(Dispatchers.EDT) {
+                    if (!project.isDisposed) notice("Worktree unavailable. Check Git settings, branch name and local changes.")
+                }
+            }
+        }
     }
 
     private fun workingTree(anchor: JComponent) {
@@ -278,6 +343,8 @@ internal class WorkspaceActions(
         }
         if (textDialog("Write scope", summary, false) == null || !idle() || project.isDisposed) return
         try {
+            if (files == null) project.getServiceIfCreated(ee.carlrobert.codegpt.agent.context.LessonPromotion::class.java)
+                ?.reset(sessionId)
             SessionWriteScope.set(project, sessionId, files)
         } catch (_: IllegalArgumentException) {
             notice("Check file paths. The write scope was not changed.")

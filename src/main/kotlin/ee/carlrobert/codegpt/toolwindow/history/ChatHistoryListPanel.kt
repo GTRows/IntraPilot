@@ -3,8 +3,7 @@
 package ee.carlrobert.codegpt.toolwindow.history
 
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.ui.dsl.builder.panel
-import com.intellij.util.ui.JBFont
+import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.components.BorderLayoutPanel
@@ -21,6 +20,7 @@ import javax.swing.ScrollPaneConstants
 
 class ChatHistoryListPanel : BorderLayoutPanel() {
 
+    internal var onCategoryChanged: () -> Unit = {}
     private val pageSize = 20
     private val itemsPanel = JPanel()
     private var scrollPane = JBScrollPane(itemsPanel)
@@ -193,17 +193,11 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
     }
 
     private fun addEmptyState() {
-        val emptyPanel = panel {
-            row {
-                label(CodeGPTBundle.get("conversation.emptyState"))
-                    .applyToComponent {
-                        font = JBFont.regular().deriveFont(14f)
-                        foreground = UIUtil.getInactiveTextColor()
-                    }
-            }
-        }.apply {
-            border = JBUI.Borders.empty(40)
-            isOpaque = false
+        val emptyPanel = JBLabel(CodeGPTBundle.get("ui.history.noConversationsFound")).apply {
+            horizontalAlignment = javax.swing.SwingConstants.CENTER
+            foreground = UIUtil.getContextHelpForeground()
+            border = JBUI.Borders.empty(32, 8)
+            name = "history.empty"
         }
 
         itemsPanel.layout = BorderLayout()
@@ -225,6 +219,7 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
                 onDeleteClicked = { onConversationDeleted?.invoke(conversation) },
                 onPinClicked = { onConversationPinned?.invoke(conversation) },
                 onArchiveClicked = { onConversationArchived?.invoke(conversation) },
+                onCategoryChanged = onCategoryChanged,
                 isSelected = isCurrentlySelected
             )
 

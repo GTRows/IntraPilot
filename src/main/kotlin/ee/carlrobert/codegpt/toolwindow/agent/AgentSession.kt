@@ -32,7 +32,11 @@ data class AgentSession(
     }
 
     @Volatile internal var delegation = ee.carlrobert.codegpt.agent.Delegation()
+    internal val contextBudget = ee.carlrobert.codegpt.agent.context.ContextRequestBudget()
+    @Transient internal val searchContinuation = ee.carlrobert.codegpt.agent.strategy.SearchContinuation()
     internal var manuallyNamed = false
+    @Volatile internal var scheduled = false
+    @Volatile internal var initialCategory = ""
     @Volatile internal var recentTurns = 2
     @Volatile internal var compactReason = "No compaction in this tab."
     @Volatile internal var pinnedContext: String? = null

@@ -189,11 +189,6 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
         CodeGPTBundle.get("ui.chat.temporaryChat"),
         CodeGPTBundle.get("ui.chat.startAChatThatIsKeptOnlyWhileItsTabIsOpen"), AllIcons.General.History) {
       @Override
-      public boolean displayTextInToolbar() {
-        return true;
-      }
-
-      @Override
       public void actionPerformed(AnActionEvent event) {
         createAndSelectNewTabPanel(true);
       }

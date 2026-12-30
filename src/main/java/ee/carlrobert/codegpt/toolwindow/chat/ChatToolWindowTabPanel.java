@@ -619,11 +619,6 @@ public class ChatToolWindowTabPanel implements Disposable {
     }
   }
 
-  private void clearWindow() {
-    toolWindowScrollablePanel.clearAll();
-    totalTokensPanel.updateConversationTokens(conversation);
-  }
-
   private void call(
       ChatCompletionParameters callParameters,
       ResponseMessagePanel responseMessagePanel,
@@ -756,6 +751,7 @@ public class ChatToolWindowTabPanel implements Disposable {
     var find = new ActionLink(CodeGPTBundle.get("ui.history.findInConversation"),
         (java.awt.event.ActionListener) event ->
             TranscriptSearchDialog.show(project, toolWindowScrollablePanel));
+    find.setIcon(ee.carlrobert.codegpt.ui.PilotIcon.SEARCH);
     find.setAlignmentX(JComponent.LEFT_ALIGNMENT);
     topContainer.add(find);
 
@@ -831,9 +827,8 @@ public class ChatToolWindowTabPanel implements Disposable {
   }
 
   private void displayConversation() {
-    clearWindow();
-    conversation.getMessages().forEach(message -> {
-      var messagePanel = toolWindowScrollablePanel.addMessage(message.getId());
+    totalTokensPanel.updateConversationTokens(conversation);
+    toolWindowScrollablePanel.restoreMessages(conversation.getMessages(), (messagePanel, message) -> {
       messagePanel.add(getUserMessagePanel(message));
       messagePanel.add(getResponseMessagePanel(message));
     });
@@ -869,7 +864,7 @@ public class ChatToolWindowTabPanel implements Disposable {
     var rootPanel = new JPanel(new BorderLayout());
     rootPanel.add(ChatFontSize.createScrollPane(toolWindowScrollablePanel), BorderLayout.CENTER);
     rootPanel.add(createSouthPanel(createUserPromptPanel()), BorderLayout.SOUTH);
-    return rootPanel;
+    return ee.carlrobert.codegpt.toolwindow.agent.AgentWorkspaceKt.readingColumn(rootPanel);
   }
 
   private JComponent getLandingView() {

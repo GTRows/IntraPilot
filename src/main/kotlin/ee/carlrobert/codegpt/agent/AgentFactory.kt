@@ -167,7 +167,7 @@ object AgentFactory {
 
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selected),
+            strategy = singleRunWithParallelAbility(project, executor, tokenCounter, hookManager.childCheckpoint, selected),
             agentConfig = AIAgentConfig(
                 prompt = prompt("manual-agent") {
                     system(
@@ -291,7 +291,7 @@ object AgentFactory {
         val selectedTools = toolOverrides ?: SubagentTool.entries.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
+            strategy = singleRunWithParallelAbility(project, executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("general-agent") {
                     system(
@@ -369,7 +369,7 @@ object AgentFactory {
         val selectedTools = (toolOverrides ?: SubagentTool.readOnly.toSet()).filterNot { it.isWrite }.toSet()
         return AIAgent.Companion(
             promptExecutor = executor,
-            strategy = singleRunWithParallelAbility(executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
+            strategy = singleRunWithParallelAbility(project, executor, tokenCounter, hookManager.childCheckpoint, selectedTools),
             agentConfig = AIAgentConfig(
                 prompt = prompt("explore-agent") {
                     system(
@@ -438,18 +438,19 @@ object AgentFactory {
     }
 
     private fun singleRunWithParallelAbility(
+        project: Project,
         executor: PromptExecutor,
         tokenCounter: AtomicLong?,
         checkpoint: ChildCheckpoint?,
         selectedTools: Set<SubagentTool>
     ) = strategy<String, String>("subagent_single_run_sequential") {
-        val explore = if (selectedTools.isReadOnly()) ExploreBudget() else null
+        val explore = if (selectedTools.isReadOnly()) ExploreBudget(project) else null
         var progress: ToolRunProgress? = null
         var rounds = 0
         var initial = emptyList<Message>()
         val limits = checkpoint?.limits ?: HelperLimits()
         val nodeCallLLM by node<String, List<Message.Response>> { input ->
-            if (explore == null) progress = ToolRunProgress(checkpoint?.mutations ?: linkedMapOf())
+            if (explore == null) progress = ToolRunProgress(checkpoint?.mutations ?: linkedMapOf(), project)
             llm.writeSession {
                 rounds = 0
                 val history = checkpoint?.history().orEmpty()

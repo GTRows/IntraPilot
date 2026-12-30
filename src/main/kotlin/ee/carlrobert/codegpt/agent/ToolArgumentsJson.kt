@@ -124,7 +124,7 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
     return if (safe == response.content) response else Message.Tool.Call(response.id, response.tool, safe, response.metaInfo)
 }
 
-internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.Tool.Call>): List<ReceivedToolResult> {
+internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.Tool.Call>, readers: ReaderBatch? = null): List<ReceivedToolResult> {
     currentCoroutineContext().ensureActive()
     val prepared = calls.map { prepareToolCall(it) as Message.Tool.Call }
     val errors = prepared.map { call ->
@@ -140,10 +140,9 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.
             ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", reason, "")), empty)
     }
     val valid = prepared.filterIndexed { index, _ -> errors[index] == null }
-    val executed = mutableListOf<ReceivedToolResult>()
-    for (batch in scheduleTools(valid)) {
+    val executed = (readers ?: ReaderBatch(1) { null }).dispatch(valid) { batch ->
         currentCoroutineContext().ensureActive()
-        executed += executeTools(batch)
+        executeTools(batch)
     }
     val remaining = executed.iterator()
     return errors.map { it ?: remaining.next() }

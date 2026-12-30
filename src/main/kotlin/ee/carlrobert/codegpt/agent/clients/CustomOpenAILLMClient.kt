@@ -80,6 +80,8 @@ class CustomOpenAILLMClient private constructor(
     toolsConverter = AgentToolSchemaGenerator(),
 ), CodeCompletionCapable {
 
+    private val responseTimeout = settings.timeoutConfig.socketTimeoutMillis
+
     data object CustomOpenAI : LLMProvider("custom-openai", "Custom OpenAI")
 
     private var onThinkingDelta: ((String) -> Unit)? = null
@@ -92,7 +94,7 @@ class CustomOpenAILLMClient private constructor(
         fun fromSettingsState(
             serviceId: String,
             state: CustomServiceChatCompletionSettingsState,
-            timeoutConfig: ConnectionTimeoutConfig = ConnectionTimeoutConfig(),
+            timeoutConfig: ConnectionTimeoutConfig = HttpClientProvider.modelTimeouts(state.shouldStream()),
             configurationVersion: Long = HttpClientProvider.configurationVersion(),
             usageModelId: String? = null,
             usageFeature: FeatureType? = null,
@@ -101,7 +103,7 @@ class CustomOpenAILLMClient private constructor(
                 url = state.url ?: throw IllegalStateException("Url not set"),
                 timeoutConfig = timeoutConfig
             )
-            val clientWithCustomHeaders = HttpClientProvider.createHttpClient(serviceId, requireNotNull(state.url), configurationVersion).config {
+            val clientWithCustomHeaders = HttpClientProvider.createHttpClient(serviceId, requireNotNull(state.url), configurationVersion, state.shouldStream()).config {
                 install(FlattenCustomOpenAIAdditionalPropertiesPlugin)
 
             }
@@ -184,7 +186,10 @@ class CustomOpenAILLMClient private constructor(
         val state = requireChatState()
         val finalPrompt = prompt.prepareForModel(model, state)
         return try {
-            super.execute(finalPrompt, model, tools).also { recordResponse(finalPrompt, it) }
+            val responses = kotlinx.coroutines.withTimeoutOrNull(responseTimeout) {
+                super.execute(finalPrompt, model, tools)
+            } ?: throw java.net.SocketTimeoutException("Internal model request timed out")
+            responses.also { recordResponse(finalPrompt, it) }
         } catch (failure: Exception) {
             throw safeModelFailure(failure)
         }

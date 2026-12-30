@@ -56,7 +56,7 @@ class FilesGroupItem(
             readAction {
                 val index = project.service<ProjectFileIndex>()
                 fun available(file: VirtualFile): Boolean =
-                    file.isValid && index.isInContent(file) && !file.isHiddenFileOrInHiddenDirectory() &&
+                    file.isValid && index.isInContent(file) && !file.isHiddenFileOrInHiddenDirectory(project.basePath) &&
                         !tagManager.containsTag(file) && visible(file)
 
                 fun candidates(files: List<VirtualFile>, source: FileSearchSource, limit: Int) =

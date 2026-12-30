@@ -3,6 +3,7 @@
 package ee.carlrobert.codegpt.toolwindow.agent.ui.descriptor
 
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.ide.actions.OpenFileAction
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -45,7 +46,7 @@ class ToolCallView(
     }
 
     fun complete(success: Boolean, result: Any?) {
-        headerPanel.updateCompletionStatus(result)
+        headerPanel.updateCompletionStatus(success, result)
         when (result) {
             is AskUserQuestionTool.Result.Success -> {
                 val compactLines = result.answers.entries.map { (k, v) -> "$k: $v" }
@@ -83,7 +84,12 @@ private class ToolCallHeaderPanel(
     private val descriptor: ToolCallDescriptor
 ) : JBPanel<ToolCallHeaderPanel>() {
 
-    private val leftRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false }
+    private val leftRow = JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEADING, 0, 2)).apply { isOpaque = false }
+    private val status = JBLabel(CodeGPTBundle.get("ui.tool.running"), PilotIcon.RUN, SwingConstants.RIGHT).apply {
+        font = JBFont.small()
+        border = JBUI.Borders.emptyLeft(6)
+        verticalAlignment = SwingConstants.TOP
+    }
     private var fileLink: ActionLink? = null
 
     init {
@@ -91,7 +97,8 @@ private class ToolCallHeaderPanel(
         isOpaque = false
 
         buildHeaderContent()
-        add(leftRow, BorderLayout.WEST)
+        add(leftRow, BorderLayout.CENTER)
+        add(status, BorderLayout.EAST)
     }
 
     private fun buildHeaderContent() {
@@ -247,9 +254,11 @@ private class ToolCallHeaderPanel(
         dialog.isVisible = true
     }
 
-    fun updateCompletionStatus(result: Any?) {
+    fun updateCompletionStatus(success: Boolean, result: Any?) {
+        status.text = CodeGPTBundle.get(if (success) "ui.tool.done" else "ui.tool.failed")
+        status.icon = if (success) PilotIcon.DONE else PilotIcon.ERROR
         descriptor.fileLink?.let { fileLink ->
-            if (!fileLink.enabled && fileLink.path.isNotBlank() && result != null) {
+            if (success && !fileLink.enabled && fileLink.path.isNotBlank() && result != null) {
                 this.fileLink?.isEnabled = true
             }
         }
@@ -260,7 +269,8 @@ private class ToolCallHeaderPanel(
 
     private fun addActionLinks() {
         descriptor.actions.forEach { action ->
-            val link = ActionLink("[${action.name}]") { action.action(this@ToolCallHeaderPanel) }.apply {
+            val link = ActionLink(action.name) { action.action(this@ToolCallHeaderPanel) }.apply {
+                icon = action.icon
                 font = JBFont.small()
             }
             leftRow.add(JBLabel(" "))

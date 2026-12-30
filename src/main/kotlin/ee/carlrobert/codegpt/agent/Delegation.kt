@@ -1,6 +1,17 @@
 package ee.carlrobert.codegpt.agent
 
 import ai.koog.prompt.message.Message
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import ee.carlrobert.codegpt.agent.tools.TaskTool
+import ee.carlrobert.codegpt.integrations.LocalWorkflows
+import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import ee.carlrobert.codegpt.settings.ProxyAISubagent
 
 internal data class HelperLimits(
@@ -53,6 +64,64 @@ internal fun scheduleTools(calls: List<Message.Tool.Call>): List<List<Message.To
     }
     flush()
     return scheduled
+}
+
+internal class ParallelChild(val id: String, val args: TaskTool.Args, val profile: ProxyAISubagent) :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ParallelChild> {
+        fun eligible(profile: ProxyAISubagent): Boolean {
+            val tools = SubagentTool.parse(profile.tools)
+            return tools.isNotEmpty() && tools.none { it.isWrite } &&
+                profile.tools.all { SubagentTool.fromString(it) != null }
+        }
+    }
+}
+
+internal class ReaderBatch(
+    private val limit: Int,
+    private val resolve: (String) -> ProxyAISubagent?
+) {
+    constructor(project: Project) : this(service<LocalWorkflows>().forProject(project).parallelReaders,
+        { SubagentRuntimeResolver.findConfiguredSubagent(project, it) })
+
+    private fun reader(call: Message.Tool.Call): ParallelChild? {
+        val id = call.id?.takeIf { it.isNotBlank() && !it.startsWith(ChildCheckpoints.PREFIX) } ?: return null
+        if (call.tool != TaskTool.NAME) return null
+        val args = try {
+            Json.decodeFromString(TaskTool.Args.serializer(), call.content)
+        } catch (_: IllegalArgumentException) { return null }
+        val profile = resolve(args.subagentType)?.takeIf(ParallelChild::eligible) ?: return null
+        return ParallelChild(id, args, profile)
+    }
+
+    suspend fun <T> dispatch(
+        calls: List<Message.Tool.Call>, execute: suspend (List<Message.Tool.Call>) -> List<T>
+    ): List<T> {
+        val output = mutableListOf<T>()
+        val tasks = mutableListOf<Pair<Message.Tool.Call, ParallelChild>>()
+        suspend fun flush() {
+            if (tasks.isEmpty()) return
+            if (tasks.size == 1) output += execute(listOf(tasks.single().first))
+            else output += coroutineScope {
+                tasks.map { (call, context) -> async(context) { execute(listOf(call)).single() } }.awaitAll()
+            }
+            tasks.clear()
+        }
+        val ids = calls.groupingBy { it.id }.eachCount()
+        for (batch in scheduleTools(calls)) {
+            val call = batch.singleOrNull()
+            val child = if (limit in 2..3 && call != null && ids[call.id] == 1) reader(call) else null
+            if (child == null || call == null) {
+                flush()
+                output += execute(batch)
+            } else {
+                if (tasks.size == limit || tasks.any { it.second.args == child.args }) flush()
+                tasks.add(call to child)
+            }
+        }
+        flush()
+        return output
+    }
 }
 
 internal class CacheCoverage {

@@ -44,6 +44,48 @@ object ToolCallDescriptorFactory {
         overrideKind: ToolKind? = null,
         summary: String? = null
     ): ToolCallDescriptor {
+        if (toolName == "IntelliJ") {
+            val input = args as? IdeTool.Args
+            val icon = when (input?.action) {
+                "git", "show_shelf", "show_log", "show_changes", "shelves", "shelf_files", "shelf_diff", "shelve", "shelf_copy", "unshelve",
+                "local_diff", "changelists", "create_changelist", "activate_changelist", "move_change" -> AllIcons.Vcs.CommitNode
+                "configurations", "run" -> ee.carlrobert.codegpt.ui.PilotIcon.RUN
+                "open" -> AllIcons.Actions.Search
+                else -> AllIcons.Actions.StartDebugger
+            }
+            val action = input?.action.orEmpty().replace('_', ' ').replaceFirstChar { it.uppercase() }
+            val label = if (input?.action in listOf("open", "add_breakpoint", "remove_breakpoint") && input != null)
+                action + " / " + input.file.substringAfterLast('/').substringAfterLast('\\').takeLast(56) + ":" + input.line
+            else if (input != null && input.file.isNotBlank()) action + " / " + input.file.takeLast(64)
+            else action.ifBlank { "IDE action" }
+            return ToolCallDescriptor(ToolKind.OTHER, icon, "IntelliJ", label, null,
+                args = label, result = null, projectId = project.locationHash)
+        }
+        if (toolName == "Workflow") {
+            val input = args as? ee.carlrobert.codegpt.integrations.WorkflowTool.Args
+            val action = input?.action.orEmpty()
+            val icon = when (action) {
+                "schedule" -> ee.carlrobert.codegpt.ui.PilotIcon.HISTORY
+                "terminal", "background", "output", "jobs" -> ee.carlrobert.codegpt.ui.PilotIcon.RUN
+                "stop" -> ee.carlrobert.codegpt.ui.PilotIcon.STOP
+                "worktrees", "worktree_create", "worktree_remove" -> AllIcons.Vcs.Branch
+                else -> AllIcons.General.Web
+            }
+            return ToolCallDescriptor(ToolKind.OTHER, icon, "Workflow",
+                when (action) {
+                    "terminal" -> "Terminal"
+                    "background" -> "Start background command"
+                    "output" -> "Read job output"
+                    "jobs" -> "Background commands"
+                    "stop" -> "Stop background command"
+                    "worktrees" -> "Git worktrees"
+                    "worktree_create" -> "Create Git worktree"
+                    "worktree_remove" -> "Remove Git worktree"
+                    "get", "post", "put", "patch" -> action.uppercase() + " " + input?.app.orEmpty().take(40)
+                    "schedule" -> "Schedule"
+                    else -> "Request"
+                }, null, args = args, result = result, projectId = project.locationHash)
+        }
         val name = ToolName.entries.find { it.id == toolName || it.aliases.contains(toolName) }
         val kind = overrideKind ?: detectToolKind(name, args, result)
         if (kind == ToolKind.OTHER) {
@@ -466,10 +508,16 @@ object ToolCallDescriptorFactory {
     private fun buildSearchBadges(result: Any?): List<Badge> {
         return if (result is IntelliJSearchTool.Result) {
             val label = when (result.status) {
-                IntelliJSearchTool.Status.TIMED_OUT -> "Timed out"
+                IntelliJSearchTool.Status.TIMED_OUT -> if (result.matches.isEmpty()) "Timed out"
+                    else if (result.matches.size == 1) "1 lead, partial scan"
+                    else result.matches.size.toString() + " leads, partial scan"
                 IntelliJSearchTool.Status.FAILED -> "Search failed"
                 IntelliJSearchTool.Status.DENIED -> "Denied"
-                IntelliJSearchTool.Status.COMPLETE -> "${result.totalMatches} matches"
+                IntelliJSearchTool.Status.COMPLETE -> when {
+                    result.displayClipped -> "${result.matches.size} returned, clipped"
+                    result.coverage != IntelliJSearchTool.Coverage.COMPLETE -> "${result.matches.size} returned, ${result.coverage.name.lowercase()} coverage"
+                    else -> "${result.totalMatches} matches"
+                }
             }
             listOf(Badge(
                 "[$label]",

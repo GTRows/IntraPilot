@@ -22,7 +22,7 @@ class IncludeOpenFilesActionItem : AbstractLookupActionItem() {
         project.service<FileEditorManager>().openFiles
             .filter { openFile ->
                 settingsService.isVirtualFileVisible(openFile) &&
-                        !openFile.isHiddenFileOrInHiddenDirectory() &&
+                        !openFile.isHiddenFileOrInHiddenDirectory(project.basePath) &&
                         fileTags.none { it.virtualFile == openFile }
             }
             .forEach {

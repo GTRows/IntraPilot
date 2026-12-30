@@ -141,7 +141,9 @@ class TaskTool(
 
     override suspend fun doExecute(args: Args): Result {
         val startTime = System.currentTimeMillis()
-        val parentId = ToolRunContext.getToolId(sessionId)
+        val parallel = currentCoroutineContext()[ParallelChild]
+        if (parallel != null && parallel.args != args) return args.toDeniedResult("Parallel task changed. No tools ran.")
+        val parentId = parallel?.id ?: ToolRunContext.getToolId(sessionId)
             ?: throw IllegalStateException("No parent tool call found for session $sessionId")
         val totalTokenCounter = AtomicLong(0L)
         val policy = project.service<AgentToolWindowContentManager>().getSession(sessionId)?.delegation ?: Delegation()
@@ -231,6 +233,11 @@ class TaskTool(
     ): Result {
         val configuredSubagent =
             SubagentRuntimeResolver.findConfiguredSubagent(project, args.subagentType)
+        val parallel = currentCoroutineContext()[ParallelChild]
+        if (parallel != null && (configuredSubagent != parallel.profile ||
+                service<ee.carlrobert.codegpt.integrations.LocalWorkflows>().forProject(project).parallelReaders !in 2..3)) {
+            return args.toDeniedResult("Parallel profile or permission changed. No tools ran.")
+        }
         val resolvedRuntime = SubagentRuntimeResolver.resolve(
             configuredSubagent = configuredSubagent,
             parentSelection = parentModelSelection,
@@ -239,7 +246,7 @@ class TaskTool(
 
         val output = when (resolvedRuntime) {
             is ResolvedSubagentRuntime.Native -> childExecution.run(
-                resolvedRuntime.selection.serviceId ?: resolvedRuntime.selection.modelId
+                resolvedRuntime.selection.serviceId ?: resolvedRuntime.selection.modelId, parallel != null
             ) {
                 executeNativeSubagent(
                     args = args,
@@ -581,8 +588,8 @@ internal suspend fun <T> runChildTask(
 internal class ChildTaskExecution {
     private val connectionLocks = ConcurrentHashMap<String, Mutex>()
 
-    suspend fun <T> run(connection: String, execute: suspend () -> T): T =
-        connectionLocks.computeIfAbsent(connection) { Mutex() }.withLock { execute() }
+    suspend fun <T> run(connection: String, parallelReader: Boolean = false, execute: suspend () -> T): T =
+        if (parallelReader) execute() else connectionLocks.computeIfAbsent(connection) { Mutex() }.withLock { execute() }
 }
 
 private fun buildTaskDescription(project: Project): String {
@@ -599,7 +606,8 @@ private fun buildTaskDescription(project: Project): String {
                 - You may also pass the exact name of a configured subagent (as shown in IntraPilot Settings > Agent > Subagents) in the subagent_type field.
 
                 Usage notes:
-                - On a shared model connection, run one focused child task at a time.
+                - If enabled, issue independent read-only Task calls together in a single response to run them concurrently.
+                - Keep any task with edit or write access separate. Wait for all findings before proposing changes.
                 - Give each child a distinct question, the relevant paths or symbols, and the evidence to return.
                 - For edits, gather the child findings first and use the parent Agent to prepare the approved change.
                 """.trimIndent()

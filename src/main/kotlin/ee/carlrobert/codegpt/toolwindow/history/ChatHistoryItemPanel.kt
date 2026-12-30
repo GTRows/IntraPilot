@@ -34,7 +34,8 @@ class ChatHistoryItemPanel(
     private val onDeleteClicked: () -> Unit,
     private val onPinClicked: () -> Unit,
     private val onArchiveClicked: () -> Unit,
-    private var isSelected: Boolean = false
+    private var isSelected: Boolean = false,
+    private val onCategoryChanged: () -> Unit = {}
 ) : BorderLayoutPanel() {
 
     companion object {
@@ -55,12 +56,13 @@ class ChatHistoryItemPanel(
                 add(JMenuItem(if (conversation.isPinned) "Unpin" else "Pin").apply {
                     addActionListener { onPinClicked() }
                 })
-                add(JMenuItem("Set folder...").apply {
+                add(JMenuItem(CodeGPTBundle.get("ui.category.move"), AllIcons.Nodes.Folder).apply {
                     addActionListener {
                         val id = conversation.id.toString()
                         if (HistoryFolders.choose(this@ChatHistoryItemPanel, id)) {
                             titleLabel.text = HistoryFolders.title(id, getConversationDisplayTitle())
                             titleLabel.toolTipText = titleLabel.text
+                            onCategoryChanged()
                         }
                     }
                 })

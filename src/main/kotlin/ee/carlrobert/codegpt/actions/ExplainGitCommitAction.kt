@@ -41,13 +41,23 @@ class ExplainGitCommitAction : AnAction(
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val hashes = e.getData(VcsDataKeys.VCS_REVISION_NUMBERS).orEmpty().map { it.asString() }
-        if (hashes.isEmpty()) return
+        val selection = e.getData(com.intellij.vcs.log.VcsLogDataKeys.VCS_LOG_COMMIT_SELECTION)
+            ?.commits?.map { it.root to it.hash.asString() }.orEmpty()
+        if (hashes.isEmpty() && selection.isEmpty()) return
 
         scope.launch {
             val commits = try {
-                GitUtil.getProjectRepository(project)?.let { repository ->
-                    GitUtil.getCommitsForHashes(project, repository, hashes)
-                }.orEmpty().map { GitCommitTagDetails(it.hash, it.fullMessage) }
+                val roots = GitUtil.roots(project)
+                val groups = if (selection.isEmpty()) {
+                    val root = roots.values.singleOrNull() ?: throw VcsException("Select a Git root.")
+                    mapOf(root.root to hashes)
+                } else selection.groupBy({ it.first }, { it.second })
+                groups.flatMap { (folder, ids) ->
+                    val entry = roots.entries.singleOrNull { it.value.root == folder }
+                        ?: throw VcsException("Unknown Git root.")
+                    GitUtil.getCommitsForHashes(project, entry.value, ids)
+                        .map { GitCommitTagDetails(it.hash, it.fullMessage, entry.key) }
+                }
             } catch (_: VcsException) {
                 emptyList()
             }

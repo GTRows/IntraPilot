@@ -2,92 +2,77 @@
 
 package ee.carlrobert.codegpt.toolwindow.ui
 
-import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.ui.JBColor
-import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.components.BorderLayoutPanel
+import com.intellij.util.ui.UIUtil
 import ee.carlrobert.codegpt.CodeGPTBundle
-import ee.carlrobert.codegpt.Icons
-import ee.carlrobert.codegpt.settings.GeneralSettings
 import ee.carlrobert.codegpt.settings.prompts.ChatActionsState
-import ee.carlrobert.codegpt.settings.models.ModelSettings
-import ee.carlrobert.codegpt.settings.service.FeatureType
-import ee.carlrobert.codegpt.settings.service.ServiceType
-import ee.carlrobert.codegpt.ui.UIUtil
-import ee.carlrobert.codegpt.ui.UIUtil.createTextPane
-import ee.carlrobert.codegpt.util.ApplicationUtil
-import java.awt.BorderLayout
+import ee.carlrobert.codegpt.ui.PilotIcon
+import java.awt.Cursor
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Point
-import java.awt.event.ActionListener
+import java.awt.RenderingHints
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.JButton
 import javax.swing.JPanel
+
+internal class WelcomeActionButton(text: String, icon: PilotIcon) : JButton(text, icon) {
+    init {
+        alignmentX = CENTER_ALIGNMENT
+        horizontalAlignment = LEADING
+        iconTextGap = JBUI.scale(10)
+        isBorderPainted = false
+        isContentAreaFilled = false
+        isRolloverEnabled = true
+        isOpaque = false
+        border = JBUI.Borders.empty(0, 14)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    }
+    override fun getPreferredSize() = JBUI.size(268, 39)
+    override fun getMaximumSize() = preferredSize
+    override fun paintComponent(g: Graphics) {
+        val graphics = g.create() as Graphics2D
+        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        graphics.color = if (model.isRollover || model.isPressed || hasFocus())
+            JBColor(0xDCE9FF, 0x354765) else JBColor(0xEBEDF1, 0x393B40)
+        graphics.fillRoundRect(0, 0, width, height, JBUI.scale(14), JBUI.scale(14))
+        graphics.dispose()
+        super.paintComponent(g)
+    }
+}
 
 class ChatToolWindowLandingPanel(onAction: (LandingPanelAction, Point) -> Unit) : ResponseMessagePanel() {
 
     init {
-        addContent(createContent(onAction))
-    }
-
-    private fun createContent(onAction: (LandingPanelAction, Point) -> Unit): JPanel {
-        return BorderLayoutPanel().apply {
-            add(
-                BorderLayoutPanel().apply {
-                    isOpaque = false
-                    addToCenter(createTextPane(getWelcomeMessage(), false))
-                },
-                BorderLayout.NORTH
-            )
-            add(createActionsListPanel(onAction), BorderLayout.CENTER)
-            add(createTextPane(getCautionMessage(), false), BorderLayout.SOUTH)
+        val choices = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            border = JBUI.Borders.emptyTop(20)
         }
-    }
-
-
-    private fun createActionsListPanel(onAction: (LandingPanelAction, Point) -> Unit): JPanel {
-        val listPanel = JPanel()
-        listPanel.layout = BoxLayout(listPanel, BoxLayout.PAGE_AXIS)
-        listPanel.border = JBUI.Borders.emptyLeft(4)
-        listPanel.add(Box.createVerticalStrut(4))
-        listPanel.add(createEditorActionLink(LandingPanelAction.EXPLAIN, onAction))
-        listPanel.add(Box.createVerticalStrut(4))
-        listPanel.add(createEditorActionLink(LandingPanelAction.WRITE_TESTS, onAction))
-        listPanel.add(Box.createVerticalStrut(4))
-        listPanel.add(createEditorActionLink(LandingPanelAction.FIND_BUGS, onAction))
-        listPanel.add(Box.createVerticalStrut(4))
-        return listPanel
-    }
-
-    private fun createEditorActionLink(
-        action: LandingPanelAction,
-        onAction: (LandingPanelAction, Point) -> Unit
-    ): ActionLink {
-        return ActionLink(action.userMessage, ActionListener { event ->
-            onAction(action, (event.source as ActionLink).locationOnScreen)
-        }).apply {
-            icon = Icons.Sparkle
+        choices.add(JBLabel(CodeGPTBundle.get("ui.chat.welcome")).apply {
+            alignmentX = CENTER_ALIGNMENT
+            font = font.deriveFont(java.awt.Font.BOLD, font.size2D + 5)
+        })
+        choices.add(Box.createVerticalStrut(JBUI.scale(6)))
+        choices.add(JBLabel(CodeGPTBundle.get("ui.chat.selectionHint")).apply {
+            alignmentX = CENTER_ALIGNMENT
+            foreground = UIUtil.getContextHelpForeground()
+        })
+        choices.add(Box.createVerticalStrut(JBUI.scale(20)))
+        for ((action, icon) in listOf(
+            LandingPanelAction.EXPLAIN to PilotIcon.CHAT,
+            LandingPanelAction.WRITE_TESTS to PilotIcon.RUN,
+            LandingPanelAction.FIND_BUGS to PilotIcon.SEARCH
+        )) {
+            choices.add(WelcomeActionButton(action.userMessage, icon).apply {
+                addActionListener { onAction(action, locationOnScreen) }
+            })
+            choices.add(Box.createVerticalStrut(JBUI.scale(6)))
         }
-    }
-
-    private fun getWelcomeMessage(): String {
-        return """
-            <html>
-            <p style="margin-top: 4px; margin-bottom: 4px;">
-            ${CodeGPTBundle.get("chat.message.welcome", GeneralSettings.getCurrentState().displayName)}
-            </p>
-            </html>
-        """.trimIndent()
-    }
-
-    private fun getCautionMessage(): String {
-        return """
-            <html>
-            <p style="margin-top: 4px; margin-bottom: 4px;">
-            I can sometimes make mistakes, so please double-check anything critical.
-            </p>
-            </html>
-        """.trimIndent()
+        addContent(choices)
     }
 }
 

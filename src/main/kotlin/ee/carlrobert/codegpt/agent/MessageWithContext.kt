@@ -26,6 +26,10 @@ class MessageWithContext(
     internal var steer = false
 
     @Transient
+    @Volatile
+    internal var held = false
+
+    @Transient
     internal var resumeChild: UUID? = null
 
     @Transient internal var readOnly = false

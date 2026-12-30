@@ -57,15 +57,35 @@ object HttpClientProvider {
     private val families = CopyOnWriteArraySet<ConnectionLease>()
     private val leaseKey = AttributeKey<ConnectionLease>("IntraPilotConnectionLease")
 
-    fun createHttpClient(serviceId: String, url: String, configurationVersion: Long = configurationVersion()): HttpClient {
+    internal fun modelTimeouts(connect: Int, read: Int, streaming: Boolean): ai.koog.prompt.executor.clients.ConnectionTimeoutConfig {
+        val idle = read.coerceIn(1, 600) * 1000L
+        return ai.koog.prompt.executor.clients.ConnectionTimeoutConfig(
+            connectTimeoutMillis = connect.coerceIn(1, 60) * 1000L,
+            socketTimeoutMillis = idle,
+            requestTimeoutMillis = if (streaming) idle * 3 else idle
+        )
+    }
+
+    internal fun modelTimeouts(streaming: Boolean) = AdvancedSettings.getCurrentState().let {
+        modelTimeouts(it.connectTimeout, it.readTimeout, streaming)
+    }
+
+    fun createHttpClient(serviceId: String, url: String, configurationVersion: Long = configurationVersion(),
+                         streaming: Boolean = false): HttpClient {
         val connection = ConnectionPolicy.approve(serviceId, url)
-        return createApprovedHttpClient(connection, configurationVersion, catalogOnly = false)
+        return createApprovedHttpClient(connection, configurationVersion, catalogOnly = false, streaming = streaming)
     }
 
     internal fun createCatalogHttpClient(connection: ApprovedConnection, configurationVersion: Long): HttpClient {
         requireNotNull(connection.modelsUri)
         return createApprovedHttpClient(connection, configurationVersion, catalogOnly = true)
     }
+
+    internal fun createContextHttpClient(connection: ApprovedConnection, version: Long, verify: () -> Unit): HttpClient =
+        createApprovedHttpClient(connection, version, catalogOnly = false) {
+            ConnectionPolicy.verify(connection)
+            verify()
+        }
 
     internal fun createTestHttpClient(test: ModelConnectionTest, version: Long): HttpClient =
         createApprovedHttpClient(test.connection, version, catalogOnly = false, verifyPolicy = test.verify)
@@ -74,6 +94,7 @@ object HttpClientProvider {
         connection: ApprovedConnection,
         configurationVersion: Long,
         catalogOnly: Boolean,
+        streaming: Boolean = false,
         verifyPolicy: () -> Unit = { ConnectionPolicy.verify(connection) }
     ): HttpClient {
         service<InternalModelConnectionLifetime>()
@@ -81,7 +102,7 @@ object HttpClientProvider {
         val lease = ConnectionLease(connection, configurationVersion, catalogOnly, verifyPolicy)
         return try {
             lease.verify()
-            createPinnedClient(connection.uri.host, connection::resolve, lease::verify, modelTlsContext()) {
+            createPinnedClient(connection.uri.host, connection::resolve, lease::verify, modelTlsContext(), streaming) {
                 install(ConnectionGuard) { this.lease = lease }
             }
         } catch (failure: Throwable) {
@@ -107,9 +128,10 @@ object HttpClientProvider {
         resolvePinned: (String) -> Array<InetAddress>,
         verify: () -> Unit,
         tlsContext: SSLContext = localTlsContext(),
+        streaming: Boolean = false,
         configure: HttpClientConfig<Apache5EngineConfig>.() -> Unit = {}
     ): HttpClient {
-        val settings = AdvancedSettings.getCurrentState()
+        val settings = modelTimeouts(streaming)
         return HttpClient(Apache5) {
             followRedirects = false
             engine {
@@ -155,9 +177,9 @@ object HttpClientProvider {
                 }
             }
             install(HttpTimeout) {
-                connectTimeoutMillis = settings.connectTimeout.coerceIn(1, 60).toLong() * 1000
-                requestTimeoutMillis = settings.readTimeout.coerceIn(1, 600).toLong() * 1000
-                socketTimeoutMillis = requestTimeoutMillis
+                connectTimeoutMillis = settings.connectTimeoutMillis
+                requestTimeoutMillis = settings.requestTimeoutMillis
+                socketTimeoutMillis = settings.socketTimeoutMillis
             }
             configure()
         }

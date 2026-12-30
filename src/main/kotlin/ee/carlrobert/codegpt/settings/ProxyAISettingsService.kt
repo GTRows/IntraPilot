@@ -255,7 +255,7 @@ internal class ProxyAISettingsStore(root: Path) {
     }
 }
 
-private class IgnoreMatcher(
+internal class IgnoreMatcher(
     private val compiled: List<Pair<String, Regex>>,
     private val isWindows: Boolean
 ) {

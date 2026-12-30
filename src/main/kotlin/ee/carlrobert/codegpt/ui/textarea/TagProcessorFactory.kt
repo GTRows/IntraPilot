@@ -51,7 +51,7 @@ object TagProcessorFactory {
             is FolderTagDetails -> FolderTagProcessor(project, tagDetails)
             is WebTagDetails -> WebTagProcessor()
             is GitCommitTagDetails -> GitCommitTagProcessor(project, tagDetails)
-            is CurrentGitChangesTagDetails -> CurrentGitChangesTagProcessor(project)
+            is CurrentGitChangesTagDetails -> CurrentGitChangesTagProcessor(project, tagDetails.repository)
             is EditorTagDetails -> EditorTagProcessor(project, tagDetails)
             is ImageTagDetails -> ImageTagProcessor(tagDetails)
             is EmptyTagDetails -> TagProcessor { _, _ -> }
@@ -160,13 +160,13 @@ class GitCommitTagProcessor(
     private fun getDiffString(project: Project, commitHash: String): String {
         return ProgressManager.getInstance().runProcessWithProgressSynchronously<String, Exception>(
             {
-                val repository = GitUtil.getProjectRepository(project)
-                    ?: return@runProcessWithProgressSynchronously ""
+                val repository = GitUtil.selectedRoot(project, tagDetails.repository)
+                    ?: return@runProcessWithProgressSynchronously "[Git root unavailable. Select the commit again.]"
 
                 val diff = GitUtil.getCommitDiffs(project, repository, commitHash)
                     .joinToString("\n")
 
-                service<EncodingManager>().truncateText(diff, 8192, true)
+                (tagDetails.repository?.let { "Repository: $it\n" } ?: "") + service<EncodingManager>().truncateText(diff, 8192, true)
             },
             "Getting Commit Diff",
             true,
@@ -177,6 +177,7 @@ class GitCommitTagProcessor(
 
 class CurrentGitChangesTagProcessor(
     private val project: Project,
+    private val repository: String?,
 ) : TagProcessor {
 
     override fun process(
@@ -185,7 +186,8 @@ class CurrentGitChangesTagProcessor(
     ) {
         ProgressManager.getInstance().runProcessWithProgressSynchronously<Unit, Exception>(
             {
-                GitUtil.getCurrentChanges(project)?.let {
+                GitUtil.getCurrentChanges(project, repository)?.let {
+                    repository?.let { root -> promptBuilder.appendLine("Repository: $root") }
                     promptBuilder
                         .append("\n```shell\n")
                         .append(it)
