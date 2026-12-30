@@ -64,7 +64,13 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             }
         }
         register(names)
-        val index = project.service<IndexCoordinator>()
+        // Light projects share services across tests. This scenario starts with no observed roots.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val index = IndexCoordinator(project, scope)
+        com.intellij.openapi.util.Disposer.register(testRootDisposable) {
+            com.intellij.openapi.util.Disposer.dispose(index)
+            scope.cancel()
+        }
         val available = outside { index.roots() }
         assertTrue(available.toString(), available.containsAll(names))
         val first = requireNotNull(outside { index.foreground() })
