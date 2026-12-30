@@ -1,6 +1,9 @@
 package ee.carlrobert.codegpt.integrations
 
 import com.intellij.ide.trustedProjects.TrustedProjects
+import ee.carlrobert.codegpt.credentials.CredentialsStore
+import ee.carlrobert.codegpt.settings.ProxyAISettingsService
+import ee.carlrobert.codegpt.settings.ToolPermissionPolicy
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.*
 import com.intellij.openapi.project.Project
@@ -59,14 +62,46 @@ internal class CronRule(expression: String) {
 }
 
 @Serializable
+internal data class FixedRequest(val id: String, val app: NamedApp, val method: String, val path: String,
+                                val query: String, val body: String) {
+    val credential get() = CredentialsStore.CredentialKey.InternalIntegration("FIXED-$id")
+    fun args() = WorkflowTool.Args(method, app.name, path, body, query = query)
+    fun preview(): String {
+        require(app.binding.isNotBlank() && id.matches(Regex("[0-9a-f-]{36}")))
+        val target = app.target(args())
+        return app.name + "\n" + method.uppercase() + " " + target.toASCIIString() +
+            app.oauth?.let { "\nOAuth: " + it.tokenUrl + "  " + it.client + "  " + it.scope }.orEmpty() + "\n\n" + body
+    }
+
+    fun approval(projectId: String, job: ScheduledPrompt): String {
+        require(job.fixed == this && job.prompt.isEmpty())
+        job.validate()
+        preview()
+        val terms = Json.encodeToString(listOf(projectId, job.name, job.cron, job.zone, Json.encodeToString(this)))
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(terms.toByteArray()))
+    }
+
+    fun permitted(options: WorkflowOptions, job: ScheduledPrompt, projectId: String, saved: String?,
+                  decision: (String) -> ToolPermissionPolicy.Decision): Boolean {
+        if (!options.scheduling || !job.enabled || job !in options.jobs || job.fixed != this ||
+            options.apps.singleOrNull { it.name == app.name } != app || !app.enabled ||
+            approval(projectId, job) != saved) return false
+        return listOfNotNull(app.target(args()).toASCIIString(), app.oauth?.tokenUrl).all {
+            decision(it) in setOf(ToolPermissionPolicy.Decision.NONE, ToolPermissionPolicy.Decision.ALLOW)
+        }
+    }
+}
+
+@Serializable
 internal data class ScheduledPrompt(
     val name: String, val cron: String, val prompt: String, val category: String, val zone: String,
-    val next: Long, val missed: Int = 0, val enabled: Boolean = true, val last: String = ""
+    val next: Long, val missed: Int = 0, val enabled: Boolean = true, val last: String = "",
+    val fixed: FixedRequest? = null
 ) {
     fun validate() {
         require(name.isNotBlank() && name.length <= 60 && category.length <= 40)
         require((name + category).none { it.isISOControl() || it == '<' || it == '>' || it.category == CharCategory.FORMAT })
-        require(prompt.isNotBlank() && prompt.length <= 4096 && prompt.none { it.isISOControl() && it != '\n' })
+        if (fixed != null) require(prompt.isEmpty()) else require(prompt.isNotBlank() && prompt.length <= 4096 && prompt.none { it.isISOControl() && it != '\n' })
         require(cron.all { it.isDigit() || it in " *,/-" })
     }
 
@@ -80,7 +115,7 @@ internal data class ScheduledPrompt(
 
     override fun toString(): String {
         val at = Instant.ofEpochSecond(next).atZone(ZoneId.of(zone))
-        return "$name   " + (if (enabled) "$at" else "Paused") + "   $last   Missed: $missed"
+        return (if (fixed != null) "[API] " else "") + "$name   " + (if (enabled) "$at" else "Paused") + "   $last   Missed: $missed"
     }
 }
 
@@ -131,6 +166,7 @@ internal class LocalWorkflows : SimplePersistentStateComponent<WorkflowState>(Wo
 
 @Service(Service.Level.PROJECT)
 internal class PromptScheduler(private val project: Project, private val scope: CoroutineScope) {
+    private val running = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val active = mutableMapOf<String, String>()
     private var started = false
     private var openedAt = 0L
@@ -167,10 +203,62 @@ internal class PromptScheduler(private val project: Project, private val scope: 
         pending.forEach { launchTask(it, false) }
     }
 
+    private fun dispatchFixed(job: ScheduledPrompt, request: FixedRequest, manual: Boolean): Boolean {
+        val store = service<LocalWorkflows>()
+        if (!running.add(job.name)) return false
+        val pending = job.copy(last = "Checking")
+        var claimed = false
+        store.update(project) { options ->
+            if (!options.scheduling || job !in options.jobs) options else {
+                claimed = true
+                options.copy(jobs = options.jobs.map { if (it == job) pending else it })
+            }
+        }
+        if (!claimed) {
+            running.remove(job.name)
+            return false
+        }
+        scope.launch(Dispatchers.IO) {
+            var status = "Blocked"
+            try {
+                fun verify() {
+                    check(!project.isDisposed && TrustedProjects.isProjectTrusted(project) && WorkflowTool.unmanaged())
+                    val settings = project.service<ProxyAISettingsService>()
+                    check(request.permitted(store.forProject(project), pending, project.locationHash,
+                        CredentialsStore.getCredential(request.credential)) { settings.permissionFor("Workflow", it) })
+                    check(CredentialsStore.bindingId(request.app.credential) == request.app.binding)
+                }
+                verify()
+                status = "Delivery unknown"
+                withTimeoutOrNull(30000) {
+                    IntegrationReader.namedRequest(request.app, request.args(), ::verify)
+                    status = "Completed"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Delivery cannot be inferred after an interrupted request.
+            } finally {
+                running.remove(job.name)
+                if (!project.isDisposed) store.update(project) { options ->
+                    options.copy(jobs = options.jobs.map {
+                        if (it != pending) it else it.copy(last = status, missed = when {
+                            status == "Blocked" && !manual -> it.missed + 1
+                            status == "Completed" && manual -> (it.missed - 1).coerceAtLeast(0)
+                            else -> it.missed
+                        })
+                    })
+                }
+            }
+        }
+        return true
+    }
+
     fun launchTask(task: ScheduledPrompt, manual: Boolean): Boolean {
         val store = service<LocalWorkflows>()
         val current = store.forProject(project)
         if (!current.scheduling || task !in current.jobs || !task.enabled || project.isDisposed) return false
+        task.fixed?.let { return dispatchFixed(task, it, manual) }
         val launched = try {
             val busy = active[task.name]?.let { project.service<AgentService>().isSessionRunning(it) } == true
             if (busy || !TrustedProjects.isProjectTrusted(project) ||

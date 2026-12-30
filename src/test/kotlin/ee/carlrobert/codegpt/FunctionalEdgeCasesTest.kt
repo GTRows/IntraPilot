@@ -2501,6 +2501,36 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
+    fun testFixedScheduleBindsRequestProjectCredentialAndCadence() {
+        val app = NamedApp("tracker", "https://tracker.example.invalid/base", "opaque", "binding", true)
+        val fixed = ee.carlrobert.codegpt.integrations.FixedRequest(java.util.UUID.randomUUID().toString(), app,
+            "post", "issues", """{"page":"2"}""", """{"hours":8}""")
+        val job = ScheduledPrompt("Daily", "0 23 * * *", "", "", "UTC", 100, fixed = fixed)
+        val digest = fixed.approval("project", job)
+        fun allowed(candidate: ScheduledPrompt = job, installed: NamedApp = app, projectId: String = "project",
+                    decision: ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision =
+                        ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.NONE) =
+            requireNotNull(candidate.fixed).permitted(WorkflowOptions(scheduling = true,
+                apps = listOf(installed), jobs = listOf(candidate)), candidate, projectId, digest) { decision }
+        assertTrue(allowed())
+        assertTrue(allowed(job.copy(next = 200, last = "Checking")))
+        assertFalse(allowed(projectId = "other"))
+        assertFalse(allowed(installed = app.copy(binding = "changed")))
+        assertFalse(allowed(installed = app.copy(enabled = false)))
+        assertFalse(allowed(job.copy(cron = "0 10 * * *")))
+        assertFalse(allowed(job.copy(enabled = false)))
+        assertFalse(allowed(decision = ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.ASK))
+        assertFalse(allowed(decision = ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.DENY))
+        for (changed in listOf(fixed.copy(query = ""), fixed.copy(path = "other"),
+            fixed.copy(body = """{"hours":7}"""), fixed.copy(app = app.copy(update = true), method = "patch"))) {
+            assertFalse(allowed(job.copy(fixed = changed), changed.app))
+        }
+        val missed = requireNotNull(job.advance(161))
+        assertFalse(missed.second)
+        assertEquals(1, missed.first.missed)
+        assertEquals(fixed, missed.first.fixed)
+    }
+
     fun testAppOAuthRejectsWrongIssuerCallbackReplayAndInvalidTokens() {
         val service = ee.carlrobert.codegpt.integrations.AppAuthorization(
             "https://issuer.example.invalid/token", "example", "issues read")

@@ -28,6 +28,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     private val scheduling = JCheckBox("Run scheduled prompts while this project is open")
     private val apps = DefaultListModel<NamedApp>()
     private val jobs = DefaultListModel<ScheduledPrompt>()
+    private val reviewed = mutableSetOf<String>()
     private val tokens = mutableMapOf<String, CharArray>()
     private var initial = WorkflowOptions()
 
@@ -64,7 +65,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             .addComponent(JLabel("Commands can access files and networks outside approved apps."))
             .addSeparator()
             .addComponent(JLabel("Approved apps", PilotIcon.CATEGORY, SwingConstants.LEADING))
-            .addComponent(JLabel("Private HTTPS APIs. Confirm each request. Managed policies apply."))
+            .addComponent(JLabel("Private HTTPS APIs. Agent requests need review. Managed policies apply."))
             .addComponent(JBScrollPane(services).apply { preferredSize = JBUI.size(460, 100) })
             .addComponent(bar(button("Add app") { editApp(-1) },
                 button("Edit") { if (services.selectedIndex >= 0) editApp(services.selectedIndex) },
@@ -72,17 +73,20 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
                     tokens.remove(apps.remove(services.selectedIndex).id)?.fill(' ')
                 } }))
             .addSeparator()
-            .addComponent(JLabel("Scheduled prompts", PilotIcon.HISTORY, SwingConstants.LEADING))
+            .addComponent(JLabel("Scheduled prompts and fixed requests", PilotIcon.HISTORY, SwingConstants.LEADING))
             .addComponent(scheduling)
-            .addComponent(JLabel("Missed runs wait for you. Run now starts one new turn."))
+            .addComponent(JLabel("Missed runs wait for you. Fixed API requests run exactly as approved."))
             .addComponent(JBScrollPane(tasks).apply { preferredSize = JBUI.size(460, 120) })
             .addComponent(bar(button("Add schedule") { editJob(-1) },
-                button("Edit") { if (tasks.selectedIndex >= 0) editJob(tasks.selectedIndex) },
+                button("Fixed API") { editFixed(-1) },
+                button("Edit") { if (tasks.selectedIndex >= 0) {
+                    if (tasks.selectedValue.fixed == null) editJob(tasks.selectedIndex) else editFixed(tasks.selectedIndex)
+                } },
                 button("Remove") { if (tasks.selectedIndex >= 0) jobs.remove(tasks.selectedIndex) },
                 button("Run now") {
                     val job = tasks.selectedValue ?: return@button
                     if (isModified()) Messages.showInfoMessage(project, "Apply changes first.", displayName)
-                    else if (Messages.showYesNoDialog(project, "Run the selected prompt once?", "Run Now",
+                    else if (Messages.showYesNoDialog(project, "Run the selected job once?", "Run Now",
                             Messages.getQuestionIcon()) == Messages.YES) {
                         if (!project.service<PromptScheduler>().launchTask(job, true))
                             Messages.showInfoMessage(project, "Check project trust, model, schedule and active runs.", displayName)
@@ -203,6 +207,51 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         password.text = ""
     }
 
+    private fun editFixed(index: Int) {
+        val available = apps.items().filter { it.enabled && it.binding.isNotBlank() && it.id !in tokens }
+        if (available.isEmpty() || !WorkflowTool.unmanaged()) {
+            Messages.showInfoMessage(project, "Apply an enabled app first. Managed connections are excluded.", displayName)
+            return
+        }
+        val old = if (index < 0) null else jobs[index]
+        val previous = old?.fixed
+        val app = JComboBox(available.toTypedArray())
+        if (previous != null) app.selectedItem = available.find { it.id == previous.app.id }
+        val method = JComboBox(arrayOf("GET", "POST", "PUT", "PATCH"))
+        method.selectedItem = previous?.method?.uppercase() ?: "GET"
+        val path = JTextField(previous?.path.orEmpty(), 36)
+        val query = JTextField(previous?.query.orEmpty())
+        val body = JTextArea(previous?.body.orEmpty(), 6, 36)
+        val name = JTextField(old?.name.orEmpty())
+        val cron = JTextField(old?.cron ?: "0 23 * * *")
+        val enabled = JCheckBox("Enabled", old?.enabled ?: true)
+        val now = ZonedDateTime.now()
+        val panel = FormBuilder.createFormBuilder().addLabeledComponent("Name", name)
+            .addLabeledComponent("Cron in " + now.zone, cron).addLabeledComponent("Approved app", app)
+            .addLabeledComponent("Method", method).addLabeledComponent("Relative path", path)
+            .addLabeledComponent("Query JSON", query).addLabeledComponent("Body JSON", JBScrollPane(body))
+            .addComponent(JLabel("Saved locally without substitutions. Do not include secrets.")).addComponent(enabled).panel
+        dialog("Fixed API Schedule", panel) {
+            val fixed = FixedRequest(UUID.randomUUID().toString(), app.selectedItem as NamedApp,
+                method.selectedItem.toString().lowercase(), path.text, query.text, body.text)
+            val job = ScheduledPrompt(name.text.trim(), cron.text.trim(), "", "", now.zone.id,
+                CronRule(cron.text.trim()).next(ZonedDateTime.now(now.zone)), old?.missed ?: 0, enabled.isSelected, fixed = fixed)
+            job.validate()
+            require((index >= 0 || jobs.size() < 50) && (0 until jobs.size()).none { it != index && jobs[it].name == job.name })
+            val message = JTextArea(job.name + "\n" + job.cron + "  " + job.zone +
+                "\nRuns without further approval while open. No model receives the response.\n\n" + fixed.preview(),
+                14, 54).apply { isEditable = false; lineWrap = true; caretPosition = 0 }
+            val approved = object : DialogWrapper(project) {
+                init { title = "Approve Recurring Request"; setOKButtonText("Approve Schedule"); init() }
+                override fun createCenterPanel() = JBScrollPane(message)
+            }.showAndGet()
+            if (approved) {
+                reviewed.add(fixed.id)
+                if (index == -1) jobs.addElement(job) else jobs.set(index, job)
+            }
+        }
+    }
+
     private fun editJob(index: Int) {
         val old = if (index >= 0) jobs[index] else null
         val name = JTextField(old?.name.orEmpty(), 35)
@@ -240,12 +289,22 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             CredentialsStore.setCredential(app.credential, String(secret))
             app.copy(binding = CredentialsStore.bindingId(app.credential) ?: throw ConfigurationException("Token unavailable."))
         }
+        jobs.items().forEach { job ->
+            val request = job.fixed ?: return@forEach
+            if (request.id in reviewed) {
+                if (request.app !in approved) throw ConfigurationException("Review the changed app schedule again.")
+                CredentialsStore.setCredential(request.credential, request.approval(project.locationHash, job))
+            }
+        }
         store.update(project) {
             if (it != current) throw ConfigurationException("Workflow state changed. Reset to reload it.")
             WorkflowOptions(terminal.isSelected, scheduling.isSelected, approved, jobs.items(), ide.isSelected,
                 worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int, writers.isSelected)
         }
         if (!terminal.isSelected || !background.isSelected) project.getServiceIfCreated(TerminalJobs::class.java)?.stopAll()
+        current.jobs.mapNotNull { it.fixed }.filter { request -> jobs.items().none { it.fixed == request } }.forEach {
+            CredentialsStore.setCredential(it.credential, null)
+        }
         current.apps.filter { previous -> approved.none { it.id == previous.id } }.forEach {
             CredentialsStore.setCredential(it.credential, null)
         }
@@ -272,5 +331,6 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     override fun disposeUIResources() {
         tokens.values.forEach { it.fill(' ') }
         tokens.clear()
+        reviewed.clear()
     }
 }
