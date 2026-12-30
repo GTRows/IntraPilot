@@ -10,6 +10,7 @@ import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.ui.PilotIcon
 import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.integrations.GitWorktrees
@@ -40,15 +41,39 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
                            val running: Boolean, val details: String) {
         override fun toString() = title
     }
-    private val list = JBList<Row>()
-    private val summary = JBTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
+    private val list = JBList<Row>().apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(list: JList<*>?, value: Any?, index: Int,
+                                                      selected: Boolean, focus: Boolean): java.awt.Component {
+                super.getListCellRendererComponent(list, value, index, selected, focus)
+                icon = if ((value as? Row)?.running == true) PilotIcon.RUN else PilotIcon.CHAT
+                border = JBUI.Borders.empty(9, 10)
+                return this
+            }
+        }
+    }
+    private val heading = JLabel().apply {
+        font = font.deriveFont(java.awt.Font.BOLD, font.size2D + 2f)
+        border = JBUI.Borders.empty(6, 8)
+        icon = PilotIcon.AGENT
+        putClientProperty("html.disable", true)
+    }
+    private val summary = JBTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        font = UIManager.getFont("Label.font")
+        border = JBUI.Borders.empty(12)
+    }
     private val draft = JBTextArea(4, 30).apply { lineWrap = true; wrapStyleWord = true }
     private val status = JLabel("Select an open chat to review progress or send a follow-up.")
-    private val launch = JButton("New worktree tasks")
+    private val launch = JButton("New worktree tasks", PilotIcon.NEW)
     private val timer = Timer(1000) { refresh() }
 
     init {
         title = "Task center"
+        setOKButtonText("Close")
         setModal(false)
         init()
         list.addListSelectionListener { if (!it.valueIsAdjusting) details() }
@@ -59,6 +84,7 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
 
     private fun trusted(project: Project) = !project.isDisposed && TrustedProjects.isProjectTrusted(project)
     private fun details() {
+        heading.text = list.selectedValue?.panel?.getAgentSession()?.displayName?.ifBlank { "New task" } ?: "Select a task"
         val body = list.selectedValue?.details ?: "No open tasks"
         if (body != summary.text) { summary.text = body; summary.caretPosition = 0 }
     }
@@ -82,9 +108,12 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
                 val title = session.displayName.ifBlank { "New task" }
                 val state = if (running) "Running" else if (pending > 0) "Queued" else "Idle"
                 Row(project, panel, "$state   " + project.name + " / $title", running,
-                    "$title\n" + project.basePath + "\n" + session.mode + "    $state    $pending queued\n\n" +
-                        session.taskGoal.orEmpty() + "\n" + session.verification + "\n\n" +
-                        jobs.joinToString("\n") + "\n\n" + session.compactReason)
+                    listOfNotNull(project.name + "    /    " + session.mode + "    /    $state    /    $pending queued",
+                        session.taskGoal?.takeIf { it.isNotBlank() }?.let { "Goal\n$it" },
+                        session.verification.takeIf { it.isNotBlank() },
+                        jobs.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "Background commands\n"),
+                        session.compactReason.takeUnless { it == "No compaction in this tab." },
+                        "Workspace\n" + project.basePath).joinToString("\n\n"))
             }
         }
         if (rows != (0 until list.model.size).map { list.model.getElementAt(it) }) {
@@ -101,21 +130,22 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
 
     override fun createCenterPanel(): JComponent {
         val right = JPanel(BorderLayout(0, 8))
+        right.add(heading, BorderLayout.NORTH)
         right.add(JBScrollPane(summary))
         right.add(JPanel(BorderLayout()).apply {
             add(JLabel("Follow-up for the selected chat"), BorderLayout.NORTH)
             add(JBScrollPane(draft))
             add(JPanel(FlowLayout(FlowLayout.TRAILING)).apply {
-                add(JButton("Open").apply { addActionListener { active {
+                add(JButton("Open", PilotIcon.WINDOW).apply { addActionListener { active {
                     it.project.service<AgentToolWindowContentManager>().focusTask(it.panel)
                 } } })
-                add(JButton("Commands").apply { addActionListener { active {
+                add(JButton("Commands", PilotIcon.RUN).apply { addActionListener { active {
                     TerminalMonitor(it.project, it.panel.getSessionId()).show()
                 } } })
-                add(JButton("Stop").apply { addActionListener { active {
+                add(JButton("Stop", PilotIcon.STOP).apply { addActionListener { active {
                     if (it.running) it.project.service<AgentService>().cancelCurrentRun(it.panel.getSessionId())
                 } } })
-                add(JButton("Send").apply { addActionListener { active {
+                add(JButton("Send", PilotIcon.SEND).apply { addActionListener { active {
                     val message = draft.text.trim()
                     if (message.isNotEmpty() && !it.panel.getAgentSession().scheduled && JOptionPane.showConfirmDialog(
                             this, "Send to " + it.title + "?", "Follow-up", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
@@ -133,7 +163,7 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
         return JPanel(BorderLayout(8, 8)).apply {
             preferredSize = JBUI.size(880, 520)
             add(JPanel(BorderLayout()).apply {
-                add(JLabel("Open chats and worktrees"))
+                add(JLabel("Open chats and worktrees", PilotIcon.TASKS, SwingConstants.LEADING))
                 add(launch, BorderLayout.EAST)
             }, BorderLayout.NORTH)
             add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JBScrollPane(list), right).apply {

@@ -373,7 +373,7 @@ class AgentToolWindowTabPanel(
         val extras = row().apply {
             isVisible = false
             add(ActionLink("Context") { inspectContext() }.symbol(AllIcons.Actions.DependencyAnalyzer))
-            add(ActionLink("Tasks") { TaskCenter(project, backgroundScope).show() }.symbol(AllIcons.Actions.ListFiles))
+            add(ActionLink("Task center") { TaskCenter(project, backgroundScope).show() }.symbol(AllIcons.Actions.ListFiles))
             add(ActionLink("Monitor") { showMonitor() }.symbol(AllIcons.General.InspectionsEye))
             add(compactLink.symbol(AllIcons.Actions.GC))
             if (agentSession.mode == AgentRunMode.BUILD) {

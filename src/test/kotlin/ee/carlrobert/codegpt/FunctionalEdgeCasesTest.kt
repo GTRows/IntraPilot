@@ -870,7 +870,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertFalse(secondary.isVisible)
             more.doClick(0)
             assertTrue(secondary.isVisible)
-            for (name in listOf("Workspace", "Branch", "Tasks", "Compact")) {
+            for (name in listOf("Workspace", "Branch", "Tasks", "Task center", "Compact")) {
                 assertNotNull(name, links.single { it.text == name }.icon)
                 val row = links.single { it.text == name }.parent
                 row.setSize(290, 1)
@@ -2521,6 +2521,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         repeat(2) {
             cycle.changed()
             assertEquals("Workflow", cycle.retry()?.tool)
+            assertNull(cycle.retry())
             assertFalse(cycle.start(test.copy(job = "Other")))
             assertTrue(cycle.start(test))
             cycle.record(1)
@@ -2548,6 +2549,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val steps = chain.steps("""[{"action":"get","app":"issues","path":"tickets"},{"action":"post","app":"time","path":"log/{{/items/0/id}}","body":{"title":"{{/items/0/title}}"}}]""")
         val next = chain.expand(steps.last(), "Untrusted response data:\n" + """{"items":[{"id":3,"title":"A\"B"}]}""")
         assertEquals("log/3", next.path)
+        val more = chain.steps("""[{"action":"get","app":"a","path":"one"},{"action":"get","app":"a","path":"{{/id}}/file/{{/id}}"}]""")
+        assertEquals("3/file/3", chain.expand(more.last(), "Untrusted response data:\n" + """{"id":3}""").path)
+        val mixed = chain.steps("""[{"action":"get","app":"a","path":"one"},{"action":"get","app":"a","path":"file-{{/id}}"}]""")
+        assertTrue(runCatching { chain.expand(mixed.last(), "Untrusted response data:\n" + """{"id":3}""") }.isFailure)
         assertEquals("""{"title":"A\"B"}""", next.body)
         for (id in listOf("a/b", "..", "a?token=x")) {
             assertTrue(runCatching { chain.expand(steps.last(), "Untrusted response data:\n" +

@@ -35,6 +35,7 @@ internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
     private var attempts = 0
     private var revision = 0
     private var lastAttempt = -1
+    private var offered = -1
     private var blocked = false
     var status = ""
         private set
@@ -66,7 +67,8 @@ internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
 
     fun retry(): Message.Tool.Call? {
         val args = pending ?: return null
-        if (blocked || revision == lastAttempt || attempts >= 3 || !status.startsWith("Verification failed")) return null
+        if (offered == revision || blocked || revision == lastAttempt || attempts >= 3 || !status.startsWith("Verification failed")) return null
+        offered = revision
         return Message.Tool.Call("verify_" + UUID.randomUUID().toString().take(12), "Workflow",
             Json.encodeToString(WorkflowTool.Args.serializer(), args), ResponseMetaInfo.Empty)
     }

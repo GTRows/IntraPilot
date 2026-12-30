@@ -51,8 +51,15 @@ internal object AppChain {
             }
         }
         fun part(key: String) = step.get(key)?.let { replace(it, 0).toString() }.orEmpty()
-        return WorkflowTool.Args(step.path("action").asText(), step.path("app").asText(),
-            step.path("path").asText().split('/').joinToString("/") { value(it, true) },
+        val path = step.path("path").asText()
+        val expanded = reference.replace(path) { match ->
+            val start = match.range.first
+            val next = match.range.last + 1
+            require((start == 0 || path[start - 1] == '/') && (next == path.length || path[next] == '/'))
+            value(match.value, true)
+        }
+        require("{{" !in expanded && "}}" !in expanded)
+        return WorkflowTool.Args(step.path("action").asText(), step.path("app").asText(), expanded,
             body = part("body"), query = part("query"))
     }
 }
