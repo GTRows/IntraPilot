@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- List the project root with a dot path and match directory globs against relative paths. Listings and file globs work during IDE indexing. Protected metadata stays excluded.
+- Distinguish missing, ignored and protected files in Read cards. Mark unsuccessful searches and reads as failed.
+
 ## [0.6.0] - 2026-12-30
 
 - Honor explicit tool-free requests in ordinary Build questions. Keep supplied context available and reject attempts to run tools on these turns.

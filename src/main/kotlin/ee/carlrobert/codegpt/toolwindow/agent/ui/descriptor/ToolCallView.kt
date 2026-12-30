@@ -17,6 +17,7 @@ import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.components.BorderLayoutPanel
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
+import ee.carlrobert.codegpt.agent.tools.ReadTool
 import ee.carlrobert.codegpt.agent.tools.AskUserQuestionTool
 import ee.carlrobert.codegpt.agent.tools.LoadSkillTool
 import java.awt.BorderLayout
@@ -46,7 +47,9 @@ class ToolCallView(
     }
 
     fun complete(success: Boolean, result: Any?) {
-        headerPanel.updateCompletionStatus(success, result)
+        val completed = success && result !is ReadTool.Result.Error &&
+            (result !is IntelliJSearchTool.Result || result.status == IntelliJSearchTool.Status.COMPLETE)
+        headerPanel.updateCompletionStatus(completed, result)
         when (result) {
             is AskUserQuestionTool.Result.Success -> {
                 val compactLines = result.answers.entries.map { (k, v) -> "$k: $v" }

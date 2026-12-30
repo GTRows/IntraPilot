@@ -60,6 +60,9 @@ class IntelliJSearchTool(
     name = NAME,
     description = """
         Search the current project. Use mode 'names' (default) for file, class, and symbol names.
+        For the workspace root use pattern "*" and mode "list" without a path. To list a directory use
+        mode "list", pattern "*" and its path. Use mode "glob" for file patterns such as src/**/*.kt.
+        Do not search or read protected metadata (.intrapilot, .proxyai, .ai, .idea, .git). Use supplied guidance.
         Use mode 'text' for literal text in project documents, such as routes and error messages.
         Use mode 'callers' with an exact Java method name to find IntelliJ-resolved references and their enclosing methods.
         Use 'usages' or 'implementations' with a qualified Java class (package.Type) or package.Type#method.
@@ -82,13 +85,14 @@ class IntelliJSearchTool(
 
         internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
             // A map waits for smart mode and then resolves symbols in the same bounded read.
-            indexing && args.mode.lowercase() !in setOf("map", "callers", "implementations", "usages", "impact") -> 1500L
+            indexing && args.mode.lowercase() !in setOf("list", "glob", "map", "callers", "implementations", "usages", "impact") -> 1500L
             args.scope.equals("file", true) || args.mode.equals("list", true) -> 5000L
             args.path != null || args.scope.equals("directory", true) -> 10000L
             args.mode.lowercase() in setOf("text", "glob", "regex", "impact", "callers", "usages", "implementations") -> 15000L
             else -> 8000L
         }
 
+        internal const val PROTECTED_SCOPE = "Protected project metadata. Do not retry with another pattern or Read. Use supplied guidance and continue with accessible files."
         internal const val TIMEOUT_MESSAGE = "Search timed out. Match count unknown. Narrow the scope or use Read on a known file. Do not repeat the same search."
         const val MAX_CONTEXT_CHARS = 200
         const val MAX_OUTPUT_LINES = 100
@@ -234,14 +238,44 @@ class IntelliJSearchTool(
         currentCoroutineContext().ensureActive()
         args.validationError()?.let { return failedSearch(it) }
         val mode = args.mode.lowercase()
+        val directory = args.scope?.lowercase() !in setOf("file", "module")
+        val path = args.path?.takeUnless { directory && mode in setOf("names", "list", "glob") && it in setOf(".", "./", ".\\") }
+        val scope = if (path == null && args.path != null) "project" else args.scope
+        val wildcard = args.pattern.any { it == '*' || it == '?' }
+        val effective = when {
+            mode == "names" && args.pattern == "*" && directory -> "list"
+            mode == "names" && wildcard && args.pattern.any { it == '/' || it == '\\' } -> "glob"
+            else -> mode
+        }
+        val lookup = args.copy(mode = effective, path = path, scope = scope)
+        if (path != null && ProjectFileAccess.protectedSegment(path)) return createDeniedResult(args, PROTECTED_SCOPE)
+        if (effective != "glob") return executeLookup(lookup)
+        val pattern = args.pattern.replace('\\', '/').removePrefix("./")
+        val parts = pattern.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." || ':' in it })
+            return failedSearch("Use a relative glob without traversal or empty segments.")
+        if (ProjectFileAccess.protectedSegment(pattern)) return createDeniedResult(args, PROTECTED_SCOPE)
+        if (parts.size == 1) return executeLookup(lookup.copy(pattern = pattern))
+        if (!directory) return failedSearch("Use a relative glob in a directory or project scope.")
+        // Start at the literal directory prefix. Never fall back to a wider scope if it is missing.
+        val prefix = parts.dropLast(1).takeWhile { '*' !in it && '?' !in it }.joinToString("/")
+        val folder = when {
+            prefix.isEmpty() -> path
+            path == null -> prefix
+            else -> path.trimEnd('/', '\\') + "/" + prefix
+        }
+        return executeLookup(lookup.copy(pattern = pattern, path = folder,
+            scope = if (folder == null) scope else "directory"), globBase = path)
+    }
+
+    private suspend fun executeLookup(args: Args, globBase: String? = args.path): Result {
+        val mode = args.mode.lowercase()
         val maxResults = (args.limit ?: 10).coerceIn(1, 50)
         val budget = budgetMillis(args, com.intellij.openapi.project.DumbService.isDumb(project))
         val window = if (mode in setOf("text", "glob", "regex")) ScanWindow(System.nanoTime(), budget) else null
         val first = try {
             withTimeout(budget) {
-                if (window != null) scan(args, maxResults, window)
-                else if (mode == "names" && args.pattern == "*" && args.path != null && args.scope.equals("directory", true))
-                    search(args, "list", maxResults)
+                if (window != null) scan(args, maxResults, window, globBase)
                 else search(args, mode, maxResults)
             }
         } catch (_: TimeoutCancellationException) {
@@ -252,8 +286,11 @@ class IntelliJSearchTool(
             throw cancelled
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled
-        } catch (_: Exception) {
-            return failedSearch("Check the search pattern and project scope.")
+        } catch (e: Exception) {
+            return failedSearch(ProjectFileAccess.exclusion(e.message.orEmpty()) ?: when {
+                e.message == "Parent directory must exist" -> "Path not found. List the parent directory to verify the relative path."
+                else -> "Check the search pattern and project scope."
+            })
         } ?: return failedSearch("Check the project path and the file or directory scope.")
 
         if (first.timedOut() && first.matches.isEmpty() && window != null) {
@@ -340,14 +377,14 @@ class IntelliJSearchTool(
 
     private data class Step(val result: Result, val page: ScanWindow.Page? = null)
 
-    internal suspend fun scan(args: Args, maxResults: Int, window: ScanWindow): Result? {
+    internal suspend fun scan(args: Args, maxResults: Int, window: ScanWindow, globBase: String? = args.path): Result? {
         require(window.revision == null && maxResults in 1..50)
         val mode = args.mode.lowercase()
         val generation = ee.carlrobert.codegpt.agent.searchRevision(project)
         window.revision = generation
         while (true) {
             currentCoroutineContext().ensureActive()
-            val step = searchPage(args, mode, maxResults, window) ?: return null
+            val step = searchPage(args, mode, maxResults, window, globBase) ?: return null
             val page = step.page
             val result = step.result
             window.passes++
@@ -380,7 +417,7 @@ class IntelliJSearchTool(
     private suspend fun search(args: Args, mode: String, limit: Int): Result? =
         searchPage(args, mode, limit, null)?.result
 
-    private suspend fun searchPage(args: Args, mode: String, limit: Int, window: ScanWindow?): Step? = withContext(Dispatchers.IO) {
+    private suspend fun searchPage(args: Args, mode: String, limit: Int, window: ScanWindow?, globBase: String? = args.path): Step? = withContext(Dispatchers.IO) {
         val target = args.path?.let { resolvePath(it) }
         if (args.path != null && target == null) return@withContext null
         if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
@@ -418,7 +455,7 @@ class IntelliJSearchTool(
                 }
                 "list" -> listItems(args, target, limit, check) to ""
                 "glob", "regex", "text" -> searchText(args, target, scope, limit, check, limits = limits,
-                    page = page, prior = window?.hits.orEmpty()) to ""
+                    page = page, prior = window?.hits.orEmpty(), globBase = globBase) to ""
                 "usages", "implementations" -> findRelated(args, scope, limit, check) to ""
                 "callers" -> findMethodCallers(args, scope, limit, check) to ""
                 else -> searchEverywhere(args, scope, limit, check) to ""
@@ -451,7 +488,9 @@ class IntelliJSearchTool(
                 output.truncate(MAX_OUTPUT_CHARS), coverage = coverage, evidence = evidence,
                 resolution = resolution, limits = limits.toList(),
                 displayClipped = output.length > MAX_OUTPUT_CHARS || output.count { it == '\n' } >= MAX_OUTPUT_LINES), page)
-        }.inSmartMode(project).expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
+        }.let { action ->
+            if (mode == "list" || mode == "glob") action else action.inSmartMode(project)
+        }.expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
         suspendCancellableCoroutine<Step> { continuation ->
             continuation.invokeOnCancellation { promise.cancel(true) }
             promise.onSuccess { continuation.resume(it) }
@@ -521,10 +560,10 @@ class IntelliJSearchTool(
         val index = ProjectFileIndex.getInstance(project)
         val children = folder.children
         require(children.size <= 20_000)
-        return children.asSequence().onEach { checkCancelled() }
-            .filter { index.isInContent(it) && visible(it) &&
-                matchesFileType(it, args.fileType) && runCatching { access.resolve(it.path) }.isSuccess }
-            .sortedBy { it.name }.drop(args.offset).take(limit)
+        return children.asSequence().sortedBy { it.name }.onEach { checkCancelled() }
+            .filter { matchesFileType(it, args.fileType) && index.isInContent(it) && visible(it) &&
+                runCatching { access.resolve(it.path) }.isSuccess }
+            .drop(args.offset).take(limit)
             .map { SearchMatch(it.path, null, null, it.name, if (it.isDirectory) "directory" else "file") }.toList()
     }
 
@@ -570,6 +609,40 @@ class IntelliJSearchTool(
         }
     }
 
+    private class FileGlob(pattern: String, private val sensitive: Boolean) {
+        private val parts = pattern.split('/')
+        val directChildren = parts.size > 1 && parts.last() != "**" &&
+            parts.dropLast(1).none { '*' in it || '?' in it }
+
+        fun matches(path: String): Boolean {
+            if (parts.size == 1) return segment(parts[0], path)
+            val names = path.split('/')
+            return wildcard(parts.size, names.size, { parts[it] == "**" }) { p, n -> segment(parts[p], names[n]) }
+        }
+
+        private fun segment(mask: String, name: String) =
+            wildcard(mask.length, name.length, { mask[it] == '*' }) { p, n ->
+                mask[p] == '?' || mask[p].equals(name[n], ignoreCase = !sensitive)
+            }
+
+        private inline fun wildcard(size: Int, length: Int, star: (Int) -> Boolean, accept: (Int, Int) -> Boolean): Boolean {
+            var p = 0
+            var n = 0
+            var retry = -1
+            var next = 0
+            while (n < length) {
+                when {
+                    p < size && star(p) -> { retry = ++p; next = n }
+                    p < size && accept(p, n) -> { p++; n++ }
+                    retry >= 0 -> { p = retry; n = ++next }
+                    else -> return false
+                }
+            }
+            while (p < size && star(p)) p++
+            return p == size
+        }
+    }
+
     private fun searchText(
         args: Args,
         target: VirtualFile?,
@@ -579,7 +652,8 @@ class IntelliJSearchTool(
         indexedOnly: Boolean = false,
         limits: MutableSet<Limit> = linkedSetOf(),
         page: ScanWindow.Page? = null,
-        prior: List<SearchMatch> = emptyList()
+        prior: List<SearchMatch> = emptyList(),
+        globBase: String? = args.path
     ): List<SearchMatch> {
         val access = ProjectFileAccess(project.basePath)
         val visible = project.service<ProxyAISettingsService>().searchVisibility()
@@ -588,13 +662,10 @@ class IntelliJSearchTool(
 
         if (args.mode.equals("text", true) && args.pattern.any { it == '\n' || it == '\r' }) limits += Limit.UNSUPPORTED
         val flags = if (args.caseSensitive == true) emptySet() else setOf(RegexOption.IGNORE_CASE)
-        val glob = if (args.mode.equals("glob", true)) Regex(args.pattern.map {
-            when (it) {
-                '*' -> ".*"
-                '?' -> "."
-                else -> Regex.escape(it.toString())
-            }
-        }.joinToString(""), flags) else null
+        val glob = if (args.mode.equals("glob", true)) FileGlob(args.pattern, args.caseSensitive == true) else null
+        val base = if (glob != null && '/' in args.pattern)
+            (globBase?.let { access.resolve(it).toString() } ?: requireNotNull(project.basePath)).replace('\\', '/').trimEnd('/') + "/"
+        else null
         val regex = if (args.mode.equals("regex", true)) Regex(args.pattern, flags) else null
         fun visit(file: VirtualFile): Boolean {
             checkCancelled()
@@ -604,7 +675,11 @@ class IntelliJSearchTool(
 
             if (page != null && !page.accept(file)) return !page.paused
             if (glob != null) {
-                if (glob.matches(GuardedLine(file.name, checkCancelled))) {
+                val candidate = if (base == null) file.name else {
+                    if (!file.path.startsWith(base, ignoreCase = !com.intellij.openapi.util.SystemInfo.isFileSystemCaseSensitive)) return true
+                    file.path.substring(base.length)
+                }
+                if (glob.matches(candidate)) {
                     if (runCatching { access.resolve(file.path) }.isSuccess)
                         matches.add(SearchMatch(file.path, null, null, file.name, null))
                     else limits += Limit.DOCUMENT
@@ -703,6 +778,9 @@ class IntelliJSearchTool(
             return visit(file)
         }
         when {
+            glob != null && target?.isDirectory == true && glob.directChildren -> {
+                for (child in target.children) if (!remaining(child)) break
+            }
             target == null -> index.iterateContent(::remaining)
             target.isDirectory -> index.iterateContentUnderDirectory(target, ::remaining)
             else -> visit(target)
@@ -986,7 +1064,8 @@ class IntelliJSearchTool(
             Status.TIMED_OUT -> return if (result.matches.isEmpty() && result.coverage != Coverage.PARTIAL) TIMEOUT_MESSAGE
                 else result.output.truncate(MAX_OUTPUT_CHARS).truncateToolResult()
             Status.FAILED -> return result.output.truncateToolResult()
-            Status.DENIED -> return "Search denied. No results were obtained. Respect the current permissions."
+            Status.DENIED -> return if (result.output == PROTECTED_SCOPE) "Search denied. $PROTECTED_SCOPE"
+                else "Search denied. No results were obtained. Respect the current permissions."
             Status.COMPLETE -> Unit
         }
         val raw = result.output

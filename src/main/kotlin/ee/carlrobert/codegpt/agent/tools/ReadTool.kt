@@ -132,7 +132,10 @@ class ReadTool(
         return try {
             currentCoroutineContext().ensureActive()
             val access = ProjectFileAccess(project.basePath)
-            val path = access.resolve(args.filePath)
+            val requested = args.filePath
+            val relative = requested.removePrefix("./")
+            val path = access.resolve(if (relative != requested && relative.isNotEmpty() &&
+                relative.none { it == ':' || it == '\\' } && !relative.startsWith('/')) relative else requested)
             val resolvedPath = path.toRealPath().toString()
             val decision = settingsService.evaluateToolPermission(this, args.filePath, resolvedPath)
             if (decision == ToolPermissionPolicy.Decision.DENY) {
@@ -212,8 +215,9 @@ class ReadTool(
                     "Read supports text files up to 16 MiB. Ask for a selected excerpt instead of retrying."
                 message == "Read permission changed" -> "Read permission changed. Do not retry."
                 message.startsWith("File changed") -> "File changed while reading. Verify the editor and request the range again."
-                message == "Parent directory must exist" || e is java.nio.file.NoSuchFileException ->
-                    "File not found. Check the project-relative name with a file search."
+                e is java.nio.file.AccessDeniedException -> "File access denied by the local filesystem. Do not retry."
+                message == "File does not exist" || message == "Parent directory must exist" || e is java.nio.file.NoSuchFileException ->
+                    "File not found. Use mode=list on the parent directory and Read only a returned file path."
                 else -> "Cannot read this file. Check the local project path, encoding and access permissions."
             }
             Result.Error(args.filePath, reason)

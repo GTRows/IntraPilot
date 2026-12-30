@@ -257,6 +257,24 @@ object ToolCallDescriptorFactory {
         showDialog(dialog, scrollPane, footer)
     }
 
+    private fun readFailure(error: String): String = when {
+        error.startsWith("File not found") -> "File not found"
+        error.startsWith("Path is a directory") -> "Directory, use list"
+        error.startsWith("Protected metadata") || error.startsWith("IDE configuration") -> "Protected path"
+        error.startsWith("Outside the project") -> "Outside project"
+        error.startsWith("The project ignore") -> "Ignored path"
+        error.startsWith("Linked paths") -> "Linked path"
+        error.startsWith("Too little context") -> "Context full"
+        error.startsWith("Read supports text files") -> "File too large"
+        error.startsWith("Cannot decode") -> "Encoding error"
+        error.startsWith("This file is not supported") -> "Unsupported file"
+        error.startsWith("File changed") -> "File changed"
+        error.startsWith("Use column") -> "Invalid range"
+        error.startsWith("Access denied") || error.startsWith("Read permission") ||
+            error.startsWith("File access denied") -> "Access denied"
+        else -> "Read failed"
+    }
+
     private fun createReadDescriptor(
         project: Project,
         args: Any,
@@ -278,7 +296,8 @@ object ToolCallDescriptorFactory {
                 Badge(label, action = { showTextDialog(result.content, "File Content: $fileName") })
             }
 
-            is ReadTool.Result.Error -> Badge("Read blocked", JBColor.RED, result.error)
+            is ReadTool.Result.Error -> Badge(readFailure(result.error), JBColor.RED, result.error,
+                action = { showTextDialog(result.error, "Read: $fileName") })
             else -> null
         }
 
@@ -512,7 +531,8 @@ object ToolCallDescriptorFactory {
                     else if (result.matches.size == 1) "1 lead, partial scan"
                     else result.matches.size.toString() + " leads, partial scan"
                 IntelliJSearchTool.Status.FAILED -> "Search failed"
-                IntelliJSearchTool.Status.DENIED -> "Denied"
+                IntelliJSearchTool.Status.DENIED ->
+                    if (result.output == IntelliJSearchTool.PROTECTED_SCOPE) "Protected path" else "Denied"
                 IntelliJSearchTool.Status.COMPLETE -> when {
                     result.displayClipped -> "${result.matches.size} returned, clipped"
                     result.coverage != IntelliJSearchTool.Coverage.COMPLETE -> "${result.matches.size} returned, ${result.coverage.name.lowercase()} coverage"

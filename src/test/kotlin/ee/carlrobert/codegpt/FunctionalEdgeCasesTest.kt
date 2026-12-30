@@ -5608,6 +5608,82 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         rollback.releaseSession(id)
     }
 
+    fun testDirectoryInventoryAndPathGlobsDuringIndexing() {
+        val root = useSearchContentRoot()
+        val top = addSearchFile(root, "inventory/README.md", "top")
+        val nested = addSearchFile(root, "inventory/sub/guide.md", "nested")
+        addSearchFile(root, "inventory/sub/other.txt", "other")
+        addSearchFile(root, "other-module/README.md", "wrong")
+        addSearchFile(root, ".intrapilot/README.md", "private")
+        val list = IntelliJSearchTool.Args("*", scope = "directory", path = ".", limit = 100, mode = "list")
+        val tree = IntelliJSearchTool.Args("inventory/**", mode = "glob", limit = 50)
+        fun files(args: IntelliJSearchTool.Args): Set<String> {
+            val result = runSearch(args)
+            assertEquals(result.output, IntelliJSearchTool.Status.COMPLETE, result.status)
+            return result.matches.map { it.file }.toSet()
+        }
+        com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+            val direct = files(list)
+            assertTrue(top.parent.path in direct)
+            assertTrue(direct.none { it.endsWith("/.intrapilot") || it == top.path })
+            assertEquals(direct, files(list.copy(mode = "names")))
+            assertEquals(direct, files(list.copy(path = "./")))
+            assertEquals(setOf(top.path, nested.parent.path), files(list.copy(path = "inventory")))
+            assertEquals(setOf(top.path), files(tree.copy(pattern = "inventory/*")))
+            assertEquals(setOf(top.path, nested.path), files(tree.copy(pattern = "inventory/**/*.md")))
+            assertEquals(setOf(nested.path), files(tree.copy(pattern = "sub\\gui?e.md", path = "inventory")))
+            assertEquals(setOf(nested.path), files(tree.copy(pattern = "inventory/*/guide.md", mode = "names")))
+            assertEquals(3, files(tree).size)
+            assertEquals(3, files(tree.copy(pattern = "**/*", path = "inventory")).size)
+        }
+        val tool = IntelliJSearchTool(project, "inventory", HookManager(project))
+        for (args in listOf(list.copy(path = ".intrapilot"), tree.copy(pattern = ".intrapilot/**"),
+            tree.copy(pattern = ".intrapilot/*", mode = "names"), tree.copy(pattern = "**/.git/*"))) {
+            val result = runSearch(args)
+            assertTrue(result.denied())
+            assertTrue(result.matches.isEmpty())
+            assertThat(tool.encodeResultToString(result, koogJsonSerializer)).contains("Protected", "Do not retry")
+                .doesNotContain("private", "README.md")
+            val descriptor = ToolCallDescriptorFactory.create(project, IntelliJSearchTool.NAME, args, result)
+            assertEquals("[Protected path]", descriptor.secondaryBadges.single().text)
+        }
+        for (unsafe in listOf("../**", "inventory/../**", "missing/**", "/inventory/**", "inventory//**")) {
+            val result = runSearch(tree.copy(pattern = unsafe))
+            assertTrue(result.matches.isEmpty())
+            assertEquals(IntelliJSearchTool.Status.FAILED, result.status)
+        }
+    }
+
+    fun testReadErrorsExplainMissingProtectedAndSuccessfulPaths() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "manual/README.md", "visible")
+        addSearchFile(root, ".intrapilot/README.md", "private")
+        val reader = ReadTool(project, "read-errors", HookManager(project))
+        fun checkCard(tool: String, args: Any, result: Any, ok: Boolean) {
+            val view = ee.carlrobert.codegpt.toolwindow.agent.ui.ToolCallCard(project, tool, args)
+            view.complete(true, result)
+            val statuses = settingsComponents(view).filterIsInstance<javax.swing.JLabel>().map { it.text }.toList()
+            assertTrue(statuses.toString(), CodeGPTBundle.get(if (ok) "ui.tool.done" else "ui.tool.failed") in statuses)
+        }
+        fun read(path: String) = runBlocking { reader.execute(ReadTool.Args(path)) }
+        for ((path, label) in listOf("missing/README.md" to "File not found", ".intrapilot/README.md" to "Protected path",
+            "../README.md" to "Outside project", "manual" to "Directory, use list")) {
+            val args = ReadTool.Args(path)
+            val error = read(path) as ReadTool.Result.Error
+            val view = ToolCallDescriptorFactory.create(project, ReadTool.NAME, args, error)
+            assertEquals(label, view.secondaryBadges.single().text)
+            assertFalse(error.error.contains("private"))
+            checkCard(ReadTool.NAME, args, error, false)
+        }
+        val ok = read("./manual/README.md") as ReadTool.Result.Success
+        assertTrue(ok.content.contains("visible"))
+        checkCard(ReadTool.NAME, ReadTool.Args("./manual/README.md"), ok, true)
+        val query = IntelliJSearchTool.Args("missing/**", mode = "glob")
+        checkCard(IntelliJSearchTool.NAME, query, runSearch(query), false)
+        checkCard(IntelliJSearchTool.NAME, query, IntelliJSearchTool.Result("", "", null, emptyList(),
+            IntelliJSearchTool.TIMEOUT_MESSAGE, IntelliJSearchTool.Status.TIMED_OUT), false)
+    }
+
     fun testScopedPatternsAndDirectoryPaging() {
         val root = useSearchContentRoot()
         for (name in listOf("alpha", "beta", "gamma")) addSearchFile(root, "pages/$name.txt", "line 123\n")

@@ -29,7 +29,6 @@ import kotlin.coroutines.resumeWithException
 internal class ProjectFileAccess(basePath: String?) {
     private val root = Path.of(requireNotNull(basePath) { "Project root is unavailable" }).toAbsolutePath().normalize()
     init { ModelFileAccess.requireAllowed(root.toString()) }
-    private val excluded = setOf(".git", ".idea", ".proxyai", ".intrapilot", ".ai")
     private val reserved = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]|CONIN\\$|CONOUT\\$)(\\..*)?")
 
     fun resolve(requested: String, creating: Boolean = false): Path =
@@ -341,6 +340,9 @@ internal class ProjectFileAccess(basePath: String?) {
     }
 
     companion object {
+        private val excluded = setOf(".git", ".idea", ".proxyai", ".intrapilot", ".ai")
+        fun protectedSegment(path: String) = path.split('/', '\\').any { it.lowercase() in excluded }
+
         const val MAX_BYTES = 1024 * 1024
         const val MAX_READ_BYTES = 16 * MAX_BYTES
         const val DIRTY = "Unsaved editor changes. Ask the user to save or resolve them before requesting a fresh preview."
