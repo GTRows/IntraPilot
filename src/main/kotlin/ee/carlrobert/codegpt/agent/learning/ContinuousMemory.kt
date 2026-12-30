@@ -161,7 +161,9 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         return true
     }
 
-    @Synchronized fun related(value: LearningGrant, anchor: ObservedFile): List<LearnedFile> {
+    @Synchronized fun related(
+        value: LearningGrant, anchor: ObservedFile, candidates: Set<String>? = null
+    ): List<LearnedFile> {
         if (current(value.project) != value) return emptyList()
         prune()
         return data.pairs.values.asSequence().filter { it.startsWith(value.project + "|" + value.id + "|") }
@@ -172,6 +174,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
                     ObservedFile(f[4], f[5]) -> ObservedFile(f[2], f[3])
                     else -> return@mapNotNull null
                 }
+                if (candidates != null && other.path !in candidates) return@mapNotNull null
                 LearnedFile(other, f[7].toInt(), f[8] == "1")
             }.sortedWith(compareByDescending<LearnedFile> { it.count }.thenByDescending { it.preferred }
                 .thenBy { it.file.path }).take(6).toList()

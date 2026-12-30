@@ -44,6 +44,7 @@ import ee.carlrobert.codegpt.util.GitUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -117,6 +118,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     }
 
     private val base = project.basePath?.replace('\\', '/')?.trimEnd('/')
+    private val ranking = Mutex()
     private val lock = Any()
     private var serial = 0L
     @Volatile private var active: Activation? = null
@@ -468,20 +470,25 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val path = access.resolve(relative)
         val identity = access.fileIdentity(path)
         require(Files.size(path) in 1L..1048576L)
-        val revision = access.revision(path)
-        require(revision.exists && revision.bytes.size in 1..1048576 && access.matches(path, revision))
+        val file = checkedFile(relative, false) ?: return@checkContext null
+        val charset = runReadAction { ProjectFileAccess.fileCharset(project, file) }
+        val revision = access.observationRevision(path, charset)
+        require(revision.exists && revision.bytes.size in 1..1048576 && access.matchesObservation(path, revision))
         val facts = if ((display || expectedRead != null) && grant.semantic &&
             relative.endsWith(".java") && revision.bytes.size <= 65536) {
-            val text = access.decode(revision.bytes).removePrefix("\uFEFF")
+            val text = access.decodeObservation(revision.bytes, charset).removePrefix("\uFEFF")
             if (expectedRead != null && JavaEvidence.sourceDigest(text) != expectedRead) return@checkContext null
             JavaEvidence.read(project, text).also {
-                require(access.matches(path, revision))
+                require(access.matchesObservation(path, revision))
             }
         } else null
         require(access.fileIdentity(path) == identity && currentOwner(relative) == owner && continuousGrant(epoch) == grant)
         val contents = java.util.HexFormat.of().formatHex(
             java.security.MessageDigest.getInstance("SHA-256").digest(revision.bytes))
-        ObservedFile(relative, ReviewMemory.key(listOf(grant.id, owner, relative, identity.toString(), contents)), facts)
+        require(runReadAction { file.isValid && ProjectFileAccess.fileCharset(project, file) == charset })
+        val fields = listOf(grant.id, owner, relative, identity.toString(), contents)
+        val stamp = ReviewMemory.key(if (charset == Charsets.UTF_8) fields else fields + charset.name())
+        ObservedFile(relative, stamp, facts)
     }
 
     private fun lookupEpoch(): Long? {
@@ -502,11 +509,13 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         }.orEmpty()
     }
 
-    private fun reliable(epoch: Long, grant: LearningGrant, owner: String, path: String): Boolean {
-        if (!grant.semantic || !path.endsWith(".java")) return true
-        val fresh = observation(epoch, path, owner) ?: return false
+    private fun reliable(
+        epoch: Long, grant: LearningGrant, owner: String, fresh: ObservedFile, current: () -> Boolean
+    ): Boolean {
+        if (!grant.semantic || !fresh.path.endsWith(".java")) return true
         if (!storage.hasFacts(grant, fresh)) return !storage.hasFacts(grant, fresh, anyRevision = true)
-        val source = observation(epoch, path, owner, display = true) ?: return false
+        if (!current()) return false
+        val source = observation(epoch, fresh.path, owner, display = true) ?: return false
         if (source.stamp != fresh.stamp) return false
         val facts = source.facts ?: return false
         val reports = storage.reports(grant, source)
@@ -523,26 +532,59 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             matches.take(3) else emptyList()
     }
 
-    fun rankReferences(relative: String, candidates: List<String>): List<String> {
+    // The picker only awaits this project-owned task. A blocked disk read must not hold its caller.
+    suspend fun boundedRanking(rank: (current: () -> Boolean) -> List<String>): List<String> {
+        val started = System.nanoTime()
+        fun inTime() = System.nanoTime() - started < 500_000_000L && !disposed && !project.isDisposed
+        val task = scope.async(Dispatchers.IO) {
+            val worker = currentCoroutineContext()
+            fun current() = worker.isActive && inTime()
+            if (!current() || !ranking.tryLock()) return@async emptyList<String>()
+            try {
+                checkContext { rank(::current) }.orEmpty()
+            } finally {
+                ranking.unlock()
+            }
+        }
+        return try {
+            withTimeoutOrNull(500L) { task.await() }?.takeIf { inTime() }.orEmpty()
+        } finally {
+            task.cancel()
+        }
+    }
+
+    fun rankReferences(
+        relative: String, candidates: List<String>, current: () -> Boolean = { true }
+    ): List<String> {
+        if (!current() || candidates.size !in 1..5) return emptyList()
         val epoch = lookupEpoch() ?: return emptyList()
         val grant = continuousGrant(epoch) ?: return emptyList()
         val owner = currentOwner(relative) ?: return emptyList()
-        if (!reliable(epoch, grant, owner, relative)) return emptyList()
-        val direct = companions(relative).map { it.file.path }.filter {
-            it in candidates && reliable(epoch, grant, owner, it)
+        if (!current()) return emptyList()
+        val anchor = observation(epoch, relative, owner) ?: return emptyList()
+        fun verified(file: ObservedFile) = current() && observation(epoch, file.path, owner) == file
+        fun allowed(file: ObservedFile) = current() && reliable(epoch, grant, owner, file, current)
+        fun finish(paths: List<String>) = paths.takeIf {
+            it.isNotEmpty() && verified(anchor) && continuousGrant(epoch) == grant && current()
+        }.orEmpty()
+
+        if (!allowed(anchor)) return emptyList()
+        val direct = storage.related(grant, anchor, candidates.toSet()).filter { verified(it.file) }
+        if (direct.isNotEmpty()) {
+            return finish(direct.filter { allowed(it.file) }.take(3).map { it.file.path })
         }
-        if (direct.isNotEmpty()) return direct.takeIf { continuousGrant(epoch) == grant }.orEmpty()
+        if (!current()) return emptyList()
         val examples = storage.pattern(grant, relative, candidates)
         if (examples.isEmpty()) return emptyList()
         for ((source, target) in examples) {
-            if (observation(epoch, source.path, owner) != source ||
-                observation(epoch, target.path, owner) != target ||
-                !reliable(epoch, grant, owner, source.path) || !reliable(epoch, grant, owner, target.path)) return emptyList()
+            if (!verified(source) || !verified(target) || !allowed(source) || !allowed(target)) return emptyList()
         }
         val role = CompanionRanking.role(examples.first().second.path)
-        return candidates.filter { CompanionRanking.role(it) == role && currentOwner(it) == owner &&
-            reliable(epoch, grant, owner, it) }
-            .takeIf { currentOwner(relative) == owner && continuousGrant(epoch) == grant }.orEmpty()
+        return finish(candidates.filter { path ->
+            if (!current() || CompanionRanking.role(path) != role) return@filter false
+            val file = observation(epoch, path, owner) ?: return@filter false
+            allowed(file)
+        })
     }
 
     fun continuousStatus(): String {

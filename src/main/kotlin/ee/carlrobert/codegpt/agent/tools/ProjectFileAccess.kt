@@ -113,21 +113,33 @@ internal class ProjectFileAccess(basePath: String?) {
     }
 
     internal class Revision(val exists: Boolean, val key: Any?, val modified: FileTime?, val bytes: ByteArray, val charset: Charset)
-    fun revision(path: Path, charset: Charset = Charsets.UTF_8): Revision {
+    fun revision(path: Path, charset: Charset = Charsets.UTF_8): Revision =
+        readRevision(path, charset, ::decode)
+
+    internal fun observationRevision(path: Path, charset: Charset): Revision =
+        readRevision(path, charset, ::decodeObservation)
+
+    private fun readRevision(path: Path, charset: Charset, validate: (ByteArray, Charset) -> String): Revision {
         resolve(path.toString(), true)
         val before = attributes(path) ?: return Revision(false, null, null, ByteArray(0), Charsets.UTF_8)
         require(before.isRegularFile && before.size() <= MAX_BYTES) { "Only bounded text files are supported" }
         val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_BYTES + 1) }
         require(bytes.size <= MAX_BYTES) { "File is too large" }
-        decode(bytes, charset)
+        validate(bytes, charset)
         checkUnchanged(path, before)
         return Revision(true, before.fileKey(), before.lastModifiedTime(), bytes, charset)
     }
 
     fun matches(path: Path, expected: Revision): Boolean = runCatching {
-        val current = revision(path, expected.charset)
-        current.exists == expected.exists && current.key == expected.key && current.modified == expected.modified && current.bytes.contentEquals(expected.bytes)
+        sameRevision(revision(path, expected.charset), expected)
     }.getOrDefault(false)
+
+    internal fun matchesObservation(path: Path, expected: Revision): Boolean =
+        sameRevision(observationRevision(path, expected.charset), expected)
+
+    private fun sameRevision(current: Revision, expected: Revision) =
+        current.exists == expected.exists && current.key == expected.key &&
+            current.modified == expected.modified && current.bytes.contentEquals(expected.bytes)
 
     internal data class ParentPlan(val existing: Map<Path, Any>, val missing: List<Path>)
 
@@ -312,6 +324,14 @@ internal class ProjectFileAccess(basePath: String?) {
 
     fun decode(bytes: ByteArray, charset: Charset = Charsets.UTF_8): String {
         require(bytes.none { it == 0.toByte() }) { "Binary files are not supported" }
+        return decodeText(bytes, charset)
+    }
+
+    // UTF-16 and UTF-32 have zero bytes in ordinary text. Read checks for NUL after decoding.
+    internal fun decodeObservation(bytes: ByteArray, charset: Charset): String =
+        decodeText(bytes, charset).also { require('\u0000' !in it) { "Binary files are not supported" } }
+
+    private fun decodeText(bytes: ByteArray, charset: Charset): String {
         return try {
             charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()

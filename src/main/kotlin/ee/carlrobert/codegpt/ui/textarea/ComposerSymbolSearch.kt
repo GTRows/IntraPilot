@@ -113,12 +113,9 @@ internal class ComposerSymbolActionItem(
     suspend fun relatedFiles(project: Project): List<RelatedSymbolFile> {
         val items = referenceFiles(project)
         if (items.size < 2 || project.isDisposed) return items
-        val learned = withTimeoutOrNull(500L) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                if (project.isDisposed) emptyList()
-                else project.service<IndexCoordinator>().rankReferences(relativePath, items.map { it.path })
-            }
-        }.orEmpty()
+        val index = project.service<IndexCoordinator>()
+        val paths = items.map { it.path }
+        val learned = index.boundedRanking { current -> index.rankReferences(relativePath, paths, current) }
         if (learned.isEmpty()) return items
         return items.sortedBy { item -> learned.indexOf(item.path).takeIf { it >= 0 } ?: learned.size }
     }

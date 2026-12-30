@@ -156,6 +156,58 @@ class ContextInferenceTest : BasePlatformTestCase() {
         assertTrue(memory.getState().facts.isEmpty())
     }
 
+    fun testUnrelatedRevisionsKeepPriorConflictUntilStable() {
+        val memory = ContinuousMemory()
+        val scope = grant(false).copy(semantic = true)
+        assertTrue(memory.authorize(scope))
+        fun observe(rev: String, answer: Finding, id: Int): FactReport {
+            val evidence = file("web/Flag.java").copy(stamp = contextDigest(rev),
+                facts = listOf(JavaFact("Flag#active()", Facet.RETURN, answer)))
+            assertTrue(memory.record(scope, listOf(evidence), contextDigest("task$id"), null))
+            return memory.reports(scope, evidence).single()
+        }
+        observe("original", Finding.YES, 1)
+        assertEquals(Confidence.CONFLICT, observe("changed", Finding.NO, 2).confidence)
+        val edited = observe("comment", Finding.NO, 3)
+        assertEquals(Confidence.CONFLICT, edited.confidence)
+        assertEquals(Finding.YES, edited.prior)
+        assertEquals(1, edited.observations)
+        assertEquals(Confidence.SUPPORTED, observe("comment", Finding.NO, 4).confidence)
+        memory.loadState(memory.getState())
+        assertEquals(Confidence.CONFLICT, observe("format", Finding.NO, 5).confidence)
+        assertEquals(Confidence.SUPPORTED, observe("format", Finding.NO, 6).confidence)
+        val stable = observe("format", Finding.NO, 7)
+        assertEquals(Confidence.STABLE, stable.confidence)
+        assertNull(stable.prior)
+        assertEquals(Confidence.TENTATIVE, observe("next", Finding.NO, 8).confidence)
+    }
+
+    fun testObservationCounterSurvivesEightOriginWindowAndLegacyReload() {
+        val memory = ContinuousMemory()
+        val scope = grant(false).copy(semantic = true)
+        val evidence = file("web/Counter.java").copy(facts = listOf(JavaFact("Counter#go()", Facet.RETURN, Finding.NO)))
+        assertTrue(memory.authorize(scope))
+        fun learn(id: Int) = assertTrue(memory.record(scope, listOf(evidence), contextDigest("task$id"), null))
+        repeat(8) { learn(it) }
+        val legacy = memory.getState()
+        legacy.facts.replaceAll { _, raw -> raw.split('|').take(8).joinToString("|") }
+        memory.loadState(legacy)
+        assertEquals(8, memory.reports(scope, evidence).single().observations)
+        learn(8)
+        learn(8)
+        learn(1)
+        val state = memory.getState()
+        assertEquals(8, state.facts.values.single().split('|')[7].split(',').size)
+        memory.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(state), ContinuousMemory.Records::class.java))
+        val report = memory.reports(scope, evidence).single()
+        assertEquals(9, report.observations)
+        assertTrue(report.render().contains("observations: 9"))
+        val bad = memory.getState()
+        bad.facts.replaceAll { _, raw -> raw.substringBeforeLast('|') + "|2" }
+        memory.loadState(bad)
+        assertTrue(memory.reports(scope, evidence).isEmpty())
+    }
+
     fun testSemanticExpiryDamageAndProjectLimit() {
         val scope = grant(false).copy(semantic = true)
         var day = 900L

@@ -219,6 +219,103 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
         }
     }
 
+    fun testObservationDecodingRejectsDecodedNulMalformedTextAndKeepsWriteGuard() {
+        val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(project.basePath)
+        val sample = "a\u00e9"
+        for (charset in listOf(Charsets.UTF_16LE, Charsets.UTF_16BE, java.nio.charset.Charset.forName("UTF-32BE"),
+            java.nio.charset.Charset.forName("UTF-32LE"), Charsets.UTF_16)) {
+            val bytes = sample.toByteArray(charset)
+            assertEquals(sample, access.decodeObservation(bytes, charset))
+            assertTrue(runCatching { access.decode(bytes, charset) }.isFailure)
+            assertTrue(runCatching { access.decodeObservation(bytes.copyOf(bytes.size - 1), charset) }.isFailure)
+            assertTrue(runCatching { access.decodeObservation("a\u0000b".toByteArray(charset), charset) }.isFailure)
+        }
+        assertTrue(runCatching { access.decodeObservation(byteArrayOf(0), Charsets.UTF_8) }.isFailure)
+    }
+
+    fun testRankingCancellationStopsWaitingBeforeBlockedWorkerFinishes() {
+        val index = project.service<IndexCoordinator>()
+        outside {
+            runBlocking {
+                val entered = CompletableDeferred<Unit>()
+                val release = java.util.concurrent.CountDownLatch(1)
+                val finished = CompletableDeferred<Boolean>()
+                val caller = async {
+                    index.boundedRanking { current ->
+                        entered.complete(Unit)
+                        release.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                        finished.complete(current())
+                        listOf("late")
+                    }
+                }
+                try {
+                    withTimeout(2000) { entered.await() }
+                    withTimeout(1500) { caller.cancelAndJoin() }
+                    assertTrue(caller.isCancelled)
+                    assertFalse(finished.isCompleted)
+                } finally {
+                    release.countDown()
+                }
+                assertFalse(withTimeout(3000) { finished.await() })
+            }
+        }
+    }
+
+    fun testRankingDeadlineDropsBlockedWorkAndPreventsOverlap() {
+        val index = project.service<IndexCoordinator>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val finished = CompletableDeferred<Boolean>()
+        outside {
+            runBlocking {
+                val start = System.nanoTime()
+                try {
+                    val result = index.boundedRanking { active ->
+                        entered.countDown()
+                        release.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                        finished.complete(active())
+                        listOf("late")
+                    }
+                    val elapsed = (System.nanoTime() - start) / 1_000_000
+                    assertEquals(0L, entered.count)
+                    assertTrue(result.isEmpty())
+                    assertTrue("Deadline took $elapsed ms", elapsed in 350..1800)
+                    assertTrue(index.boundedRanking { listOf("overlap") }.isEmpty())
+                } finally {
+                    release.countDown()
+                }
+                assertFalse(withTimeout(3000) { finished.await() })
+                withTimeout(3000) {
+                    while (index.boundedRanking { listOf("fresh") } != listOf("fresh")) delay(20)
+                }
+            }
+        }
+    }
+
+    private fun checkHeldDirectMatches(index: IndexCoordinator) {
+        val memory = service<ee.carlrobert.codegpt.agent.learning.ContinuousMemory>()
+        val epoch = requireNotNull(index.learningEpoch())
+        val grant = requireNotNull(index.continuousGrant(epoch))
+        fun evidence(name: String) = requireNotNull(index.observation(epoch, "$name.java", ".", display = true))
+        fun pair(left: String, right: String, times: Int) {
+            val files = listOf(evidence(left), evidence(right))
+            repeat(times) {
+                assertTrue(memory.record(grant, files, contextDigest("$left-$right-$it"), null))
+            }
+        }
+        val candidates = listOf("AController.java", "BController.java", "Unrelated.java")
+        fun ranking() = index.rankReferences("NextService.java", candidates)
+        pair("OneService", "OneController", 2)
+        pair("TwoService", "TwoController", 2)
+        assertEquals(candidates.take(2), ranking())
+        pair("NextService", "AController", 1)
+        assertTrue(ranking().isEmpty())
+        repeat(6) { pair("NextService", "Other$it", 2) }
+        assertTrue(ranking().isEmpty())
+        pair("NextService", "BController", 1)
+        assertEquals(listOf("BController.java"), ranking())
+    }
+
     fun testCompatibleProfileStillNeedsActivationAndAliasChangesRevokeIt() {
         val root = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
         val fs = LocalFileSystem.getInstance()
@@ -228,12 +325,13 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
         val map = project.service<ProjectCodeMap>()
         val prior = map.dictionary()
         val originals = linkedMapOf<Path, ByteArray?>()
-        fun write(relative: String, text: String) {
+        fun write(relative: String, text: String, charset: java.nio.charset.Charset = Charsets.UTF_8) {
             val path = root.resolve(relative)
             Files.createDirectories(path.parent)
             if (path !in originals) originals[path] = if (Files.exists(path)) Files.readAllBytes(path) else null
-            Files.writeString(path, text)
-            requireNotNull(fs.refreshAndFindFileByNioFile(path))
+            Files.writeString(path, text, charset)
+            val file = requireNotNull(fs.refreshAndFindFileByNioFile(path))
+            if (charset != Charsets.UTF_8) file.charset = charset
         }
         try {
             val title = "Test workflow v2 · context 02"
@@ -382,10 +480,17 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             ContextProfile.commands.forEach {
                 write(".intrapilot/commands/$it.md", "$fifth demo-local/PROFILE.md\n{{arguments}}")
             }
-            fun declaration(flag: Boolean) = "class Probe {\nboolean active() { return $flag; }\n}"
-            write("Probe.java", declaration(true))
+            for (name in listOf("NextService", "BController", "OneService", "OneController", "TwoService", "TwoController") +
+                (0..5).map { "Other$it" }) write("$name.java", "class $name {}")
+            write("AController.java", "class AController { boolean active() { return true; } }")
+            fun declaration(flag: Boolean) = "class Probe {\nboolean active() { return $flag; } // caf\u00e9\n}"
+            write("Probe.java", declaration(true), Charsets.ISO_8859_1)
+            write("Wide.java", "class Wide { boolean enabled() { return true; } }", Charsets.UTF_16LE)
+            val utf32 = java.nio.charset.Charset.forName("UTF-32BE")
+            write("Wide32.java", "class Wide32 { boolean enabled() { return false; } }", utf32)
             assertTrue(outside { index.activate(semantic) })
             outside {
+                checkHeldDirectMatches(index)
                 val epoch5 = requireNotNull(index.learningEpoch())
                 val partial = ReadTool.Result.Success("Probe.java", "1\tclass Probe {", 1, false, "java", endLine = 1)
                 val read = ee.carlrobert.codegpt.agent.learning.JavaEvidence.pageDigest(partial)
@@ -402,12 +507,14 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
                     val lessons = project.service<LearningCoordinator>()
                     val ticket = lessons.submitted(session, message)
                     val turn = requireNotNull(lessons.begin(session, message, ticket))
-                    val paths = if (pair) listOf("Probe.java", "Second.java") else listOf("Probe.java")
+                    val paths = if (pair) listOf("Probe.java", "Second.java", "Wide.java", "Wide32.java")
+                        else listOf("Probe.java")
                     val calls = paths.map { Message.Tool.Call(it, "Read", "{}", ResponseMetaInfo.Empty) }
                     val answers = paths.map { path ->
-                        val text = if (path == "Probe.java") declaration(flag) else "public class Second { int value; }"
-                        val content = text.lines().mapIndexed { line, body -> "${line + 1}\t$body" }.joinToString("\n")
-                        val value: ReadTool.Result = ReadTool.Result.Success(path, content, text.lines().size, false, "java")
+                        val value: ReadTool.Result = ReadTool(project, session.sessionId, HookManager(project))
+                            .execute(ReadTool.Args(path))
+                        val text = (value as ReadTool.Result.Success).content
+                        if (path == "Probe.java") assertTrue(text.contains("return $flag; } // caf\u00e9"))
                         ReceivedToolResult(path, "Read", JSONObject(emptyMap()), "Read", text,
                             ToolResultKind.Success, koogJsonSerializer.encodeToJSONElement(value, typeToken<ReadTool.Result>()))
                     }
@@ -424,6 +531,12 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
                 }
             }
             observeFlag(true, "TENTATIVE", true)
+            outside {
+                assertTrue(index.factReports("Wide.java").single().fact.label.contains("literal true"))
+                assertTrue(index.factReports("Wide32.java").single().fact.label.contains("literal false"))
+                assertEquals(setOf("Second.java", "Wide.java", "Wide32.java"),
+                    index.companions("Probe.java").map { it.file.path }.toSet())
+            }
             fun ranked() = outside { index.rankReferences("Probe.java", listOf("Second.java", "Unrelated.java")) }
             assertTrue(ranked().isEmpty())
             observeFlag(true, "SUPPORTED", false)
@@ -431,7 +544,7 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             observeFlag(true, "STABLE", false)
             index.stop()
             assertEquals(listOf("Second.java"), ranked())
-            write("Probe.java", declaration(false))
+            write("Probe.java", declaration(false), Charsets.ISO_8859_1)
             assertTrue(outside { index.factReports("Probe.java") }.isEmpty())
             observeFlag(false, "CONFLICT", true)
             assertTrue(ranked().isEmpty())
