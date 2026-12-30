@@ -5763,10 +5763,26 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     assertTrue(tools.isEmpty())
                     assertThat(result.content).contains("Second paragraph")
                 }
-                listOf(PromptMessage.Assistant("Summary.", ResponseMetaInfo.Empty))
+                listOf(PromptMessage.Assistant("First paragraph.", ResponseMetaInfo.Empty))
             }
-            assertEquals("Summary.", answer)
+            assertEquals("First paragraph.", answer)
         }
+    }
+
+    fun testDocumentQuotesRequireASingleGroundedSentence() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "docs/One.md", "# Guide\n\nThe train departs at noon.")
+        addSearchFile(root, "docs/Two.md", "A river runs north. The train departs at noon.")
+        fun ask(name: String, reply: String) =
+            runParentFixture(input = "What does docs/$name.md say about the train? Quote the sentence exactly.") { turn, _ ->
+                assertEquals(1, turn)
+                listOf(PromptMessage.Assistant(reply, ResponseMetaInfo.Empty))
+            }
+        val source = "The train departs at noon."
+        assertThat(ask("One", "The train departs at six.")).contains(source).doesNotContain("six")
+        assertThat(ask("Two", "Quoted: $source")).contains(source).doesNotContain("river")
+        assertThat(ask("Two", "It leaves at six.")).contains("could not be verified").doesNotContain("six", "river")
+        assertThat(ask("Two", "A river runs north. $source")).contains("could not be verified")
     }
 
     fun testExactReadUsesOnlyApprovedLinesBeforePublishing() {

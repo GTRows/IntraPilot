@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 GitHub pre-release for synthetic testing only.
 
+- Check explicit document quotations against full source sentences and flag ambiguous evidence.
 - Verify direct line quotations against the matching tool result before publishing a streamed or non-streamed answer. Preserve original text and whitespace, and report unverifiable excerpts without inventing a quotation.
 
 - Infer the file, line range and search scope for simple read-only requests. Normalize common argument aliases, preserve filters and reject ambiguous paths. Keep list pagination separate from file line numbers.
