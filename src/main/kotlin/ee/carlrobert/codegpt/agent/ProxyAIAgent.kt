@@ -52,7 +52,7 @@ data class ToolError(val message: String)
 
 object ProxyAIAgent {
 
-    private const val MAX_AGENT_ITERATIONS = 250
+    internal const val MAX_INTERACTIVE_STEPS = 1000
 
     private val logger = KotlinLogging.logger { }
 
@@ -85,8 +85,9 @@ object ProxyAIAgent {
         val hookManager = HookManager(project, events)
         val agentModel = modelSelection.llmModel
         val executor = AgentFactory.createExecutor(provider, events, selection = modelSelection)
-        val primary = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
-            .getSession(sessionId)?.delegation?.primary
+        val session = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+            .getSession(sessionId)
+        val primary = session?.delegation?.primary
         val linkReader = if (primary == null && ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
             ReadInternalLinksTool(project, sessionId, hookManager) else null
         val toolRegistry = createToolRegistry(
@@ -143,7 +144,8 @@ object ProxyAIAgent {
                     }
                 },
                 model = agentModel,
-                maxAgentIterations = MAX_AGENT_ITERATIONS,
+                maxAgentIterations = if (session?.scheduled == false && primary == null) MAX_INTERACTIVE_STEPS
+                    else ToolRunProgress.INITIAL_STEPS,
                 serializer = koogJsonSerializer
             ),
             toolRegistry = toolRegistry

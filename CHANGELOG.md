@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep scoped text, regex and file pattern searches available during indexing. Extend scan time only for new pages, with a two-minute ceiling per scan.
+- Let interactive Agent runs earn more steps for new read or search evidence and confirmed changes. Keep scheduled and delegated limits and repeated-call guards.
+
 - List the project root with a dot path and match directory globs against relative paths. Listings and file globs work during IDE indexing. Protected metadata stays excluded.
 - Distinguish missing, ignored and protected files in Read cards. Mark unsuccessful searches and reads as failed.
 

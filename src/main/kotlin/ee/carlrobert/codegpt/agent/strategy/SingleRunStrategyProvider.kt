@@ -953,6 +953,8 @@ internal class ParentSearchProgress(
     private val previous = linkedMapOf<IntelliJSearchTool.Args, String>()
     private val repeated = mutableSetOf<IntelliJSearchTool.Args>()
     private val evidence = mutableSetOf<String>()
+    private val observed = mutableSetOf<String>()
+    val observations get() = observed.size
     private val recoveryQueries = mutableListOf<IntelliJSearchTool.Args>()
     private var stalled = 0
     private var activeTask: String? = null
@@ -985,10 +987,11 @@ internal class ParentSearchProgress(
 
     fun takeRecovery(): String? = recovery.also { recovery = null }
 
-    private fun noteEvidence(content: String) {
+    private fun noteEvidence(content: String, complete: Boolean = true) {
         if (content.isBlank()) return
-        val key = java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray())
-        if (evidence.add(java.util.HexFormat.of().formatHex(key))) {
+        val key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray()))
+        if (complete && observed.size < 512) observed.add(key)
+        if (evidence.add(key)) {
             if (evidence.size > 512) evidence.remove(evidence.first())
             stalled = 0
             if (taskRecovery) recoveryQueries.clear()
@@ -1069,7 +1072,7 @@ internal class ParentSearchProgress(
                 else -> "observed:" + (decoded?.matches?.toString() ?: result.content)
             }
             if (!denied && decoded != null && decoded.matches.isNotEmpty()) {
-                noteEvidence(decoded.matches.toString())
+                noteEvidence(decoded.matches.toString(), decoded.status == IntelliJSearchTool.Status.COMPLETE && !timeout)
             }
             if (previous.size >= 64 && query !in previous) {
                 val oldest = previous.keys.first()

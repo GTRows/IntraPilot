@@ -84,12 +84,11 @@ class IntelliJSearchTool(
         const val NAME = "IntelliJSearch"
 
         internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
-            // A map waits for smart mode and then resolves symbols in the same bounded read.
-            indexing && args.mode.lowercase() !in setOf("list", "glob", "map", "callers", "implementations", "usages", "impact") -> 1500L
-            args.scope.equals("file", true) || args.mode.equals("list", true) -> 5000L
-            args.path != null || args.scope.equals("directory", true) -> 10000L
-            args.mode.lowercase() in setOf("text", "glob", "regex", "impact", "callers", "usages", "implementations") -> 15000L
-            else -> 8000L
+            indexing && args.mode.equals("names", true) -> 4_000L
+            args.scope.equals("file", true) || args.mode.equals("list", true) -> 15_000L
+            args.path != null || args.scope.equals("directory", true) -> 30_000L
+            args.mode.equals("names", true) -> 20_000L
+            else -> 45_000L
         }
 
         internal const val PROTECTED_SCOPE = "Protected project metadata. Do not retry with another pattern or Read. Use supplied guidance and continue with accessible files."
@@ -244,7 +243,8 @@ class IntelliJSearchTool(
         val wildcard = args.pattern.any { it == '*' || it == '?' }
         val effective = when {
             mode == "names" && args.pattern == "*" && directory -> "list"
-            mode == "names" && wildcard && args.pattern.any { it == '/' || it == '\\' } -> "glob"
+            mode == "names" && directory && (wildcard || (args.pattern.any { it == '/' || it == '\\' } &&
+                '.' in args.pattern.substringAfterLast('/').substringAfterLast('\\'))) -> "glob"
             else -> mode
         }
         val lookup = args.copy(mode = effective, path = path, scope = scope)
@@ -274,13 +274,13 @@ class IntelliJSearchTool(
         val budget = budgetMillis(args, com.intellij.openapi.project.DumbService.isDumb(project))
         val window = if (mode in setOf("text", "glob", "regex")) ScanWindow(System.nanoTime(), budget) else null
         val first = try {
-            withTimeout(budget) {
+            withTimeout(window?.ceilingMillis ?: budget) {
                 if (window != null) scan(args, maxResults, window, globBase)
                 else search(args, mode, maxResults)
             }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            if (window != null && window.hits.isNotEmpty()) return partialScan(args, window)
+            if (window != null && window.completed.isNotEmpty()) return partialScan(args, window)
             return recoverTimeout(args)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -319,7 +319,8 @@ class IntelliJSearchTool(
 
     internal suspend fun recoverTimeout(args: Args): Result {
         currentCoroutineContext().ensureActive()
-        val leads = if (args.mode.lowercase() in setOf("text", "names") && args.validationError() == null) {
+        val leads = if (!com.intellij.openapi.project.DumbService.isDumb(project) &&
+            args.mode.lowercase() in setOf("text", "names") && args.validationError() == null) {
             try {
                 withTimeout(900L) { search(args, "exactFilename", (args.limit ?: 3).coerceIn(1, 3)) }?.matches.orEmpty()
             } catch (_: TimeoutCancellationException) {
@@ -353,7 +354,19 @@ class IntelliJSearchTool(
         val limits = linkedSetOf<Limit>()
         var revision: Any? = null
         var passes = 0
-        fun nearDeadline() = clock() - started >= (budgetMillis - 300) * 1_000_000L
+        val ceilingMillis = minOf(120_000L, budgetMillis * 3)
+        private var deadlineMillis = minOf(budgetMillis, ceilingMillis)
+        private fun elapsedMillis() = (clock() - started) / 1_000_000L
+        fun nearDeadline() = elapsedMillis() >= deadlineMillis - 300
+        fun remainingMillis() = deadlineMillis - elapsedMillis()
+
+        fun advance(files: Set<VirtualFile>): Boolean {
+            val now = elapsedMillis()
+            val progressed = completed.addAll(files)
+            if (!progressed || now >= deadlineMillis || now >= ceilingMillis - 300) return false
+            deadlineMillis = minOf(ceilingMillis, now + budgetMillis)
+            return true
+        }
 
         // Only a successfully completed read action may advance the cursor.
         inner class Page {
@@ -384,17 +397,18 @@ class IntelliJSearchTool(
         window.revision = generation
         while (true) {
             currentCoroutineContext().ensureActive()
-            val step = searchPage(args, mode, maxResults, window, globBase) ?: return null
+            val step = withTimeout(window.remainingMillis()) {
+                searchPage(args, mode, maxResults, window, globBase)
+            } ?: return null
             val page = step.page
             val result = step.result
             window.passes++
             if (generation != ee.carlrobert.codegpt.agent.searchRevision(project))
                 return failedSearch("Project or access rules changed. Discarded the interrupted scan.")
             if (page == null || !page.paused) return result
-            window.completed.addAll(page.files)
             window.hits.addAll(result.matches.drop(window.hits.size))
             window.limits.addAll(result.limits)
-            if (window.nearDeadline()) return partialScan(args, window)
+            if (!window.advance(page.files)) return partialScan(args, window)
             if (window.completed.size >= 100_000) return result.copy(
                 limits = (window.limits + Limit.TRAVERSAL).toList(), coverage = Coverage.PARTIAL,
                 output = "Partial scan. Narrow the directory to continue.\n" + result.output)
@@ -489,7 +503,7 @@ class IntelliJSearchTool(
                 resolution = resolution, limits = limits.toList(),
                 displayClipped = output.length > MAX_OUTPUT_CHARS || output.count { it == '\n' } >= MAX_OUTPUT_LINES), page)
         }.let { action ->
-            if (mode == "list" || mode == "glob") action else action.inSmartMode(project)
+            if (mode == "list" || window != null) action else action.inSmartMode(project)
         }.expireWith(project).submit(AppExecutorUtil.getAppExecutorService())
         suspendCancellableCoroutine<Step> { continuation ->
             continuation.invokeOnCancellation { promise.cancel(true) }
@@ -741,7 +755,9 @@ class IntelliJSearchTool(
 
         // Whole words are only a priority hint. A complete substring index can exclude non-candidates.
         val priority = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
-        if (target?.isDirectory != false && args.mode.equals("text", true)) {
+        val useIndexes = target?.isDirectory != false && args.mode.equals("text", true) &&
+            !com.intellij.openapi.project.DumbService.isDumb(project)
+        if (useIndexes) {
             val word = Regex("[A-Za-z0-9_]{3,}").findAll(args.pattern).maxByOrNull { it.value.length }?.value
             if (word != null) {
                 PsiSearchHelper.getInstance(project).processAllFilesWithWord(word, scope, Processor<PsiFile> {
@@ -757,7 +773,7 @@ class IntelliJSearchTool(
             if (target?.isDirectory == false) visit(target)
             return matches.map { it.copy(context = null) }
         }
-        val substringIndex = if (target?.isDirectory != false && args.mode.equals("text", true) &&
+        val substringIndex = if (useIndexes &&
             args.pattern.length >= 3 && args.pattern.all { it.code in 32..126 }) TextSearchService.getInstance() else null
         val candidates = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
         val covered = substringIndex?.processFilesWithText(args.pattern, Processor { file ->

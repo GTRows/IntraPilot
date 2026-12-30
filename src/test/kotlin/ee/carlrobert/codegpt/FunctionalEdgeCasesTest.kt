@@ -6759,6 +6759,60 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals("before", Files.readString(root.resolve("steps/cancel.txt")))
     }
 
+    fun testSearchExtendsOnlyOnCompletedPagesWithinAbsoluteLimit() {
+        val root = useSearchContentRoot()
+        val files = (1..5).map { addSearchFile(root, "clock/File$it.txt", "data") }
+        var millis = 0L
+        val scan = IntelliJSearchTool.ScanWindow(0, 45_000) { millis * 1_000_000 }
+        assertEquals(120_000L, scan.ceilingMillis)
+        millis = 40_000L
+        assertTrue(scan.advance(setOf(files[0])))
+        assertEquals(45_000L, scan.remainingMillis())
+        millis = 75_000L
+        assertFalse(scan.advance(setOf(files[0])))
+        assertEquals(10_000L, scan.remainingMillis())
+        assertTrue(scan.advance(setOf(files[1])))
+        millis = 110_000L
+        assertTrue(scan.advance(setOf(files[2])))
+        assertEquals(10_000L, scan.remainingMillis())
+        millis = 120_000L
+        assertFalse(scan.advance(setOf(files[3])))
+        assertTrue(scan.nearDeadline())
+    }
+
+    fun testScopedTextAndRegexWorkDuringIndexing() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "timeout-web/WEB-INF/web.xml", "example-route-3")
+        addSearchFile(root, "other-web/WEB-INF/web.xml", "example-route-3")
+        addSearchFile(root, "timeout-web/.intrapilot/private.xml", "example-route-3")
+        val args = IntelliJSearchTool.Args("example-route-3", scope = "directory", path = "timeout-web", mode = "text")
+        com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+            for (request in listOf(args, args.copy(mode = "regex", pattern = "example-route-[0-9]"),
+                args.copy(scope = "file", path = "timeout-web/WEB-INF/web.xml"),
+                args.copy(mode = "names", pattern = "*.xml"),
+                args.copy(mode = "names", pattern = "WEB-INF/web.xml"))) {
+                val result = runSearch(request)
+                assertEquals(result.output, IntelliJSearchTool.Status.COMPLETE, result.status)
+                assertEquals(listOf(file.path), result.matches.map { it.file })
+                assertFalse(result.output.contains("private.xml"))
+            }
+        }
+    }
+
+    fun testInteractiveRunContinuesPastTheOldStepLimit() {
+        addSearchFile(useSearchContentRoot(), "steps/long.txt", (1..150).joinToString("\n") { "item_$it" })
+        val answer = runParentFixture(maxSteps = ProxyAIAgent.MAX_INTERACTIVE_STEPS) { turn, prompt ->
+            if (turn > 1) {
+                val result = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().last()
+                assertThat(result.content).contains("item_${turn - 1}")
+            }
+            if (turn == 151) listOf(PromptMessage.Assistant("All rows checked.", ResponseMetaInfo.Empty))
+            else listOf(PromptMessage.Tool.Call("row-$turn", "Read",
+                """{"file_path":"steps/long.txt","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
+        }
+        assertEquals("All rows checked.", answer)
+    }
+
     fun testSearchSlicesResumeWithStableScopeAndPartialLeads() {
         val root = useSearchContentRoot()
         val files = (0..5).map { addSearchFile(root, "slices/in/Part$it.txt", "sample line\nprobe$it detail") }
@@ -6802,7 +6856,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val single = args.copy(scope = "file", path = "alternative/Top.txt")
         assertTrue(IntelliJSearchTool.budgetMillis(wide, false) > IntelliJSearchTool.budgetMillis(args, false))
         assertTrue(IntelliJSearchTool.budgetMillis(args, false) > IntelliJSearchTool.budgetMillis(single, false))
-        assertTrue(IntelliJSearchTool.budgetMillis(wide, true) < IntelliJSearchTool.budgetMillis(single, false))
+        assertEquals(45_000L, IntelliJSearchTool.budgetMillis(wide, true))
+        assertEquals(30_000L, IntelliJSearchTool.budgetMillis(args, true))
+        assertEquals(15_000L, IntelliJSearchTool.budgetMillis(single, true))
         val map = args.copy(mode = "map")
         assertEquals(IntelliJSearchTool.budgetMillis(map, false), IntelliJSearchTool.budgetMillis(map, true))
         val names = runSearch(args.copy(mode = "names", pattern = "*"))
@@ -6856,7 +6912,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testTimedOutScansDoNotExhaustFreshPageProgress() {
         val root = useSearchContentRoot()
         addSearchFile(root, "timeout-resume/Rows.txt", "first\nsecond\nthird\nfourth")
-        fun query(n: Int) = searchCall("q-$n", "unknown", "timeout-resume")
+        fun query(n: Int) = PromptMessage.Tool.Call("q-$n", "IntelliJSearch",
+            """{"pattern":"unknown","path":"timeout-resume","scope":"directory","mode":"names"}""", ResponseMetaInfo.Empty)
         com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
             val output = runParentFixture(maxSteps = 50) { turn, prompt ->
                 val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
@@ -6903,9 +6960,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testParentTimeoutSkipsEquivalentCallsAndAllowsNewWork() {
         addSearchFile(useSearchContentRoot(), "webapp/timeout-only.txt", "sample")
         val alternate = PromptMessage.Tool.Call("alternate", "IntelliJSearch",
-            """{"limit":30,"pattern":"WIDGET-1.2.js","caseSensitive":false,"mode":"text","scope":"directory","path":"webapp","outputMode":"content"}""",
+            """{"limit":30,"pattern":"widget-1.2.js","caseSensitive":false,"mode":"names","scope":"directory","path":"webapp","outputMode":"content"}""",
             ResponseMetaInfo.Empty)
-        fun lookup(id: String) = searchCall(id, "widget-1.2.js", extra = ""","limit":30""")
+        fun lookup(id: String) = PromptMessage.Tool.Call(id, "IntelliJSearch",
+            """{"pattern":"widget-1.2.js","path":"webapp","scope":"directory","mode":"names","limit":30}""",
+            ResponseMetaInfo.Empty)
         com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
             val output = runParentFixture { turn, prompt ->
                 val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()

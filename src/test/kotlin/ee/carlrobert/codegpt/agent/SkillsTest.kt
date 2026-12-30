@@ -1184,7 +1184,7 @@ class SkillsTest : BasePlatformTestCase() {
         File(root, "webapp").mkdirs()
         File(root, "Entry.java").writeText("class Entry {}")
         fun query(id: String, term: String) = Message.Tool.Call(id, "IntelliJSearch",
-            """{"pattern":"$term","scope":"directory","path":"webapp","mode":"text"}""", ResponseMetaInfo.Empty)
+            """{"pattern":"$term","scope":"directory","path":"webapp","mode":"names"}""", ResponseMetaInfo.Empty)
         com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
             val output = runReview(names = setOf("read", "intellijsearch", "edit", "write", "exit"),
                 run = { child ->
@@ -1221,8 +1221,8 @@ class SkillsTest : BasePlatformTestCase() {
         File(root, "webapp").mkdirs()
         File(root, "Entry.java").writeText("class PrivateEntry {}")
         fun lookup(id: String, explicit: Boolean) = Message.Tool.Call(id, "IntelliJSearch", if (explicit)
-            """{"mode":"text","caseSensitive":false,"scope":"directory","outputMode":"content","path":"webapp","limit":30,"pattern":"WIDGET-1.2.js"}"""
-            else """{"pattern":"widget-1.2.js","limit":30,"path":"webapp","scope":"directory","mode":"text"}""",
+            """{"mode":"names","caseSensitive":false,"scope":"directory","outputMode":"content","path":"webapp","limit":30,"pattern":"widget-1.2.js"}"""
+            else """{"pattern":"widget-1.2.js","limit":30,"path":"webapp","scope":"directory","mode":"names"}""",
             ResponseMetaInfo.Empty)
         com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
             val output = runReview(names = setOf("read", "intellijsearch", "edit", "write", "exit"),
