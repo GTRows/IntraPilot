@@ -141,7 +141,48 @@ private fun validEdit(json: String, edit: EditTool.Args): Boolean {
             edit.oldString != edit.newString && edit.shortDescription.isNotBlank()
 }
 
+private fun actionArguments(tool: String, raw: String): String? = runCatching {
+    val first = lookupParser.readTree(raw)
+    val text = if (first.isTextual) first.textValue() else raw
+    require(lookupParser.readTree(text).isObject)
+    val workflow = tool == "Workflow"
+    val args = agentJson.parseToJsonElement(text) as JsonObject
+    val output = linkedMapOf<String, JsonElement>()
+    for ((field, value) in args) {
+        val key = when (field) {
+            "operation" -> "action"
+            "file_path", "filePath", "path" -> if (workflow) "path" else "file"
+            "line_number", "lineNumber" -> "line"
+            "configurationId", "configuration_id" -> "configuration"
+            "method" -> if (workflow) "action" else field
+            "cmd" -> "command"
+            "application" -> "app"
+            else -> field
+        }
+        require(key !in output && value != JsonNull)
+        output[key] = when {
+            key == "action" -> JsonPrimitive((value as JsonPrimitive).content.trim().lowercase())
+            !workflow && key in setOf("line", "column", "endLine") -> JsonPrimitive(requireNotNull(value.whole()))
+            workflow && key in setOf("query", "body") && value is JsonObject -> JsonPrimitive(value.toString())
+            workflow && key == "steps" && value is kotlinx.serialization.json.JsonArray -> JsonPrimitive(value.toString())
+            else -> (value as JsonPrimitive).also { require(it.isString) }
+        }
+    }
+    val normalized = JsonObject(output).toString()
+    val json = kotlinx.serialization.json.Json
+    if (workflow) {
+        val call = json.decodeFromString(ee.carlrobert.codegpt.integrations.WorkflowTool.Args.serializer(), normalized)
+        require(call.action.isNotBlank())
+    } else {
+        val call = json.decodeFromString(ee.carlrobert.codegpt.agent.tools.IdeTool.Args.serializer(), normalized)
+        call.operation()
+    }
+    normalized
+}.getOrNull()
+
 private fun validationHint(tool: String): String? = when (tool) {
+    "Workflow" -> "Use action with the advertised fields only. For an app supply app and relative path. For a command use command. No duplicate fields. Nothing ran."
+    "IntelliJ" -> "Use one action, file and 1-based line for navigation or breakpoints, configuration ID for launch. No duplicate fields. Nothing ran."
     EditTool.NAME -> INVALID_EDIT_HINT
     EditSymbolTool.NAME -> EditTool.Issue.SYMBOL.hint
     MultiEditTool.NAME -> EditTool.Issue.BATCH.hint
@@ -156,6 +197,10 @@ private fun validationHint(tool: String): String? = when (tool) {
 
 internal fun prepareToolCall(response: Message.Response): Message.Response {
     if (response !is Message.Tool.Call || validationHint(response.tool) == null) return response
+    if (response.tool == "Workflow" || response.tool == "IntelliJ") {
+        val args = actionArguments(response.tool, response.content) ?: "{}"
+        return Message.Tool.Call(response.id, response.tool, args, response.metaInfo)
+    }
     val normalized = when (response.tool) {
         ReadTool.NAME -> normalizedLookup(response.content, search = false)
         IntelliJSearchTool.NAME -> normalizedLookup(response.content, search = true)
@@ -184,6 +229,7 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.
     val prepared = calls.map { prepareToolCall(it) as Message.Tool.Call }
     val errors = prepared.map { call ->
         val hint = validationHint(call.tool) ?: return@map null
+        if (call.tool in setOf("Workflow", "IntelliJ") && call.content != "{}") return@map null
         val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content)
         val reason = when {
             args == null -> hint

@@ -35,6 +35,7 @@ data class AgentSession(
     internal val contextBudget = ee.carlrobert.codegpt.agent.context.ContextRequestBudget()
     @Transient internal val searchContinuation = ee.carlrobert.codegpt.agent.strategy.SearchContinuation()
     internal var manuallyNamed = false
+    @Volatile internal var verification = ""
     @Volatile internal var scheduled = false
     @Volatile internal var initialCategory = ""
     @Volatile internal var recentTurns = 2

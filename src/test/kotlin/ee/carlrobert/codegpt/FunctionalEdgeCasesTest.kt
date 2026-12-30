@@ -2501,6 +2501,48 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
+    fun testActionArgumentsAndVerificationCycle() {
+        fun call(tool: String, raw: String) = (ee.carlrobert.codegpt.agent.prepareToolCall(
+            PromptMessage.Tool.Call("id", tool, raw, ResponseMetaInfo.Empty)) as PromptMessage.Tool.Call).content
+        assertEquals("""{"action":"open","file":"A.kt","line":4}""",
+            call("IntelliJ", """{"operation":"OPEN","filePath":"A.kt","line_number":"4"}"""))
+        assertEquals("{}", call("IntelliJ", """{"action":"open","file":"A","path":"B"}"""))
+        assertEquals("{}", call("Workflow", """{"action":"get","action":"post"}"""))
+        assertEquals("{}", call("Workflow", """{"action":"get","url":"https://example.invalid"}"""))
+        val args = kotlinx.serialization.json.Json.decodeFromString(WorkflowTool.Args.serializer(),
+            call("Workflow", """{"method":"POST","application":"issues","body":{"value":3}}"""))
+        assertEquals("post", args.action)
+        assertEquals("""{"value":3}""", args.body)
+        val cycle = ee.carlrobert.codegpt.integrations.VerificationCycle()
+        val test = WorkflowTool.Args("verify", name = "gradle", job = "sample.CalculatorTest")
+        assertTrue(cycle.start(test))
+        cycle.record(1)
+        assertNull(cycle.retry())
+        repeat(2) {
+            cycle.changed()
+            assertEquals("Workflow", cycle.retry()?.tool)
+            assertFalse(cycle.start(test.copy(job = "Other")))
+            assertTrue(cycle.start(test))
+            cycle.record(1)
+        }
+        cycle.changed()
+        assertNull(cycle.retry())
+        assertFalse(cycle.start(test))
+        val folder = java.nio.file.Files.createTempDirectory("verification")
+        try {
+            fun command(runner: String, testName: String) =
+                ee.carlrobert.codegpt.integrations.VerificationCycle.command(folder, runner, testName, true)
+            java.nio.file.Files.createFile(folder.resolve("gradlew.bat"))
+            assertEquals(".\\gradlew.bat --offline --no-daemon test --tests sample.CalculatorTest", command("gradle", test.job))
+            assertTrue(command("maven", "").startsWith("mvn -o"))
+            assertTrue(command("junit", test.job).contains("--select-class sample.CalculatorTest"))
+            assertTrue(runCatching { command("maven", "Test && exit") }.isFailure)
+        } finally {
+            java.nio.file.Files.deleteIfExists(folder.resolve("gradlew.bat"))
+            java.nio.file.Files.delete(folder)
+        }
+    }
+
     fun testFixedScheduleBindsRequestProjectCredentialAndCadence() {
         val app = NamedApp("tracker", "https://tracker.example.invalid/base", "opaque", "binding", true)
         val fixed = ee.carlrobert.codegpt.integrations.FixedRequest(java.util.UUID.randomUUID().toString(), app,

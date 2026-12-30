@@ -349,6 +349,7 @@ internal class SingleRunStrategyProvider(
             var inspection: String? = null
             var lineRequest: Message.Tool.Call? = null
             var readingDocument = false
+            var checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
             var progress = ToolRunProgress(project = project, taskRecovery = true)
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
                 SINGLE_RUN_NODE_CALL_LLM
@@ -359,6 +360,7 @@ internal class SingleRunStrategyProvider(
                 lineRequest = null
                 readingDocument = false
                 clarificationAttempts.set(0)
+                checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
                 progress = ToolRunProgress(project = project, taskRecovery = true)
                 project.getServiceIfCreated(AgentToolWindowContentManager::class.java)?.getSession(sessionId)?.let {
                     progress.searches.beginTurn(it.searchContinuation, message)
@@ -436,7 +438,10 @@ internal class SingleRunStrategyProvider(
                         ee.carlrobert.codegpt.agent.ReaderBatch(project) else null
                     val turn = currentCoroutineContext()[TurnEvidence]
                     val before = turn?.sourceGeneration()
-                    val results = progress.execute(environment, calls, readers)
+                    val prior = progress.confirmedChanges
+                    val results = kotlinx.coroutines.withContext(checks) { progress.execute(environment, calls, readers) }
+                    if (progress.confirmedChanges > prior) checks.changed()
+                    project.getServiceIfCreated(AgentToolWindowContentManager::class.java)?.getSession(sessionId)?.verification = checks.status
                     if (readingDocument) {
                         val page = results.singleOrNull()?.result?.let {
                             ToolSpecs.decodeResultOrNull(ReadTool.NAME, it) as? ReadTool.Result.Success
@@ -513,7 +518,14 @@ internal class SingleRunStrategyProvider(
                     } else null
                     lineRequest = null
                     inspection = null
+                    if (queuedMessages.isEmpty() && tools.any { it.name == "Workflow" }) {
+                        checks.retry()?.let { call ->
+                            appendPrompt { message(call) }
+                            return@writeSession listOf(call)
+                        }
+                    }
                     if (queuedMessages.isNotEmpty()) {
+                        checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
                         currentCoroutineContext()[TurnEvidence]?.reject()
                         progress.newInput()
                         queuedMessages.forEach {

@@ -127,7 +127,12 @@ internal data class WorkflowOptions(
     val worktrees: Boolean = false,
     val background: Boolean = false,
     val parallelReaders: Int = 1,
-    val parallelWriters: Boolean = false
+    val parallelWriters: Boolean = false,
+    val verification: Boolean = false,
+    val localGit: Boolean = false,
+    val refactoring: Boolean = false,
+    val chains: Boolean = false,
+    val isolated: Boolean = false
 ) {
     fun signature() = copy(jobs = emptyList())
 }

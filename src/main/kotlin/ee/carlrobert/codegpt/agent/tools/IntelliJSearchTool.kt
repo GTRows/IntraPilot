@@ -82,7 +82,7 @@ class IntelliJSearchTool(
 
         internal fun budgetMillis(args: Args, indexing: Boolean): Long = when {
             // A map waits for smart mode and then resolves symbols in the same bounded read.
-            indexing && !args.mode.equals("map", true) -> 1500L
+            indexing && args.mode.lowercase() !in setOf("map", "callers", "implementations", "usages", "impact") -> 1500L
             args.scope.equals("file", true) || args.mode.equals("list", true) -> 5000L
             args.path != null || args.scope.equals("directory", true) -> 10000L
             args.mode.lowercase() in setOf("text", "glob", "regex", "impact", "callers", "usages", "implementations") -> 15000L

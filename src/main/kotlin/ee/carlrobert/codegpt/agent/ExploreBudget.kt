@@ -242,7 +242,8 @@ internal class ToolRunProgress(
     private var writeIssue: String? = null
     private var staleRounds = 0
     private var resultsReceived = 0
-    private var confirmedChanges = 0
+    internal var confirmedChanges = 0
+        private set
     val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery) { confirmedChanges }
 
     fun newInput() {

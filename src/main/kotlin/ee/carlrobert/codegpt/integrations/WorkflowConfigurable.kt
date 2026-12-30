@@ -21,6 +21,11 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     private val store get() = service<LocalWorkflows>()
     private val ide = JCheckBox("Enable IDE navigation, Git, Shelf, changelists and debugger in Build")
     private val worktrees = JCheckBox("Manage isolated Git worktrees with approval")
+    private val checks = JCheckBox("Verify and recheck fixes with Maven, Gradle or JUnit")
+    private val gitOps = JCheckBox("Review local Git operations per repository")
+    private val nativeEdits = JCheckBox("Open native refactoring actions for review")
+    private val chains = JCheckBox("Allow multi-step app requests with individual previews")
+    private val isolated = JCheckBox("Launch independent tasks in new worktrees")
     private val writers = JCheckBox("Include coding agents on separate files. Review each change in order.")
     private val readers = com.intellij.openapi.ui.ComboBox(arrayOf(1, 2, 3))
     private val background = JCheckBox("Allow background commands until stopped or the chat closes")
@@ -54,18 +59,20 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         return FormBuilder.createFormBuilder()
             .addComponent(JLabel("IntelliJ IDEA", com.intellij.icons.AllIcons.Actions.StartDebugger, SwingConstants.LEADING))
             .addComponent(ide)
-            .addComponent(worktrees)
+            .addComponent(nativeEdits).addComponent(gitOps)
+            .addComponent(worktrees).addComponent(isolated)
             .addLabeledComponent("Parallel subagents", readers)
             .addComponent(writers)
             .addComponent(JLabel("Set permissions in Agent. Running code can access the network."))
             .addSeparator()
             .addComponent(JLabel("Terminal", PilotIcon.RUN, SwingConstants.LEADING))
             .addComponent(terminal)
-            .addComponent(background)
+            .addComponent(background).addComponent(checks)
             .addComponent(JLabel("Commands can access files and networks outside approved apps."))
             .addSeparator()
             .addComponent(JLabel("Approved apps", PilotIcon.CATEGORY, SwingConstants.LEADING))
             .addComponent(JLabel("Private HTTPS APIs. Agent requests need review. Managed policies apply."))
+            .addComponent(chains)
             .addComponent(JBScrollPane(services).apply { preferredSize = JBUI.size(460, 100) })
             .addComponent(bar(button("Add app") { editApp(-1) },
                 button("Edit") { if (services.selectedIndex >= 0) editApp(services.selectedIndex) },
@@ -280,6 +287,8 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
 
     private fun <T> DefaultListModel<T>.items() = (0 until size()).map { get(it) }
     override fun isModified() = worktrees.isSelected != initial.worktrees || background.isSelected != initial.background ||
+        checks.isSelected != initial.verification || gitOps.isSelected != initial.localGit ||
+        nativeEdits.isSelected != initial.refactoring || chains.isSelected != initial.chains || isolated.isSelected != initial.isolated ||
         writers.isSelected != initial.parallelWriters || readers.selectedItem != initial.parallelReaders || ide.isSelected != initial.ide || terminal.isSelected != initial.terminal || scheduling.isSelected != initial.scheduling ||
         apps.items() != initial.apps || jobs.items() != initial.jobs || tokens.isNotEmpty()
 
@@ -302,7 +311,8 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         store.update(project) {
             if (it != current) throw ConfigurationException("Workflow state changed. Reset to reload it.")
             WorkflowOptions(terminal.isSelected, scheduling.isSelected, approved, jobs.items(), ide.isSelected,
-                worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int, writers.isSelected)
+                worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int, writers.isSelected,
+                checks.isSelected, gitOps.isSelected, nativeEdits.isSelected, chains.isSelected, isolated.isSelected)
         }
         if (!terminal.isSelected || !background.isSelected) project.getServiceIfCreated(TerminalJobs::class.java)?.stopAll()
         current.jobs.mapNotNull { it.fixed }.filter { request -> jobs.items().none { it.fixed == request } }.forEach {
@@ -319,6 +329,11 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         initial = store.forProject(project)
         ide.isSelected = initial.ide
         worktrees.isSelected = initial.worktrees
+        checks.isSelected = initial.verification
+        gitOps.isSelected = initial.localGit
+        nativeEdits.isSelected = initial.refactoring
+        chains.isSelected = initial.chains
+        isolated.isSelected = initial.isolated
         writers.isSelected = initial.parallelWriters
         readers.selectedItem = initial.parallelReaders.coerceIn(1, 3)
         background.isSelected = initial.background && initial.terminal
