@@ -4350,6 +4350,15 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val normal = prompts.createSystemPrompt(project, ee.carlrobert.codegpt.settings.service.ServiceType.CUSTOM_OPENAI, null)
         val request = normal + "\n\nSynthetic skill instructions." + prompts.PLAN_INSTRUCTION
         val compact = prompts.inspectionPrompt(request)
+        val edit = prompts.focusedEditPrompt(normal + "\n\nSynthetic skill instructions.")
+        assertTrue(edit.length < normal.length / 2 && edit.contains("old_string"))
+        assertTrue(edit.endsWith("Synthetic skill instructions."))
+        assertEquals(request, prompts.focusedEditPrompt(request))
+        assertEquals("Custom policy", prompts.focusedEditPrompt("Custom policy"))
+        val focus = ee.carlrobert.codegpt.agent.strategy.ExplicitInspection
+        assertTrue(focus.singleChange("Change only the label."))
+        assertFalse(focus.singleChange("Change only the label and run the tests."))
+        assertFalse(focus.singleChange("Modify this class and its callers."))
         assertTrue(compact.length < normal.length / 2)
         assertTrue(compact.startsWith(normal.substringBefore("# Project questions and skills")))
         assertTrue(compact.contains("read-only Plan mode"))

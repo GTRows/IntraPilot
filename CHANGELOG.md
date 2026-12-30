@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-12-30
 
+- Limit the first proposal for narrow repairs of small files to one reviewed Edit of the successfully read target.
 - Route explicit line navigation to the IntelliJ editor and start clear single-source repair requests with an exact read.
 
 - Add a task center with independent worktree launches and cross-window progress.
