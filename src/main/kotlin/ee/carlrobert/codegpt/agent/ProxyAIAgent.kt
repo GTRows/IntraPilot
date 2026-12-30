@@ -52,7 +52,9 @@ data class ToolError(val message: String)
 
 object ProxyAIAgent {
 
-    internal const val MAX_INTERACTIVE_STEPS = 1000
+    // Koog requires an integer ceiling even for open-ended interactive sessions.
+    internal fun iterationLimit(scheduled: Boolean?, delegated: Boolean): Int =
+        if (scheduled == false && !delegated) Int.MAX_VALUE else 250
 
     private val logger = KotlinLogging.logger { }
 
@@ -144,8 +146,7 @@ object ProxyAIAgent {
                     }
                 },
                 model = agentModel,
-                maxAgentIterations = if (session?.scheduled == false && primary == null) MAX_INTERACTIVE_STEPS
-                    else ToolRunProgress.INITIAL_STEPS,
+                maxAgentIterations = iterationLimit(session?.scheduled, primary != null),
                 serializer = koogJsonSerializer
             ),
             toolRegistry = toolRegistry

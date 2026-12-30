@@ -6453,6 +6453,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         inspectStream: (Prompt, List<ToolDescriptor>) -> Unit = { _, _ -> },
         approve: (String) -> Boolean = { error("Unexpected edit approval") },
         maxSteps: Int = 20,
+        timeoutMillis: Long = 15_000,
         tasks: Boolean = false,
         offered: (List<ToolDescriptor>) -> Unit = {},
         goal: () -> String? = { null },
@@ -6529,7 +6530,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             runBlocking {
                 val agent = service.createAgent()
                 try {
-                    withTimeout(15000) { agent.run(MessageWithContext(input)) }
+                    withTimeout(timeoutMillis) { agent.run(MessageWithContext(input)) }
                 } finally {
                     agent.close()
                     ee.carlrobert.codegpt.agent.ToolRunContext.cleanupSession(session)
@@ -6770,7 +6771,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         addSearchFile(root, "steps/cancel.txt", "before")
         var approvals = 0
         val failure = runCatching {
-            runParentFixture(approve = { approvals++; true }) { turn, _ ->
+            runParentFixture(approve = { approvals++; true }, maxSteps = ProxyAIAgent.iterationLimit(false, false)) { turn, _ ->
                 if (turn == 1) listOf(PromptMessage.Tool.Call("r", "Read",
                     """{"file_path":"steps/cancel.txt"}""", ResponseMetaInfo.Empty))
                 else {
@@ -6826,14 +6827,30 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testInteractiveRepeatedReadsStillStopWithoutStepBudget() {
+        addSearchFile(useSearchContentRoot(), "steps/repeat.txt", "same result")
+        val answer = runParentFixture(maxSteps = ProxyAIAgent.iterationLimit(false, false)) { turn, _ ->
+            check(turn <= 6) { "Repeated reads did not stop" }
+            listOf(PromptMessage.Tool.Call("repeat-$turn", "Read",
+                """{"file_path":"steps/repeat.txt","offset":1,"limit":1}""", ResponseMetaInfo.Empty))
+        }
+        assertThat(answer).startsWith("Incomplete: repeated tools made no progress").doesNotContain("step budget")
+    }
+
     fun testInteractiveRunContinuesPastTheOldStepLimit() {
-        addSearchFile(useSearchContentRoot(), "steps/long.txt", (1..150).joinToString("\n") { "item_$it" })
-        val answer = runParentFixture(maxSteps = ProxyAIAgent.MAX_INTERACTIVE_STEPS) { turn, prompt ->
+        val steps = ProxyAIAgent.iterationLimit(scheduled = false, delegated = false)
+        assertEquals(Int.MAX_VALUE, steps)
+        assertEquals(250, ProxyAIAgent.iterationLimit(true, false))
+        assertEquals(250, ProxyAIAgent.iterationLimit(false, true))
+        assertEquals(250, ProxyAIAgent.iterationLimit(null, false))
+        val rows = 520
+        addSearchFile(useSearchContentRoot(), "steps/long.txt", (1..rows).joinToString("\n") { "item_$it" })
+        val answer = runParentFixture(maxSteps = steps, timeoutMillis = 60_000) { turn, prompt ->
             if (turn > 1) {
                 val result = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().last()
                 assertThat(result.content).contains("item_${turn - 1}")
             }
-            if (turn == 151) listOf(PromptMessage.Assistant("All rows checked.", ResponseMetaInfo.Empty))
+            if (turn == rows + 1) listOf(PromptMessage.Assistant("All rows checked.", ResponseMetaInfo.Empty))
             else listOf(PromptMessage.Tool.Call("row-$turn", "Read",
                 """{"file_path":"steps/long.txt","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
         }

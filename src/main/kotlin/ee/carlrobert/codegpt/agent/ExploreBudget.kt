@@ -233,10 +233,6 @@ internal class ToolRunProgress(
     project: Project? = null,
     taskRecovery: Boolean = false
 ) {
-    companion object {
-        const val INITIAL_STEPS = 250
-    }
-
     private val seen = linkedSetOf<String>()
     private val mismatches = mutableMapOf<Pair<String, String>, EditTool.Issue>()
     private val skippedEdits = mutableSetOf<Pair<String, String>>()
@@ -397,12 +393,10 @@ internal class ToolRunProgress(
             ResponseMetaInfo.Empty
         )
         // Another batch needs both execute and send-results nodes, then a finish node.
-        // Each new source observation or confirmed change can fund one more execute/result pair.
         val maximum = context.config.maxAgentIterations
-        val allowance = minOf(maximum, INITIAL_STEPS + 2 * (searches.observations + confirmedChanges))
-        val remaining = allowance - context.stateManager.withStateLock { it.iterations }
         val reason = when {
-            remaining <= 4 -> "step budget reached"
+            maximum != Int.MAX_VALUE && context.stateManager.withStateLock { it.iterations } >= maximum - 4 ->
+                "step budget reached"
             writeIssue != null && staleRounds >= 2 -> "write blocked"
             repeatedEdit != null && staleRounds > 0 -> "repeated edit mismatch"
             staleRounds >= 4 -> "repeated tools made no progress"
