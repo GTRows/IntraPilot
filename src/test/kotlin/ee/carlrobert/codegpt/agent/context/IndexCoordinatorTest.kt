@@ -21,6 +21,11 @@ import ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient
 import ee.carlrobert.codegpt.agent.koogJsonSerializer
 import ee.carlrobert.codegpt.agent.learning.LearningCoordinator
 import ee.carlrobert.codegpt.agent.learning.TurnEvidence
+import ee.carlrobert.codegpt.agent.learning.TerminalOutcome
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.ToolResultKind
+import ai.koog.serialization.JSONObject
+import ai.koog.serialization.typeToken
 import ee.carlrobert.codegpt.agent.strategy.HistoryCompressionConfig
 import ee.carlrobert.codegpt.agent.strategy.SingleRunStrategyProvider
 import ee.carlrobert.codegpt.agent.strategy.codeAgentCompression
@@ -305,6 +310,135 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             write("Probe.java", "public class Probe { public int changed; }")
             assertTrue(first != outside { index.recallKey(restarted, "Probe.java", key, "color") })
             index.stop()
+            val auto = selected.copy(warm = false, serve = false, continuous = true)
+            assertFalse(outside { index.activate(auto) })
+            val latest = title.replace("02", "04")
+            write("AGENTS.md", "$latest\nIntraPilot Context 04 | demo-local\n" +
+                "Context 04 features | continuous learning | local file relationships\n")
+            ContextProfile.commands.forEach {
+                write(".intrapilot/commands/$it.md", "$latest demo-local/PROFILE.md\n{{arguments}}")
+            }
+            write("Second.java", "public class Second {}")
+            assertTrue(outside { ContextProfile.inspect(project, auto.folder)?.startsWith("04:") == true })
+            outside {
+                val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(project.basePath)
+                assertEquals(access.directoryIdentity("."), access.directoryIdentity("."))
+            }
+            assertTrue(outside { index.activate(auto) })
+            val saved = requireNotNull(index.savedGrant())
+            index.stop()
+            outside {
+                runBlocking {
+                    val session = AgentSession("continuous", Conversation())
+                    val message = MessageWithContext("Inspect the pair")
+                    val lessons = project.service<LearningCoordinator>()
+                    val ticket = lessons.submitted(session, message)
+                    val turn = requireNotNull(lessons.begin(session, message, ticket))
+                    assertEquals(saved, index.continuousGrant(turn.epoch))
+                    val paths = listOf("Probe.java", "Second.java")
+                    val calls = paths.map { Message.Tool.Call(it, "Read", "{}", ResponseMetaInfo.Empty) }
+                    val answers = paths.map { path ->
+                        val value: ReadTool.Result = ReadTool.Result.Success(path, "synthetic", 1, false, "java")
+                        ReceivedToolResult(path, "Read", JSONObject(emptyMap()), "Read", "synthetic",
+                            ToolResultKind.Success, koogJsonSerializer.encodeToJSONElement(value, typeToken<ReadTool.Result>()))
+                    }
+                    turn.observe(calls, answers)
+                    turn.finish(TerminalOutcome.ANSWER)
+                    lessons.publish(turn)
+                    lessons.finished(session.sessionId, ticket)
+                    assertNotNull(turn.status(), lessons.review(session.sessionId))
+                    val ready = withTimeoutOrNull(15000L) {
+                        while (index.companions("Probe.java").isEmpty()) delay(100)
+                        true
+                    }
+                    assertTrue(lessons.automaticStatus() + " " + index.continuousStatus(), ready == true)
+                    assertEquals("Second.java", index.companions("Probe.java").single().file.path)
+                }
+            }
+            index.stop()
+            assertEquals("Probe.java", outside { index.companions("Second.java") }.single().file.path)
+            assertEquals(saved, index.savedGrant())
+            index.stop()
+            assertEquals(listOf("Second.java"), outside {
+                index.rankReferences("Probe.java", listOf("Unrelated.java", "Second.java"))
+            })
+            assertTrue(outside { index.rankReferences("Probe.java", listOf("Unrelated.java")) }.isEmpty())
+            write("Second.java", "public class Second { int value; }")
+            assertTrue(outside { index.companions("Probe.java") }.isEmpty())
+            index.stop()
+            write("AGENTS.md", "$latest\nIntraPilot Context 04 | demo-local\n" +
+                "Context 04 features | continuous learning | local file relationships\nChanged rules\n")
+            assertFalse(outside { index.restore() })
+            assertTrue(outside { index.companions("Probe.java") }.isEmpty())
+            assertNull(index.learningEpoch())
+            index.disableLearning(true)
+            assertNull(index.savedGrant())
+            assertFalse(outside { index.restore() })
+            val semantic = auto.copy(semantic = true)
+            assertFalse(outside { index.activate(semantic) })
+            val fifth = title.replace("02", "05")
+            write("AGENTS.md", "$fifth\nIntraPilot Context 05 | demo-local\n" +
+                "Context 05 features | semantic facts | conflict detection | confidence\n")
+            ContextProfile.commands.forEach {
+                write(".intrapilot/commands/$it.md", "$fifth demo-local/PROFILE.md\n{{arguments}}")
+            }
+            fun declaration(flag: Boolean) = "class Probe {\nboolean active() { return $flag; }\n}"
+            write("Probe.java", declaration(true))
+            assertTrue(outside { index.activate(semantic) })
+            outside {
+                val epoch5 = requireNotNull(index.learningEpoch())
+                val partial = ReadTool.Result.Success("Probe.java", "1\tclass Probe {", 1, false, "java", endLine = 1)
+                val read = ee.carlrobert.codegpt.agent.learning.JavaEvidence.pageDigest(partial)
+                assertNull(read)
+                assertNull(index.observation(epoch5, "Probe.java", ".", expectedRead = read)?.facts)
+                assertNull(index.observation(epoch5, "Probe.java", ".", expectedRead = contextDigest("class Probe {")))
+                assertTrue(index.factReports("Probe.java").isEmpty())
+            }
+            index.stop()
+            fun observeFlag(flag: Boolean, expected: String, pair: Boolean) = outside {
+                runBlocking {
+                    val session = AgentSession("semantics", Conversation())
+                    val message = MessageWithContext("Inspect local flag")
+                    val lessons = project.service<LearningCoordinator>()
+                    val ticket = lessons.submitted(session, message)
+                    val turn = requireNotNull(lessons.begin(session, message, ticket))
+                    val paths = if (pair) listOf("Probe.java", "Second.java") else listOf("Probe.java")
+                    val calls = paths.map { Message.Tool.Call(it, "Read", "{}", ResponseMetaInfo.Empty) }
+                    val answers = paths.map { path ->
+                        val text = if (path == "Probe.java") declaration(flag) else "public class Second { int value; }"
+                        val content = text.lines().mapIndexed { line, body -> "${line + 1}\t$body" }.joinToString("\n")
+                        val value: ReadTool.Result = ReadTool.Result.Success(path, content, text.lines().size, false, "java")
+                        ReceivedToolResult(path, "Read", JSONObject(emptyMap()), "Read", text,
+                            ToolResultKind.Success, koogJsonSerializer.encodeToJSONElement(value, typeToken<ReadTool.Result>()))
+                    }
+                    turn.observe(calls, answers)
+                    turn.finish(TerminalOutcome.ANSWER)
+                    lessons.publish(turn)
+                    lessons.finished(session.sessionId, ticket)
+                    assertNotNull(turn.status(), lessons.review(session.sessionId))
+                    val ready = withTimeoutOrNull(15000L) {
+                        while (index.factReports("Probe.java").singleOrNull()?.confidence?.name != expected) delay(200)
+                        true
+                    }
+                    assertTrue(expected + " " + lessons.automaticStatus(), ready == true)
+                }
+            }
+            observeFlag(true, "TENTATIVE", true)
+            fun ranked() = outside { index.rankReferences("Probe.java", listOf("Second.java", "Unrelated.java")) }
+            assertTrue(ranked().isEmpty())
+            observeFlag(true, "SUPPORTED", false)
+            assertTrue(ranked().isEmpty())
+            observeFlag(true, "STABLE", false)
+            index.stop()
+            assertEquals(listOf("Second.java"), ranked())
+            write("Probe.java", declaration(false))
+            assertTrue(outside { index.factReports("Probe.java") }.isEmpty())
+            observeFlag(false, "CONFLICT", true)
+            assertTrue(ranked().isEmpty())
+            index.stop()
+            assertTrue(outside { index.factReports("Probe.java") }.single().render().contains("previously returns literal true"))
+            index.disableLearning(true)
+            assertTrue(outside { index.factReports("Probe.java") }.isEmpty())
             write(".intrapilot/settings.json", """{"permissions":{"ask":["Read(AGENTS.md)"]}}""")
             assertFalse(outside { index.activate(selected) })
             write(".intrapilot/settings.json", """{"permissions":{"deny":["Read(AGENTS.md)"]}}""")
@@ -314,7 +448,7 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             write(".intrapilot/settings.json", "{")
             assertFalse(outside { index.activate(selected) })
         } finally {
-            index.stop()
+            index.disableLearning(true)
             map.setDictionary(prior)
             for ((path, bytes) in originals) {
                 if (bytes == null) Files.deleteIfExists(path) else Files.write(path, bytes)

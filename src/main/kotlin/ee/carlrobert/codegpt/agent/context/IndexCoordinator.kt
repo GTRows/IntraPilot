@@ -27,6 +27,13 @@ import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.psi.PsiDocumentManager
 import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.learning.Confidence
+import ee.carlrobert.codegpt.agent.learning.FactReport
+import ee.carlrobert.codegpt.agent.learning.JavaEvidence
+import ee.carlrobert.codegpt.agent.learning.LearnedFile
+import ee.carlrobert.codegpt.agent.learning.ContinuousMemory
+import ee.carlrobert.codegpt.agent.learning.LearningGrant
+import ee.carlrobert.codegpt.agent.learning.ObservedFile
 import ee.carlrobert.codegpt.agent.tools.ProjectCodeMap
 import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
@@ -94,7 +101,9 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val preferences: String,
         val policy: Any,
         val map: ProjectCodeMap,
-        val catalog: DecisionCatalog
+        val catalog: DecisionCatalog,
+        val grant: LearningGrant?,
+        val directoryKeys: Map<String, Any>
     ) {
         val available get() = membership.roots
         val queue = WorkingSet()
@@ -257,9 +266,32 @@ internal class IndexCoordinator(private val project: Project, private val scope:
 
     private fun policy(): Any? = contextPolicy(project)?.let { it.ignore to it.permissions }
 
-    fun activate(scope: ContextScope): Boolean {
-        stop()
-        val ticket = synchronized(lock) { serial }
+    private val storage get() = service<ContinuousMemory>()
+    private val projectId get() = contextDigest(requireNotNull(base))
+
+    fun savedGrant() = if (base == null || disposed || project.isDisposed) null else storage.current(projectId)
+
+    fun disableLearning(forget: Boolean = false) {
+        synchronized(lock) {
+            if (base != null) {
+                if (forget) storage.forget(projectId) else storage.disable(projectId)
+            }
+            stop()
+        }
+    }
+
+    fun restore(): Boolean {
+        val saved = savedGrant() ?: return false
+        return activateScope(saved.selection(), saved.model, saved)
+    }
+
+    fun activate(scope: ContextScope, model: String = "-"): Boolean {
+        disableLearning()
+        return activateScope(scope, model, null)
+    }
+
+    private fun activateScope(scope: ContextScope, model: String, restoring: LearningGrant?): Boolean {
+        val ticket = synchronized(lock) { if (active != null) return false else serial }
         return checkContext {
             val choice = scope.copy(roots = scope.roots.toSet())
             val preferences = AgentPreferences(project)
@@ -268,12 +300,37 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             listeners
             val rules = policy() ?: return@checkContext false
             val profile = ContextProfile.inspect(project, choice.folder) ?: return@checkContext false
-            if ((choice.recall || choice.background) && !profile.startsWith("03:")) return@checkContext false
-            val state = Activation(choice, membership(), ticket, profile, preferences.revision,
-                rules, project.service(), project.service())
+            if ((choice.recall || choice.background) && profile.startsWith("02:")) return@checkContext false
+            val members = membership()
+            val directoryKeys = mutableMapOf<String, Any>()
+            val grant = if (choice.continuous) {
+                if (!profile.startsWith("04:") && !profile.startsWith("05:") ||
+                    choice.semantic && !profile.startsWith("05:") || choice.modelRank != (model != "-")) return@checkContext false
+                val parts = mutableListOf(profile, preferences.revision, rules.toString())
+                val access = ProjectFileAccess(base)
+                for (root in members.roots.sorted()) {
+                    val head = members.heads[root]
+                    val ref = when {
+                        head == null -> "local"
+                        head.first != null -> "branch/" + head.first
+                        else -> "detached/" + requireNotNull(head.second)
+                    }
+                    val key = access.directoryIdentity(root)
+                    directoryKeys[root] = key
+                    parts += listOf(root, key.toString(), ref)
+                }
+                LearningGrant(projectId, choice.folder, choice.roots, ReviewMemory.key(parts), model, choice.semantic)
+            } else null
+            if (restoring != null && grant != restoring) return@checkContext false
+            val state = Activation(choice, members, ticket, profile, preferences.revision,
+                rules, project.service(), project.service(), grant, directoryKeys)
             if (!state.available.containsAll(choice.roots)) return@checkContext false
             synchronized(lock) {
                 if (disposed || serial != ticket || active != null || project.isDisposed) return@checkContext false
+                if (grant != null) {
+                    if (restoring != null && savedGrant() != grant) return@checkContext false
+                    if (restoring == null && !storage.authorize(grant)) return@checkContext false
+                }
                 active = state
                 if (choice.catalog) enqueue(state, choice.index, true)
                 state.worker = this.scope.launch(Dispatchers.IO) { maintain(state) }
@@ -370,6 +427,11 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val state = active ?: return@checkContext null
         if (relativePath.startsWith(state.selection.folder + "/", true) || !valid(state)) return@checkContext null
         val root = owner(state, relativePath) ?: return@checkContext null
+        if (state.grant != null) {
+            val access = ProjectFileAccess(base)
+            if (access.directoryIdentity(".") != state.directoryKeys["."] ||
+                root != "." && access.directoryIdentity(root) != state.directoryKeys[root]) return@checkContext null
+        }
         root.takeIf { checkedFile(relativePath, false) != null && compatible(state) }
     }
 
@@ -388,6 +450,109 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             names.size <= 512 && names.filter { it.equals(note.name, true) } == listOf(note.name)
         }
         relative.takeIf { unique && compatible(state) }
+    }
+
+    fun continuousGrant(epoch: Long): LearningGrant? {
+        val state = active ?: return null
+        return state.grant?.takeIf { state.epoch == epoch && compatible(state) && it == savedGrant() }
+    }
+
+    fun continuousIdle(epoch: Long) = continuousGrant(epoch) != null && !busy()
+
+    fun observation(
+        epoch: Long, relative: String, owner: String, expectedRead: String? = null, display: Boolean = false
+    ): ObservedFile? = checkContext {
+        val grant = continuousGrant(epoch) ?: return@checkContext null
+        if (relative.length > 320 || currentOwner(relative) != owner) return@checkContext null
+        val access = ProjectFileAccess(base)
+        val path = access.resolve(relative)
+        val identity = access.fileIdentity(path)
+        require(Files.size(path) in 1L..1048576L)
+        val revision = access.revision(path)
+        require(revision.exists && revision.bytes.size in 1..1048576 && access.matches(path, revision))
+        val facts = if ((display || expectedRead != null) && grant.semantic &&
+            relative.endsWith(".java") && revision.bytes.size <= 65536) {
+            val text = access.decode(revision.bytes).removePrefix("\uFEFF")
+            if (expectedRead != null && JavaEvidence.sourceDigest(text) != expectedRead) return@checkContext null
+            JavaEvidence.read(project, text).also {
+                require(access.matches(path, revision))
+            }
+        } else null
+        require(access.fileIdentity(path) == identity && currentOwner(relative) == owner && continuousGrant(epoch) == grant)
+        val contents = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(revision.bytes))
+        ObservedFile(relative, ReviewMemory.key(listOf(grant.id, owner, relative, identity.toString(), contents)), facts)
+    }
+
+    private fun lookupEpoch(): Long? {
+        if (active == null && !restore()) return null
+        return learningEpoch()
+    }
+
+    fun factReports(relative: String): List<FactReport> {
+        val epoch = lookupEpoch() ?: return emptyList()
+        val grant = continuousGrant(epoch)?.takeIf { it.semantic } ?: return emptyList()
+        val owner = currentOwner(relative) ?: return emptyList()
+        val fresh = observation(epoch, relative, owner) ?: return emptyList()
+        if (!storage.hasFacts(grant, fresh)) return emptyList()
+        val source = observation(epoch, relative, owner, display = true) ?: return emptyList()
+        if (source.stamp != fresh.stamp) return emptyList()
+        return storage.reports(grant, source).takeIf {
+            continuousGrant(epoch) == grant && observation(epoch, relative, owner) == source.copy(facts = null)
+        }.orEmpty()
+    }
+
+    private fun reliable(epoch: Long, grant: LearningGrant, owner: String, path: String): Boolean {
+        if (!grant.semantic || !path.endsWith(".java")) return true
+        val fresh = observation(epoch, path, owner) ?: return false
+        if (!storage.hasFacts(grant, fresh)) return !storage.hasFacts(grant, fresh, anyRevision = true)
+        val source = observation(epoch, path, owner, display = true) ?: return false
+        if (source.stamp != fresh.stamp) return false
+        val facts = source.facts ?: return false
+        val reports = storage.reports(grant, source)
+        return reports.isNotEmpty() && reports.size == facts.size && reports.all { it.confidence == Confidence.STABLE }
+    }
+
+    fun companions(relative: String): List<LearnedFile> {
+        val epoch = lookupEpoch() ?: return emptyList()
+        val grant = continuousGrant(epoch) ?: return emptyList()
+        val owner = currentOwner(relative) ?: return emptyList()
+        val anchor = observation(epoch, relative, owner) ?: return emptyList()
+        val matches = storage.related(grant, anchor).filter { observation(epoch, it.file.path, owner) == it.file }
+        return if (matches.isNotEmpty() && observation(epoch, relative, owner) == anchor)
+            matches.take(3) else emptyList()
+    }
+
+    fun rankReferences(relative: String, candidates: List<String>): List<String> {
+        val epoch = lookupEpoch() ?: return emptyList()
+        val grant = continuousGrant(epoch) ?: return emptyList()
+        val owner = currentOwner(relative) ?: return emptyList()
+        if (!reliable(epoch, grant, owner, relative)) return emptyList()
+        val direct = companions(relative).map { it.file.path }.filter {
+            it in candidates && reliable(epoch, grant, owner, it)
+        }
+        if (direct.isNotEmpty()) return direct.takeIf { continuousGrant(epoch) == grant }.orEmpty()
+        val examples = storage.pattern(grant, relative, candidates)
+        if (examples.isEmpty()) return emptyList()
+        for ((source, target) in examples) {
+            if (observation(epoch, source.path, owner) != source ||
+                observation(epoch, target.path, owner) != target ||
+                !reliable(epoch, grant, owner, source.path) || !reliable(epoch, grant, owner, target.path)) return emptyList()
+        }
+        val role = CompanionRanking.role(examples.first().second.path)
+        return candidates.filter { CompanionRanking.role(it) == role && currentOwner(it) == owner &&
+            reliable(epoch, grant, owner, it) }
+            .takeIf { currentOwner(relative) == owner && continuousGrant(epoch) == grant }.orEmpty()
+    }
+
+    fun continuousStatus(): String {
+        if (base == null) return "No project scope."
+        val mode = when {
+            active?.grant != null -> "Continuous learning active"
+            savedGrant() != null -> "Saved selection. Revalidation required on the next eligible Build or learned-file lookup"
+            else -> "Continuous learning off"
+        }
+        return "$mode. Stored relationships: " + storage.count(projectId) + ". Stored facts: " + storage.factCount(projectId)
     }
 
     fun backgroundReady(epoch: Long): Boolean {

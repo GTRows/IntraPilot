@@ -137,6 +137,11 @@ internal class ProjectFileAccess(basePath: String?) {
         return localIdentity(path, attrs)
     }
 
+    internal fun directoryIdentity(name: String): Any {
+        val path = if (name == ".") root.also { validateRoot() } else resolve(name)
+        return directoryKey(path, requireNotNull(attributes(path)))
+    }
+
     internal fun fileIdentity(path: Path): Any {
         require(resolve(path.toString()) == path)
         val attrs = requireNotNull(attributes(path))

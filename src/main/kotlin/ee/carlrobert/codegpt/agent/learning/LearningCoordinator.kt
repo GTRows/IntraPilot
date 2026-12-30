@@ -2,6 +2,11 @@ package ee.carlrobert.codegpt.agent.learning
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import ee.carlrobert.codegpt.agent.context.CompanionRanking
+import ee.carlrobert.codegpt.agent.context.ContextRequestBudget
+import ee.carlrobert.codegpt.agent.context.contextDigest
+import kotlinx.coroutines.Dispatchers
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.clients.ContextModelRequest
@@ -31,6 +36,9 @@ internal class LearningCoordinator(private val project: Project, private val sco
     )
 
     private val queue = LessonQueue()
+    private var automatic: Job? = null
+    private var budget: ContextRequestBudget? = null
+    @Volatile private var last = "No automatic observations yet."
     private var pending: Pending? = null
     private var expiry: Job? = null
     private var owner: String? = null
@@ -41,6 +49,7 @@ internal class LearningCoordinator(private val project: Project, private val sco
     fun clear() {
         serial++
         owner = null
+        budget = null
         invalidateSources()
     }
 
@@ -51,6 +60,8 @@ internal class LearningCoordinator(private val project: Project, private val sco
     }
 
     private fun discardReceipts() {
+        automatic?.cancel()
+        automatic = null
         changes++
         pending = null
         expiry?.cancel()
@@ -65,12 +76,15 @@ internal class LearningCoordinator(private val project: Project, private val sco
 
     fun submitted(session: AgentSession, message: MessageWithContext): Long? {
         val allowed = !project.isDisposed && TurnEvidence.eligible(session, message) &&
-            project.getServiceIfCreated(IndexCoordinator::class.java)?.learningEpoch() != null
+            (project.getServiceIfCreated(IndexCoordinator::class.java)?.learningEpoch() != null ||
+                project.basePath?.let { service<ContinuousMemory>().current(
+                    contextDigest(it.replace('\\', '/').trimEnd('/'))) } != null)
         return synchronized(this) {
             queue.submitted(session.sessionId, session.contextBudget, allowed)
             serial++
             owner = null
             discardReceipts()
+            budget = if (allowed) session.contextBudget else null
             if (!allowed) return@synchronized null
             owner = session.sessionId
             serial
@@ -83,12 +97,14 @@ internal class LearningCoordinator(private val project: Project, private val sco
     fun begin(session: AgentSession, message: MessageWithContext, ticket: Long?): TurnEvidence? {
         if (ticket == null || project.isDisposed || !TurnEvidence.eligible(session, message)) return null
         val sessionId = session.sessionId
-        val index = project.getServiceIfCreated(IndexCoordinator::class.java) ?: return null
+        if (!matches(sessionId, ticket)) return null
+        val index = project.service<IndexCoordinator>()
+        if (index.selection() == null && index.savedGrant() != null) index.restore()
         val epoch = index.learningEpoch() ?: return null
         if (!matches(sessionId, ticket)) return null
         return TurnEvidence(sessionId, message.id, epoch, {
             !project.isDisposed && matches(sessionId, ticket) && index.learningEpoch() == epoch
-        }, { synchronized(this) { changes } }) { path -> checkContext { revision(index, path, epoch) } }
+        }, { synchronized(this) { changes } }, index.continuousGrant(epoch)?.semantic == true) { path -> checkContext { revision(index, path, epoch) } }
     }
 
     private fun revision(index: IndexCoordinator, name: String, epoch: Long): SourceRevision? {
@@ -109,6 +125,8 @@ internal class LearningCoordinator(private val project: Project, private val sco
 
     suspend fun publish(evidence: TurnEvidence) {
         val revision = synchronized(this) { changes }
+        val index = project.getServiceIfCreated(IndexCoordinator::class.java)
+        val grant = index?.continuousGrant(evidence.epoch)
         val item = evidence.seal() ?: return
         val context = currentCoroutineContext()
         context.ensureActive()
@@ -117,9 +135,54 @@ internal class LearningCoordinator(private val project: Project, private val sco
                 project.isDisposed || !context.job.isActive) return
             pending = Pending(evidence, item, System.nanoTime())
             queue.published(evidence.sessionId, item.id)
+            val turnBudget = budget
+            if (grant != null && turnBudget != null) {
+                val ticket = turnBudget.ticket()
+                automatic = scope.launch(Dispatchers.IO) {
+                    checkContext { collect(index, grant, evidence, item, turnBudget, ticket) }
+                }
+            }
             expiry = scope.launch {
                 delay(TimeUnit.MINUTES.toMillis(30))
                 dismiss(evidence.sessionId, item.id)
+            }
+        }
+    }
+
+    private suspend fun collect(
+        index: IndexCoordinator, grant: LearningGrant, evidence: TurnEvidence, item: LessonCandidate,
+        budget: ContextRequestBudget, ticket: Long
+    ) {
+        val memory = service<ContinuousMemory>()
+        val epoch = evidence.epoch
+        val job = currentCoroutineContext().job
+        val ownerId = evidence.sessionId
+        var ranking = "local"
+        val recorded = ContinuousWorker.collect(item, budget, ticket, semantic = grant.semantic,
+            idle = { !project.isDisposed && index.continuousIdle(epoch) },
+            fresh = { review(ownerId)?.id == item.id && index.continuousGrant(epoch) == grant },
+            observe = observe@{ paths ->
+                val root = index.currentOwner(paths.first()) ?: return@observe null
+                paths.map { path ->
+                    index.observation(epoch, path, root, expectedRead = item.completeReads[path]) ?: return@observe null
+                }
+            },
+            rank = if (grant.model == "-") null else { paths, valid ->
+                ranking = "local, model unavailable or abstained"
+                val request = ContextModelRequest.prepare(CompanionRanking.prepare(paths, item.changed))
+                if (request.approvalStamp == grant.model && valid() && memory.reserve(grant)) {
+                    request.send(valid)?.also { ranking = "model ranked" }
+                } else null
+            },
+            publish = { files, origin, preferred ->
+                synchronized(this) {
+                    job.isActive && pending?.item?.id == item.id && owner == ownerId &&
+                        memory.record(grant, files, origin, preferred)
+                }
+            })
+        synchronized(this) {
+            if (job.isActive && pending?.item?.id == item.id) {
+                last = if (recorded) "Last observation saved ($ranking)." else "No eligible fresh evidence."
             }
         }
     }
@@ -142,7 +205,13 @@ internal class LearningCoordinator(private val project: Project, private val sco
         if (ticket != null && matches(sessionId, ticket)) queue.finished(sessionId)
     }
 
-    fun cancelBackground(sessionId: String) = queue.cancel(sessionId)
+    @Synchronized fun cancelBackground(sessionId: String) {
+        queue.cancel(sessionId)
+        if (owner == sessionId) automatic?.cancel()
+    }
+
+    @Synchronized fun automaticStatus() =
+        if (automatic?.isActive == true) "Learning from the latest Build." else last
     fun backgroundStatus(sessionId: String) = queue.status(sessionId)
     fun arrangement(sessionId: String, receipt: UUID) = queue.suggestion(sessionId, receipt)
 

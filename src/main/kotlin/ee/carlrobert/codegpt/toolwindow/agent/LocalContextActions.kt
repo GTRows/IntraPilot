@@ -58,13 +58,52 @@ internal class LocalContextActions(
         item("Inspect status...") {
             val status = withContext(Dispatchers.IO) {
                 val active = index.selection()
-                index.status() + "\n" + if (active == null) "No scope selected."
+                index.continuousStatus() + "\n" + lessons.automaticStatus() + "\n" +
+                    index.status() + "\n" + if (active == null) "No scope selected."
                 else "Roots: " + active.roots.joinToString() + "\n" + catalog.status() +
                     "\n" + promotion.status(id) + "\n" + lessons.backgroundStatus(id) +
                     "\nRecall entries in project: " + memory.getState().entries.size + "\n" +
                     if (lessons.review(id) == null) "No current lesson receipts." else "Receipts available for review."
             }
             if (available()) notice(status)
+        }
+        item("Learned files for attachment...") {
+            if (!idle()) return@item
+            val attached = selected().singleOrNull() ?: return@item notice("Attach one saved file.")
+            val files = withContext(Dispatchers.IO) {
+                checkContext {
+                    val base = Path.of(requireNotNull(project.basePath))
+                    val path = base.relativize(Path.of(attached)).joinToString("/")
+                    index.companions(path)
+                }.orEmpty()
+            }
+            if (!idle() || selected().singleOrNull() != attached) return@item
+            if (files.isEmpty()) return@item notice("No current learned links. Check the selection and successful Build history.")
+            form("Observed Together - Verify Before Use", "Close", plain(files.joinToString("\n") {
+                it.file.path + " | observations: " + it.count + if (it.preferred) " | model preference" else ""
+            }))
+        }
+        item("Learned facts and conflicts for attachment...") {
+            if (!idle()) return@item
+            val attached = selected().singleOrNull() ?: return@item notice("Attach one saved Java file.")
+            val facts = withContext(Dispatchers.IO) {
+                checkContext {
+                    val base = Path.of(requireNotNull(project.basePath))
+                    index.factReports(base.relativize(Path.of(attached)).joinToString("/"))
+                }.orEmpty()
+            }
+            if (!idle() || selected().singleOrNull() != attached) return@item
+            if (facts.isEmpty()) return@item notice("No current facts. Check Context 05 and complete saved Java reads.")
+            form("Local Java Evidence", "Close", plain(
+                "Repeated observations measure stability only. Check conflicting or changed declarations in source. " +
+                    "No business decision has been approved.\n\n" +
+                    facts.sortedByDescending { it.confidence == ee.carlrobert.codegpt.agent.learning.Confidence.CONFLICT }
+                        .joinToString("\n") { it.render() }, 15))
+        }
+        item("Forget all learned file relationships and facts...") {
+            if (form("Stop Learning and Forget Relationships", "Forget", plain(
+                    "Stop automatic learning, revoke its project selection and clear stored relationships and semantic facts. " +
+                        "Existing notes and reviewed lookup fingerprints remain unchanged."))) index.disableLearning(true)
         }
         item("Refresh decision index") { index.refreshCatalog() }
         item("Find decision for attached file...") { findDecision() }
@@ -89,8 +128,8 @@ internal class LocalContextActions(
             val candidate = withContext(Dispatchers.IO) { lessons.review(id) }
             if (candidate != null) lessons.dismiss(id, candidate.id)
         }
-        item("Disable and clear session context") {
-            index.stop()
+        item("Disable context and revoke continuous learning") {
+            index.disableLearning()
             notice("Local collection stopped. User files, drafts and saved lookup fingerprints are unchanged.")
         }
     }
@@ -117,7 +156,7 @@ internal class LocalContextActions(
     private suspend fun configure() {
         val roots = withContext(Dispatchers.IO) { index.roots() }
         if (roots.isEmpty()) return notice("No eligible roots. Check project trust, read preferences, hooks and path rules.")
-        val old = index.selection()
+        val old = index.selection() ?: index.savedGrant()?.selection()
         val folder = JTextField(old?.folder.orEmpty())
         val boxes = roots.map { name -> JCheckBox(name, old?.roots?.contains(name) == true).apply {
             putClientProperty("html.disable", true)
@@ -128,25 +167,66 @@ internal class LocalContextActions(
         val learn = JCheckBox("Collect main Build receipts for manual lesson review (requires catalog)", old?.learn == true)
         val recall = JCheckBox("Context 03: use reviewed lookup fingerprints across sessions", old?.recall == true)
         val background = JCheckBox("Context 03: allow one-shot background lessons with separate preview", old?.background == true)
-        val agree = JCheckBox("I checked project instructions and authorize these local operations until close.")
+        val continuous = JCheckBox("Context 04: remember related files across Builds and restarts", old?.continuous == true)
+        val rank = JCheckBox("Context 04: automatically rank observed files with an approved model", old?.modelRank == true)
+        val semantic = JCheckBox("Context 05: extract local Java facts and detect conflicts", old?.semantic == true)
+        semantic.addActionListener {
+            if (semantic.isSelected && !continuous.isSelected) continuous.doClick(0)
+        }
+        continuous.addActionListener {
+            if (continuous.isSelected) {
+                learn.isSelected = true
+                catalog.isSelected = true
+                background.isSelected = false
+            } else {
+                rank.isSelected = false
+                semantic.isSelected = false
+            }
+        }
+        val agree = JCheckBox("I checked project instructions and authorize this selection.")
         val body = JPanel(BorderLayout()).apply {
             add(plain("Select each repository separately. The outer root (.) excludes nested roots. " +
-                "Ignored, protected, linked, dirty and unapproved files are excluded. No automatic note writes. Background lessons require exact request approval. " +
+                "Ignored, protected, linked, dirty and unapproved files are excluded. No automatic note writes. Continuous learning needs a separate standing approval. " +
                 "Reapplying clears the previous selection. Use the personal folder named in the selected profile."))
             add(JScrollPane(JPanel(GridLayout(0, 1)).apply { boxes.forEach { add(it) } }).apply {
                 preferredSize = com.intellij.util.ui.JBUI.size(460, 130)
             }, BorderLayout.NORTH)
             add(JPanel(GridLayout(0, 1)).apply {
                 add(JLabel("Personal folder (name ending in -local)"))
-                add(folder); add(warm); add(catalog); add(serve); add(learn); add(recall); add(background); add(agree)
+                add(folder); add(warm); add(catalog); add(serve); add(learn); add(recall); add(background); add(continuous); add(rank); add(semantic); add(agree)
             }, BorderLayout.SOUTH)
         }
         if (!form("Local Context for This Project", "Apply", body) || !agree.isSelected) return
         val selection = ContextScope(folder.text.trim(), boxes.filter { it.isSelected }.map { it.text }.toSet(),
-            warm.isSelected, catalog.isSelected, serve.isSelected, learn.isSelected, recall.isSelected, background.isSelected)
+            warm.isSelected, catalog.isSelected, serve.isSelected, learn.isSelected, recall.isSelected, background.isSelected,
+            continuous.isSelected, rank.isSelected, semantic.isSelected)
         if (!selection.valid(roots.toSet())) return notice("Select a compatible folder, roots and features. Use Disable to stop.")
-        val ok = withContext(Dispatchers.IO) { index.activate(selection) }
-        notice(if (ok) "Selection active for this project until changed or closed."
+        val model = if (selection.modelRank) {
+            withContext(Dispatchers.IO) {
+                checkContext { ContextModelRequest.prepare(CompanionRanking.prepare(
+                    listOf("DataService.java", "DataServiceTest.java", "CardController.java"), null)) }
+            } ?: return notice("A separate managed continuousLearning approval is required. Selection unchanged.")
+        } else null
+        if (selection.continuous) {
+            val destination = if (model == null) "No model requests for this feature." else
+                "Automatic ranking via " + model.route.url + " / " + model.route.model +
+                    ". Up to 12 attempts per project per UTC day. Only fixed role labels, save status and relationship " +
+                    "flags for up to six files are sent. No paths or source. Example body:\n" + model.body
+            val facts = if (selection.semantic) "After a complete saved Java read, inspect local validation " +
+                "annotations and literal boolean declarations. Store hashed subjects, values, conflicts and up to " +
+                "eight recent Build fingerprints per fact for 90 days. Where facts exist, all must be stable for automatic " +
+                "ranking. Other files can still rank by association. No facts are sent to the model.\n\n" else ""
+            val preview = "For this project and these roots only: " + selection.roots.sorted().joinToString() +
+                "\nSave the folder and root selection in local IDE settings until revoked. Restore the selection on a " +
+                "Build or learned-file lookup if the profile, project, branch and permissions still match. " +
+                "Store relative filenames, fingerprints and counts locally for up to 90 days after last use. " +
+                "Use them for file suggestions. No automatic attachments or note writes. Stop or forget via Local context.\n\n" +
+                facts + destination
+            if (!form("Continuous Learning Across Sessions", "Enable until revoked", plain(preview, 16))) return
+        }
+        val ok = withContext(Dispatchers.IO) { index.activate(selection, model?.approvalStamp ?: "-") }
+        notice(if (ok && selection.continuous) "Continuous learning enabled for this scope. Other controls expire on close."
+            else if (ok) "Selection active for this project until changed or closed."
             else "Inactive. Check profile version, command headers, selected roots and read permissions.")
     }
 

@@ -20,7 +20,8 @@ internal data class SourceRevision(
 )
 
 internal data class LessonCandidate(
-    val id: UUID, val messageId: UUID, val sources: List<String>, val changed: String?, val reads: List<String>
+    val id: UUID, val messageId: UUID, val sources: List<String>, val changed: String?, val reads: List<String>,
+    val completeReads: Map<String, String> = emptyMap()
 )
 
 internal enum class TerminalOutcome { ANSWER, EXIT, INCOMPLETE }
@@ -31,6 +32,7 @@ internal class TurnEvidence(
     val epoch: Long,
     private val current: () -> Boolean,
     private val changes: () -> Long = { 0L },
+    private val semantic: Boolean = false,
     private val resolve: (String) -> SourceRevision?
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<TurnEvidence> {
@@ -43,7 +45,8 @@ internal class TurnEvidence(
     private enum class Origin { READ, SAVE, SEARCH_LEAD }
 
     private data class Receipt(
-        val revision: SourceRevision, val origin: Origin, val first: Int?, val last: Int?, val complete: Boolean
+        val revision: SourceRevision, val origin: Origin, val first: Int?, val last: Int?, val complete: Boolean,
+        val digest: String?
     )
 
     val generation: UUID = UUID.randomUUID()
@@ -89,7 +92,7 @@ internal class TurnEvidence(
                     if (value.unsaved || value.lineCount == 0) continue
                     val start = value.startLine ?: 1
                     record(value.filePath, Origin.READ, start, start + value.lineCount - 1,
-                        !value.clipped && !value.truncated)
+                        !value.clipped && !value.truncated, if (semantic) JavaEvidence.pageDigest(value) else null)
                 }
                 is EditTool.Result.Success -> {
                     if (value.appliedIndices.isNotEmpty() || value.replacementsMade <= 0) return reject()
@@ -120,10 +123,10 @@ internal class TurnEvidence(
         }
     }
 
-    private fun record(path: String, origin: Origin, first: Int?, last: Int?, complete: Boolean) {
+    private fun record(path: String, origin: Origin, first: Int?, last: Int?, complete: Boolean, digest: String? = null) {
         val source = resolve(path) ?: return reject("unavailable revision")
         if (origin == Origin.SAVE) receipts.removeAll { it.revision.relative == source.relative }
-        receipts += Receipt(source, origin, first, last, complete)
+        receipts += Receipt(source, origin, first, last, complete, digest)
     }
 
     fun seal(): LessonCandidate? {
@@ -138,7 +141,10 @@ internal class TurnEvidence(
             rejection = "stale or excessive sources"
             return null
         }
-        return LessonCandidate(generation, messageId, paths, changed.singleOrNull(), reads)
+        val whole = eligible.mapNotNull { receipt ->
+            receipt.digest?.let { receipt.revision.relative to it }
+        }.toMap()
+        return LessonCandidate(generation, messageId, paths, changed.singleOrNull(), reads, whole)
     }
 
     fun fresh() = sealed && outcome != TerminalOutcome.INCOMPLETE && current() &&

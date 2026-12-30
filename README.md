@@ -61,6 +61,10 @@ Use this unsigned GitHub pre-release only for organization-approved tests with s
 - Configure project schedules with five cron fields. The IDE and project must be open. Review missed jobs and start them manually. A scheduled request cannot edit files or run terminal commands.
 - For unmanaged test projects, optional named HTTPS apps use a credential stored in PasswordSafe. Review each target and request. Never paste secrets into a prompt. Optional terminal commands require approval, run with your OS permissions and can access the network outside the app allowlist. Stop background jobs from the workspace. Review output before sharing it.
 
+### Project memory
+
+In Local Context, Context 04 remembers related files across Builds after separate standing approval. Context 05 adds local Java declaration analysis and tracks conflicting observations. Review the selected roots, managed permissions and data budget. Disable learning to revoke it or use Forget to remove stored relationships and facts. Recheck current source before editing.
+
 ## IntelliJ workflows in 0.2.3
 
 - **Agent and Chat** show elapsed time for each prompt across stages and retries. The final time remains in the response header. Large pasted blocks stay editable when IntelliJ recreates the input editor.

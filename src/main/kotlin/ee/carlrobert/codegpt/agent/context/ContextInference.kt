@@ -10,7 +10,8 @@ import kotlin.math.sqrt
 internal enum class ContextPurpose(val field: String, val suffix: String, val responseLimit: Int) {
     EMBEDDINGS("embeddings", "/embeddings", 2 * 1024 * 1024),
     LESSON("lesson", "/chat/completions", 16384),
-    BACKGROUND("backgroundLesson", "/chat/completions", 16384)
+    BACKGROUND("backgroundLesson", "/chat/completions", 16384),
+    CONTINUOUS("continuousLearning", "/chat/completions", 16384)
 }
 
 private val json = ObjectMapper()
@@ -134,20 +135,73 @@ internal class LessonEvidence private constructor(private val lines: List<String
     )
 
     override fun decode(root: JsonNode, dimensions: Int): LessonArrangement? {
-        val choices = root.required("choices")
-        require(choices.isArray && choices.size() == 1)
-        val choice = choices[0]
-        require(choice["finish_reason"]?.textValue() == "stop")
-        val message = choice.required("message")
-        require(message["role"]?.textValue() == "assistant" && !message.hasNonNull("refusal") &&
-            !message.hasNonNull("tool_calls") && !message.hasNonNull("function_call"))
-        val content = message.required("content")
-        require(content.isTextual)
-        val answer = contextJson(content.textValue().toByteArray(), 512)
+        val answer = assistantAnswer(root)
         if (answer.exact("abstain") && answer["abstain"].booleanValue()) return null
         require(answer.exact("correction", "reason", "exception"))
         val positions = listOf("correction", "reason", "exception").map { answer[it].integer() }
         require(positions.distinct().size == 3 && positions.all { it in lines.indices })
         return LessonArrangement(lines[positions[0]], lines[positions[1]], lines[positions[2]])
+    }
+}
+
+private fun assistantAnswer(root: JsonNode): JsonNode {
+    val choices = root.required("choices")
+    require(choices.isArray && choices.size() == 1)
+    val choice = choices[0]
+    require(choice["finish_reason"]?.textValue() == "stop")
+    val message = choice.required("message")
+    require(message["role"]?.textValue() == "assistant" && !message.hasNonNull("refusal") &&
+        !message.hasNonNull("tool_calls") && !message.hasNonNull("function_call"))
+    val content = message.required("content")
+    require(content.isTextual)
+    return contextJson(content.textValue().toByteArray(), 512)
+}
+
+internal class CompanionRanking private constructor(private val facts: List<Map<String, Any>>) :
+    ContextInference<Int>(ContextPurpose.CONTINUOUS) {
+    companion object {
+        private fun stem(path: String) = path.substringAfterLast('/').substringBeforeLast('.').lowercase()
+        fun role(path: String): String {
+            val name = stem(path)
+            return when {
+                name.endsWith("test") || name.endsWith("spec") -> "test"
+                name.endsWith("controller") -> "controller"
+                name.endsWith("service") -> "service"
+                name.endsWith("repository") -> "repository"
+                path.substringAfterLast('.').lowercase() in setOf("jsp", "html", "css", "tsx", "vue") -> "view"
+                else -> "other"
+            }
+        }
+
+        fun prepare(paths: List<String>, changed: String?): CompanionRanking {
+            require(paths.size in 2..6 && paths.distinct().size == paths.size && (changed == null || changed in paths))
+            val anchor = paths.first()
+            return CompanionRanking(paths.map { path ->
+                mapOf("role" to role(path), "saved" to (path == changed),
+                    "sameDirectory" to (path.substringBeforeLast('/', "") == anchor.substringBeforeLast('/', "")),
+                    "sameType" to (path.substringAfterLast('.', "") == anchor.substringAfterLast('.', "")),
+                    "relatedName" to (stem(path).removeSuffix("test") == stem(anchor).removeSuffix("test")))
+            })
+        }
+    }
+
+    override fun payload(model: String) = mapOf(
+        "model" to model, "temperature" to 0, "stream" to false, "max_tokens" to 32,
+        "response_format" to mapOf("type" to "json_object"),
+        "messages" to listOf(
+            mapOf("role" to "system", "content" to (
+                "The first entry is the anchor. Select one likely companion from later entries based on role, " +
+                    "save status and relationship flags. Prefer a corresponding test or complementary role. " +
+                    "If uncertain return only {\"abstain\":true}. Otherwise return only JSON with one integer " +
+                    "field companion, the zero-based array index. No actions or explanations.")),
+            mapOf("role" to "user", "content" to json.writeValueAsString(facts))
+        )
+    )
+
+    override fun decode(root: JsonNode, dimensions: Int): Int? {
+        val answer = assistantAnswer(root)
+        if (answer.exact("abstain") && answer["abstain"].booleanValue()) return null
+        require(answer.exact("companion"))
+        return answer["companion"].integer().also { require(it in 1 until facts.size) }
     }
 }

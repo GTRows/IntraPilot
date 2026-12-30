@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import ee.carlrobert.codegpt.agent.clients.ContextRoute
 import com.intellij.util.xmlb.XmlSerializer
-import ee.carlrobert.codegpt.agent.learning.LessonQueue
+import ee.carlrobert.codegpt.agent.learning.*
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
@@ -28,6 +28,384 @@ class ContextInferenceTest : BasePlatformTestCase() {
     private val endpoint = "https://inference.example/v1/embeddings"
     private val roles = """{"version":1,"embeddings":{"serviceId":"test","url":"$endpoint","model":"dense","dimensions":3}}"""
     private val managed = """{"version":1,"connections":[{"serviceId":"test","url":"$endpoint","models":["dense"],"addresses":["10.0.0.7"],"credentialVersion":null}]}"""
+
+    private fun grant(model: Boolean = true) = LearningGrant(contextDigest("alpha"), "demo-local",
+        setOf("web", "other"), contextDigest("boundary"), if (model) contextDigest("model") else "-")
+
+    private fun file(name: String) = ObservedFile(name, contextDigest(name))
+
+    fun testFactReadDigestRejectsBoundedClippedAndDirtyPages() {
+        val page = ee.carlrobert.codegpt.agent.tools.ReadTool.Result.Success(
+            "Subject.java", "1\tclass Subject {\n2\t\tboolean status() { return false; }\n3\t}", 3, false, "java")
+        val text = "class Subject {\r\n\tboolean status() { return false; }\r\n}\r\n"
+        assertEquals(JavaEvidence.sourceDigest(text), JavaEvidence.pageDigest(page))
+        for (limited in listOf(page.copy(endLine = 3), page.copy(startLine = 2), page.copy(unsaved = true),
+            page.copy(clipped = true), page.copy(truncated = true), page.copy(lineCount = 2),
+            page.copy(content = page.content.replace("2\t", "3\t")))) {
+            assertNull(JavaEvidence.pageDigest(limited))
+        }
+        assertNull(JavaEvidence.read(project, "class Holder { @interface NotNull {} @NotNull String value; }"))
+    }
+
+    fun testJavaEvidenceUsesExplicitDeclarationsAndSkipsAmbiguousText() {
+        val body = """
+            package example;
+            import jakarta.validation.constraints.NotNull;
+            import javax.validation.constraints.DecimalMin;
+            class Example {
+                @NotNull @DecimalMin(value="0.00", inclusive=false) String amount;
+                @jakarta.validation.constraints.PositiveOrZero int count;
+                @javax.validation.constraints.AssertFalse boolean disabled;
+                @NotNull @jakarta.validation.constraints.Null String clash;
+                @DecimalMin("0") String fee;
+                @DecimalMin(value="0", groups=String.class) String special;
+                @other.NotNull String fake;
+                @Unknown String unknown;
+                static final boolean ENABLED = true;
+                boolean enabled() { return false; }
+                boolean depends() { return ENABLED; }
+                boolean overload(int value) { return true; }
+                // @NotNull String imaginary;
+                String example = "return true;";
+            }
+        """.trimIndent()
+        val facts = requireNotNull(JavaEvidence.read(project, body))
+        assertEquals(8, facts.size)
+        fun value(subject: String, facet: Facet) =
+            facts.single { it.subject == "example.Example#$subject" && it.facet == facet }.value
+        assertEquals(Finding.NO, value("amount", Facet.NULL))
+        assertEquals(Finding.NO, value("amount", Facet.ZERO))
+        assertEquals(Finding.YES, value("fee", Facet.ZERO))
+        assertEquals(Finding.YES, value("count", Facet.ZERO))
+        assertEquals(Finding.BOTH, value("clash", Facet.NULL))
+        assertEquals(Finding.NO, value("disabled", Facet.ASSERT))
+        assertEquals(Finding.YES, value("ENABLED", Facet.CONSTANT))
+        assertEquals(Finding.NO, value("enabled()", Facet.RETURN))
+        assertNull(JavaEvidence.read(project, "class Broken {"))
+        assertNull(JavaEvidence.read(project, " ".repeat(65537)))
+        assertNull(JavaEvidence.read(project, "class Wide {" + (0..32).joinToString("") {
+            "static final boolean B$it = true;"
+        } + "}"))
+        assertTrue(JavaEvidence.read(project, "class Other { @NotNull String ignored; }").orEmpty().isEmpty())
+    }
+
+    fun testSemanticGrantAndProfileAreDistinctFromRelationshipApproval() {
+        val title = "Synthetic workflow v2 · context 05"
+        val line = "Context 05 features | semantic facts | conflict detection | confidence"
+        val root = "$title\nIntraPilot Context 05 | demo-local\n$line"
+        val headers = ContextProfile.commands.map { "$title demo-local/PROFILE.md" }
+        assertTrue(ContextProfile.compatible("demo-local", root, null, headers))
+        assertTrue(ContextProfile.compatible("demo-local", "Team policy", root, headers))
+        assertFalse(ContextProfile.compatible("demo-local", "$root\n$line", null, headers))
+        assertFalse(ContextProfile.compatible("demo-local", root, null, headers.dropLast(1) + "04"))
+        val old = grant(false)
+        val current = old.copy(semantic = true)
+        val memory = ContinuousMemory()
+        assertFalse(old.id == current.id)
+        assertFalse(current.selection().copy(continuous = false).valid(current.roots))
+        assertTrue(memory.authorize(old))
+        val source = file("web/Item.java").copy(facts = listOf(JavaFact("Item#active", Facet.ASSERT, Finding.YES)))
+        assertFalse(memory.record(old, listOf(source), contextDigest("read"), null))
+        assertFalse(memory.record(current, listOf(source), contextDigest("read"), null))
+        assertTrue(memory.authorize(current))
+        assertTrue(memory.record(current, listOf(source), contextDigest("read"), null))
+        assertEquals(0, memory.count(current.project))
+        assertEquals(1, memory.factCount(current.project))
+        assertTrue(memory.authorize(old))
+        assertTrue(memory.reports(current, source).isEmpty())
+        assertTrue(memory.reports(old, source).isEmpty())
+    }
+
+    fun testSemanticConflictsAcrossBuildsSurviveXmlWithoutMemberNames() {
+        val memory = ContinuousMemory()
+        val scope = grant(false).copy(semantic = true)
+        assertTrue(memory.authorize(scope))
+        fun source(value: Finding, revision: String) = ObservedFile("web/Item.java", contextDigest(revision),
+            listOf(JavaFact("Example#privateFlag", Facet.RETURN, value)))
+        val first = source(Finding.YES, "one")
+        fun learn(file: ObservedFile, id: Int, expected: Confidence) {
+            assertTrue(memory.record(scope, listOf(file), contextDigest("turn$id"), null))
+            assertEquals(expected, memory.reports(scope, file).single().confidence)
+        }
+        learn(first, 1, Confidence.TENTATIVE)
+        learn(first, 1, Confidence.TENTATIVE)
+        learn(first, 2, Confidence.SUPPORTED)
+        learn(first, 3, Confidence.STABLE)
+        assertTrue(memory.reports(scope, first.copy(path = "other/Item.java")).isEmpty())
+        val next = source(Finding.NO, "two")
+        assertTrue(memory.reports(scope, next).isEmpty())
+        learn(next, 4, Confidence.CONFLICT)
+        assertTrue(memory.reports(scope, first).isEmpty())
+        val xml = XmlSerializer.serialize(memory.getState())
+        assertFalse(memory.getState().facts.values.single().contains("privateFlag"))
+        memory.loadState(XmlSerializer.deserialize(xml, ContinuousMemory.Records::class.java))
+        assertEquals(scope, memory.current(scope.project))
+        assertEquals(Finding.YES, memory.reports(scope, next).single().prior)
+        learn(next, 4, Confidence.CONFLICT)
+        learn(next, 5, Confidence.SUPPORTED)
+        learn(next, 6, Confidence.STABLE)
+        assertNull(memory.reports(scope, next).single().prior)
+        val clash = source(Finding.BOTH, "three")
+        repeat(4) { learn(clash, 10 + it, Confidence.CONFLICT) }
+        assertTrue(memory.record(scope, listOf(clash.copy(facts = emptyList())), contextDigest("absent"), null))
+        assertEquals(0, memory.factCount(scope.project))
+        learn(first, 20, Confidence.TENTATIVE)
+        memory.disable(scope.project)
+        assertTrue(memory.reports(scope, first).isEmpty())
+        memory.forget(scope.project)
+        assertTrue(memory.getState().facts.isEmpty())
+    }
+
+    fun testSemanticExpiryDamageAndProjectLimit() {
+        val scope = grant(false).copy(semantic = true)
+        var day = 900L
+        val rows = linkedMapOf<String, String>()
+        val ledger = SemanticLedger(rows) { day }
+        fun sample(index: Int) = file("web/File$index.java").copy(facts = (1..32).map {
+            JavaFact("Item#field$it", Facet.NULL, Finding.NO)
+        })
+        repeat(17) { ledger.record(scope, sample(it), contextDigest("turn$it")) }
+        assertEquals(512, rows.size)
+        assertTrue(ledger.reports(scope, sample(0)).isEmpty())
+        day += 89
+        assertEquals(32, ledger.reports(scope, sample(1)).size)
+        rows[rows.keys.first()] = "damaged"
+        ledger.prune()
+        assertEquals(511, rows.size)
+        day++
+        ledger.prune()
+        assertTrue(rows.isEmpty())
+    }
+
+    fun testContinuousVersionAndConsentCannotBeMixedWithOneShotOrLegacyProfiles() {
+        val title = "Synthetic workflow v2 · context 04"
+        val line = "Context 04 features | continuous learning | local file relationships"
+        val root = "$title\nIntraPilot Context 04 | demo-local\n$line"
+        val headers = ContextProfile.commands.map { "$title demo-local/PROFILE.md" }
+        assertTrue(ContextProfile.compatible("demo-local", root, null, headers))
+        assertTrue(ContextProfile.compatible("demo-local", "Team policy", root, headers))
+        for (bad in listOf(root.substringBefore(line), "$root\n$line", root.replace("04", "03"),
+            "$root\nContext 03 features | reviewed recall | one-shot background lesson")) {
+            assertFalse(ContextProfile.compatible("demo-local", bad, null, headers))
+        }
+        val scope = grant().selection()
+        assertTrue(scope.valid(scope.roots))
+        assertFalse(scope.copy(continuous = false).valid(scope.roots))
+        assertFalse(scope.copy(background = true).valid(scope.roots))
+        assertFalse(scope.copy(learn = false).valid(scope.roots))
+    }
+
+    fun testMemorySurvivesReloadCountsDistinctEvidenceAndSeparatesOwners() {
+        val memory = ContinuousMemory()
+        val scope = grant()
+        val a = file("web/Badge.java")
+        val b = file("web/Card.java")
+        val c = file("web/BadgeTest.java")
+        val first = contextDigest("first")
+        assertFalse(memory.record(scope, listOf(a, b), first, null))
+        assertTrue(memory.authorize(scope))
+        assertTrue(memory.record(scope, listOf(a, b, c), first, 2))
+        assertTrue(memory.record(scope, listOf(a, b, c), first, 2))
+        assertEquals(listOf(LearnedFile(c, 1, true), LearnedFile(b, 1, false)), memory.related(scope, a))
+        assertTrue(memory.record(scope, listOf(b, a), contextDigest("second"), null))
+        assertTrue(memory.record(scope, listOf(a, b, c), first, 2))
+        val restored = ContinuousMemory()
+        val xml = XmlSerializer.serialize(memory.getState())
+        restored.loadState(XmlSerializer.deserialize(xml, ContinuousMemory.Records::class.java))
+        assertEquals(scope, restored.current(scope.project))
+        assertEquals(LearnedFile(b, 2, false), restored.related(scope, a).first())
+        assertEquals(a, restored.related(scope, b).single().file)
+        assertTrue(restored.related(scope, a.copy(stamp = contextDigest("replaced"))).isEmpty())
+        assertTrue(restored.related(scope.copy(boundary = contextDigest("other branch")), a).isEmpty())
+        val otherScope = scope.copy(project = contextDigest("beta"))
+        assertTrue(restored.authorize(otherScope))
+        assertTrue(restored.related(otherScope, a).isEmpty())
+        for (invalid in listOf("other/Badge.java", "hidden/Badge.java", "web/../Badge.java", "web/a\nb.java")) {
+            assertFalse(restored.record(scope, listOf(a, file(invalid)), first, null))
+        }
+        assertFalse(restored.record(scope, listOf(a, a), first, null))
+        assertFalse(restored.record(scope, listOf(a, b), first, 2))
+        restored.disable(scope.project)
+        assertTrue(restored.related(scope, a).isEmpty())
+        assertEquals(2, restored.count(scope.project))
+        restored.forget(scope.project)
+        assertEquals(0, restored.count(scope.project))
+        assertEquals(otherScope, restored.current(otherScope.project))
+    }
+
+    fun testAutomaticBudgetPersistsAndCannotBeResetByDisablingOrForgetting() {
+        val memory = ContinuousMemory()
+        val approval = grant()
+        assertTrue(memory.authorize(grant(false)))
+        assertFalse(memory.reserve(grant(false)))
+        assertTrue(memory.authorize(approval))
+        repeat(12) { assertTrue(memory.reserve(approval)) }
+        memory.forget(approval.project)
+        val restored = ContinuousMemory()
+        restored.loadState(memory.getState())
+        assertTrue(restored.authorize(approval))
+        assertFalse(restored.reserve(approval))
+        val state = restored.getState()
+        val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toEpochDay()
+        state.attempts[approval.project] = (today + 1).toString() + "|0"
+        restored.loadState(state)
+        assertFalse(restored.reserve(approval))
+        state.attempts[approval.project] = (today - 1).toString() + "|12"
+        restored.loadState(state)
+        assertTrue(restored.reserve(approval))
+    }
+
+    fun testOnlyRepeatedIndependentPairsCanRankNewVerifiedCandidatesInTheSameRoot() {
+        val scope = grant(false)
+        val memory = ContinuousMemory()
+        assertTrue(memory.authorize(scope))
+        val callers = listOf("web/NextController.java", "web/NextRepository.java")
+        fun rank(anchor: String = "web/NextService.java") = memory.pattern(scope, anchor, callers)
+        fun record(name: String, role: String, number: Int) {
+            val paths = listOf(file("web/${name}Service.java"), file("web/$name$role.java"))
+            assertTrue(memory.record(scope, paths, contextDigest("$name$role$number"), null))
+        }
+        for (name in listOf("One", "Two")) record(name, "Controller", 1)
+        assertTrue(rank().isEmpty())
+        record("One", "Controller", 2)
+        assertTrue(rank().isEmpty())
+        record("Two", "Controller", 2)
+        assertEquals(2, rank().size)
+        assertTrue(rank("other/NextService.java").isEmpty())
+        assertTrue(rank("web/OneService.java").isEmpty())
+        assertTrue(rank("web/Next.java").isEmpty())
+        for (name in listOf("One", "Two")) repeat(2) { record(name, "Repository", it) }
+        assertTrue(rank().isEmpty())
+    }
+
+    fun testBoundedContinuousRetentionDropsStaleAndDamagedState() {
+        val memory = ContinuousMemory()
+        val scope = grant(false)
+        assertTrue(memory.authorize(scope))
+        repeat(257) {
+            assertTrue(memory.record(scope, listOf(file("web/Main.java"), file("web/F$it.java")), contextDigest("$it"), null))
+        }
+        assertEquals(256, memory.count(scope.project))
+        val state = memory.getState()
+        val expired = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(90).toEpochDay()
+        state.pairs.replaceAll { _, value -> value.split('|').toMutableList().apply { set(6, expired.toString()) }.joinToString("|") }
+        state.pairs[contextDigest("bad")] = "malformed"
+        memory.loadState(state)
+        assertEquals(0, memory.count(scope.project))
+        state.version = 10
+        memory.loadState(state)
+        assertNull(memory.current(scope.project))
+    }
+
+    fun testCompanionRankingUsesOnlyFixedFeaturesAndStrictIndices() {
+        val paths = listOf("web/HiddenService.java", "web/HiddenServiceTest.java", "web/NeverExport.jsp")
+        val input = CompanionRanking.prepare(paths, paths.first())
+        val body = input.body("sort")
+        for (term in listOf("Hidden", "web/", "NeverExport", "java", "jsp")) assertFalse(body.contains(term))
+        val fields = json.readTree(body)
+        val facts = json.readTree(fields["messages"][1]["content"].textValue())
+        assertEquals(3, facts.size())
+        assertTrue(facts.all { it.exact("role", "saved", "sameDirectory", "sameType", "relatedName") })
+        assertEquals("test", facts[1]["role"].textValue())
+        assertTrue(facts[1]["relatedName"].booleanValue())
+        assertFalse(fields.has("tools"))
+        assertEquals(1, input.result(response("""{"companion":1}"""), "sort"))
+        for (bad in listOf("""{"abstain":true}""", """{"companion":0}""", """{"companion":3}""",
+            """{"companion":1,"file":"new"}""", """{"companion":1.5}""", """{"companion":1,"companion":2}""")) {
+            assertNull(input.result(response(bad), "sort"))
+        }
+        val policy = roles.replace("\"embeddings\":", "\"backgroundLesson\":").replace("/embeddings", "/chat/completions")
+            .replace(",\"dimensions\":3", "")
+        assertNull(checkContext { ContextRoute.parse(policy.toByteArray(), input.purpose) })
+        val separate = policy.replace("backgroundLesson", "continuousLearning").toByteArray()
+        assertNotNull(ContextRoute.parse(separate, input.purpose))
+        println("ContinuousRanking synthetic request bytes=" + body.toByteArray().size)
+    }
+
+    fun testRankedObservationAcrossReloadAndRevocationDuringInference() {
+        val files = listOf("web/MainService.java", "web/AController.java", "web/ZRepository.java")
+        val scope = grant()
+        runBlocking {
+            for (mode in listOf("ranked", "abstain", "invalid", "revoked", "replaced")) launch {
+                val memory = ContinuousMemory()
+                assertTrue(memory.authorize(scope))
+                val item = LessonCandidate(UUID.randomUUID(), UUID.randomUUID(), files, null, files)
+                val budget = ContextRequestBudget()
+                var calls = 0
+                val saved = ContinuousWorker.collect(item, budget, budget.ticket(),
+                    idle = { true }, fresh = { true },
+                    observe = { paths -> paths.map { path ->
+                        if (calls > 0 && mode == "replaced" && path == files.last())
+                            file(path).copy(stamp = contextDigest("changed")) else file(path)
+                    } },
+                    rank = { paths, valid ->
+                        assertTrue(valid() && memory.reserve(scope))
+                        calls++
+                        val input = CompanionRanking.prepare(paths, null)
+                        val body = input.body("sort")
+                        paths.forEach { assertFalse(body.contains(it.substringAfter('/'))) }
+                        if (mode == "revoked") memory.disable(scope.project)
+                        val answer = when (mode) {
+                            "abstain" -> """{"abstain":true}"""
+                            "invalid" -> """{"companion":9}"""
+                            else -> """{"companion":2}"""
+                        }
+                        input.result(response(answer), "sort")
+                    },
+                    publish = { observed, origin, pick -> memory.record(scope, observed, origin, pick) })
+                assertEquals(1, calls)
+                assertFalse(budget.available(budget.ticket(), ContextPurpose.CONTINUOUS))
+                val restored = ContinuousMemory()
+                val xml = XmlSerializer.serialize(memory.getState())
+                restored.loadState(XmlSerializer.deserialize(xml, ContinuousMemory.Records::class.java))
+                if (mode in listOf("revoked", "replaced")) {
+                    assertFalse(saved)
+                    assertEquals(0, restored.count(scope.project))
+                } else {
+                    assertTrue(saved)
+                    val matches = restored.related(scope, file(files.first()))
+                    assertEquals(2, matches.size)
+                    assertEquals(if (mode == "ranked") files.last() else files[1], matches.first().file.path)
+                    assertEquals(mode == "ranked", matches.first().preferred)
+                }
+            }
+        }
+    }
+
+    fun testAutomaticWorkerPublishesOnceOnlyWhileCurrent() {
+        val files = listOf("web/Main.java", "web/Helper.java", "web/MainTest.java")
+        val item = LessonCandidate(UUID.randomUUID(), UUID.randomUUID(), files, null, files)
+        runBlocking {
+            withTimeout(12000L) {
+                for (mode in listOf("local", "ranked", "changed", "cancel", "stale", "busy")) launch {
+                    val budget = ContextRequestBudget()
+                    var published = 0
+                    var calls = 0
+                    var pick: Int? = null
+                    val job = launch {
+                        ContinuousWorker.collect(item, budget, budget.ticket(),
+                            idle = { mode != "busy" }, fresh = { mode != "stale" },
+                            observe = { it.map(::file) },
+                            rank = if (mode == "local") null else { _, valid ->
+                                check(valid())
+                                calls++
+                                if (mode == "cancel") awaitCancellation()
+                                if (mode == "changed") budget.nextTurn()
+                                2
+                            }, publish = { _, _, preferred -> published++; pick = preferred; true })
+                    }
+                    if (mode in listOf("cancel", "busy")) {
+                        delay(2800)
+                        job.cancel()
+                    }
+                    job.join()
+                    assertEquals(if (mode in listOf("local", "ranked")) 1 else 0, published)
+                    assertEquals(if (mode == "ranked") 2 else null, pick)
+                    assertEquals(if (mode in listOf("cancel", "changed", "ranked")) 1 else 0, calls)
+                }
+            }
+        }
+    }
 
     fun testContextThreeRequiresBothProfileAndCommandOptIn() {
         val title = "Test workflow v2 · context 03"

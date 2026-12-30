@@ -19,7 +19,14 @@ internal object ContextProfile {
     val commands = listOf("analyze", "handoff", "impact", "init-project", "learn", "plan", "resume", "review", "start")
     private val folderName = Regex("[a-z][a-z0-9-]{0,47}-local")
     private const val CAPABILITIES = "Context 03 features | reviewed recall | one-shot background lesson"
-    private fun version(profile: String) = if (CAPABILITIES in profile.lines()) "03" else "02"
+    private const val CONTINUOUS = "Context 04 features | continuous learning | local file relationships"
+    private const val SEMANTIC = "Context 05 features | semantic facts | conflict detection | confidence"
+    private fun version(profile: String) = when {
+        SEMANTIC in profile.lines() -> "05"
+        CONTINUOUS in profile.lines() -> "04"
+        CAPABILITIES in profile.lines() -> "03"
+        else -> "02"
+    }
 
     private val profileReference = Regex("""(?<!\S)(\S+/PROFILE\.md)(?=\s|$|[.,;:](?:\s|$))""")
     private val commandVersion = Regex("""(?<!\S)workflow v2 · context [0-9]+(?=\s|$|[.,;:](?:\s|$))""")
@@ -30,8 +37,14 @@ internal object ContextProfile {
         val revision = version(active)
         val label = "workflow v2 · context $revision"
         val flags = listOfNotNull(root, fallback).flatMap { it.lines() }
-            .filter { it.trim().startsWith("Context 03 features", true) }
-        if (flags != (if (revision == "03") listOf(CAPABILITIES) else emptyList())) return false
+            .filter { it.trim().matches(Regex("Context [0-9]+ features.*", RegexOption.IGNORE_CASE)) }
+        val expected = when (revision) {
+            "03" -> listOf(CAPABILITIES)
+            "04" -> listOf(CONTINUOUS)
+            "05" -> listOf(SEMANTIC)
+            else -> emptyList()
+        }
+        if (flags != expected) return false
         val marker = "IntraPilot Context $revision | $folder"
         val profiles = listOfNotNull(root, fallback)
         val markers = profiles.flatMap { it.lines() }.filter { it.trim().startsWith("IntraPilot Context ", true) }

@@ -4,6 +4,7 @@ import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementPresentation
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.components.service
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import ee.carlrobert.codegpt.CodeGPTBundle
+import ee.carlrobert.codegpt.agent.context.IndexCoordinator
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.ui.textarea.lookup.DynamicLookupGroupItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.group.AbstractLookupGroupItem
@@ -108,7 +110,20 @@ internal class ComposerSymbolActionItem(
         userInputPanel.addContextTag(ComposerSymbolTagDetails(signature, relativePath, pointer, includesCallers))
     }
 
-    suspend fun relatedFiles(project: Project): List<RelatedSymbolFile> = withTimeoutOrNull(3_000) {
+    suspend fun relatedFiles(project: Project): List<RelatedSymbolFile> {
+        val items = referenceFiles(project)
+        if (items.size < 2 || project.isDisposed) return items
+        val learned = withTimeoutOrNull(500L) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (project.isDisposed) emptyList()
+                else project.service<IndexCoordinator>().rankReferences(relativePath, items.map { it.path })
+            }
+        }.orEmpty()
+        if (learned.isEmpty()) return items
+        return items.sortedBy { item -> learned.indexOf(item.path).takeIf { it >= 0 } ?: learned.size }
+    }
+
+    private suspend fun referenceFiles(project: Project): List<RelatedSymbolFile> = withTimeoutOrNull(3_000) {
         val read = ReadAction.nonBlocking<List<RelatedSymbolFile>> {
             val element = pointer.element ?: return@nonBlocking emptyList()
             val file = element.containingFile?.virtualFile ?: return@nonBlocking emptyList()

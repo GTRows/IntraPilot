@@ -11,7 +11,7 @@ internal class ContextRequestBudget {
     private var active: Job? = null
 
     private fun bucket(purpose: ContextPurpose) =
-        if (purpose == ContextPurpose.BACKGROUND) ContextPurpose.LESSON else purpose
+        if (purpose == ContextPurpose.EMBEDDINGS) purpose else ContextPurpose.LESSON
 
     @Synchronized fun ticket() = generation
     @Synchronized fun available(ticket: Long, purpose: ContextPurpose) =

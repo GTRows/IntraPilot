@@ -72,6 +72,8 @@ internal class ContextModelRequest<T> private constructor(
         }
     }
 
+    val approvalStamp = ee.carlrobert.codegpt.agent.context.ReviewMemory.key(listOf(
+        policy.decodeToString(), connection.policyDigest, route.serviceId, route.url, route.model))
     val purpose = input.purpose
     val body = input.body(route.model)
     private val sent = AtomicBoolean()
