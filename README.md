@@ -41,6 +41,17 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## 0.5.0 preview
+
+Open **Agent > Workspace > Task center** to inspect active chats and related worktrees side by side. Use **New worktree tasks** for up to three lines such as `. | parser | Add parser tests`. Enable worktrees and independent tasks first. Each copy uses committed HEAD and opens as its own project. Review each prompt, trust decision and model selection. Closing the task center leaves submitted tasks running.
+
+Under **IntraPilot Workflows**, enable only the actions you need.
+
+- For verification, enable terminal and verification. Ask to test a module with Maven or Gradle, or use an installed JUnit console command with a qualified class. Builds use offline flags where supported. Wrappers, build logic and tests can still access the network. Review each command and any output shared with the model. A failed check can be proposed again after a confirmed edit, up to three attempts per turn.
+- Select an exact repository root to create or switch a local branch, commit staged changes, merge, rebase or open the IDE conflict dialog. Use a clean tree for branch operations. Configure repository-local identity for commits. These local actions disable hooks and signing. Use the IDE instead if your repository requires either. A rebase creates a local backup branch.
+- With IDE tools enabled, request run to line or mute breakpoints. Enable refactoring to open Rename, Change Signature or Extract Method at an explicit location. Review and complete the operation in IntelliJ.
+- Named applications support reviewed chains of two to five requests. A whole field or path segment such as `{{/items/0/id}}` takes a scalar from the previous filtered JSON response. Check each expanded destination and body. Completed writes remain in place if a later step fails. Unattended schedules still require an exact fixed request.
+
 ## 0.4.0 preview
 
 Optional project memory, parallel coding agents, fixed API schedules and OAuth app credentials are described below. All are opt-in. The unsigned test package is for approved synthetic data. Network and process confinement still require independent verification.

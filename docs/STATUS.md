@@ -82,3 +82,7 @@ Do not use inherited runtime settings as trusted deployment policy.
 ## 0.4.0 integration candidate
 
 Combined the scoped memory changes with workflow and delegation updates. Validation is pending for the combined build. No production acceptance.
+
+## 0.5.0 integration candidate
+
+The candidate requires artifact validation on the supported IDE lines and synthetic model checks. No production acceptance.

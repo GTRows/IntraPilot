@@ -147,3 +147,7 @@ release artifact; the inherited fork must never be presented as that artifact.
 ## 0.4.0 validation
 
 Test overlapping search hits, file conflicts and revoked coding permission. Check PKCE state, token response handling, schedule binding and missed runs using synthetic data. Compare the packaged plugin with the reviewed source.
+
+## 0.5.0 integration candidate
+
+Verify per-operation review, task isolation, command rechecks and application response substitution with synthetic fixtures.

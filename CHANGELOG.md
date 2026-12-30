@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+- Add a task center with independent worktree launches and cross-window progress.
+- Review local Git operations by root, IDE refactoring requests and debug controls.
+- Recheck failing builds after changes and support module-specific terminal jobs and log search.
+- Support per-step app previews, strict action argument normalization and longer indexing waits for semantic searches.
+- Update scoped context memory, Java evidence and context inference budgets.
+
 ## [0.4.0] - 2026-12-30
 
 - Remember scoped file relationships and analyze Java declarations across sessions with separate standing consent.

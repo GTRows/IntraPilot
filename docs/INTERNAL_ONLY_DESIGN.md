@@ -214,3 +214,7 @@ Do not claim deployment approval based on technical feasibility alone.
 ## 0.4.0 test boundaries
 
 Standing app approval is separate from the model and applies only to one exact recurring request. No model-controlled substitution, relay or response ingestion is allowed. OAuth token traffic uses the same pinned private HTTPS transport. Managed installations cannot opt out of their policy. Concurrent coding workers share a file ownership table and serialize mutation reviews.
+
+## 0.5.0 integration candidate
+
+Multi-step app actions use the existing named request transport and a separate confirmation per step. New terminal and Git features are opt-in. Native refactoring opens a user-controlled IDE action. Worktree tasks never transfer credentials or project trust. Host processes are outside the network boundary.
