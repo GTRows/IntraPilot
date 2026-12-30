@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 - Find scoped local task leads in ordinary Agent Builds without requiring a setup command. Keep persistent learning optional and preserve project opt-outs.
 - Replace the 32-root limit with a bulk and subtree picker. Remember local preferences, prior exclusions and approved learning scopes per project, including earlier grants.
 

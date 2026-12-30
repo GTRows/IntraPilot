@@ -43,6 +43,10 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## 0.6.0 preview
+
+Start an ordinary Build task directly in a trusted project. IntraPilot can find local context without a setup command. Use Workspace > Local context for optional root exclusions and reviewed learning. Drag the conversation grips to resize the thread. Double-click to toggle full width.
+
 ## 0.5.0 preview
 
 Open **Agent > Workspace > Task center** to inspect active chats and related worktrees side by side. Use **New worktree tasks** for up to three lines such as `. | parser | Add parser tests`. Enable worktrees and independent tasks first. Each copy uses committed HEAD and opens as its own project. Review each prompt, trust decision and model selection. Closing the task center leaves submitted tasks running.
