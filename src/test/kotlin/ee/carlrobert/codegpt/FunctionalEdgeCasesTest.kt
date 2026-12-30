@@ -2511,6 +2511,78 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(runSearch(query.copy(path = "relations/demo/Port.java", scope = "file")).matches.isEmpty())
     }
 
+    fun testFirstBuildUsesScopedLocalContextWithoutOpeningSettingsOrLearning() {
+        val base = useSearchContentRoot()
+        val sources = Files.createDirectories(base.resolve("ctx-fixture"))
+        PsiTestUtil.addSourceRoot(myFixture.module, requireNotNull(
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(sources)))
+        val open = addSearchFile(sources, "sample/Actions.java", """
+            package sample;
+            class Actions {
+                int lookupBadge() { return 8; }
+                int showBadge() { return lookupBadge(); }
+                String noise() { return "lookupBadge"; }
+            }
+        """.trimIndent())
+        addSearchFile(sources, "sample/AGENTS.md", "Synthetic package rule.")
+        addSearchFile(sources, "sample/Unrelated.java", "package sample; class Unrelated { int unasked; }")
+        myFixture.openFileInEditor(open)
+        val manager = project.service<ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager>()
+        val session = AgentSession("selection-continuation-fixture", Conversation())
+        manager.createNewAgentTab(session)
+        val index = project.service<ee.carlrobert.codegpt.agent.context.IndexCoordinator>()
+        fun capture(text: String): String = PlatformTestUtil.waitForFuture(
+            java.util.concurrent.CompletableFuture.supplyAsync {
+                captureAgentTurn(MessageWithContext(text), resume = false).filterIsInstance<PromptMessage.User>()
+                    .joinToString("\n") { it.content }
+            }
+        )
+        try {
+            assertNull(index.savedContext())
+            val task = "Investigate lookupBadge and its callers in this file"
+            val first = capture(task)
+            assertTrue(first, first.contains("Resolved caller showBadge of lookupBadge"))
+            assertTrue(first.contains("ctx-fixture/sample/Actions.java"))
+            assertTrue(first.contains("Synthetic package rule."))
+            assertFalse(first.contains("noise"))
+            assertFalse(first.contains("Unrelated"))
+            assertFalse(first.contains("return 8"))
+            assertNull(index.selection())
+            assertNull(index.savedContext())
+            assertNull(index.savedGrant())
+            assertTrue(capture("Explain this file").contains("Active editor"))
+            val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
+            val prefKey = "intrapilot.agent.permissions." + project.locationHash
+            val before = prefs.getValue(prefKey)
+            try {
+                prefs.setValue(prefKey, "READ=ASK")
+                assertEquals(task, capture(task))
+                prefs.setValue(prefKey, "SEARCH=DENY")
+                assertFalse(capture(task).contains("showBadge"))
+            } finally {
+                prefs.setValue(prefKey, before)
+            }
+            val external = myFixture.addFileToProject("external-scope/Sample.java", "class Sample {}").virtualFile
+            assertFalse(external.path.startsWith(base.toString() + "/"))
+            myFixture.openFileInEditor(external)
+            assertEquals("Explain this file", capture("Explain this file"))
+            myFixture.openFileInEditor(open)
+            session.scheduled = true
+            assertEquals(task, capture(task))
+            session.scheduled = false
+            index.disableLearning()
+            assertEquals(task, capture(task))
+            assertTrue(index.disabled())
+            assertNull(index.savedContext())
+            index.resumeAutomatic()
+            assertTrue(capture(task).contains("showBadge"))
+        } finally {
+            session.scheduled = false
+            index.resumeAutomatic()
+            manager.removeSession(session.sessionId)
+        }
+    }
+
     fun testIntelliJSearchFindsResolvedJavaCallers() {
         val projectRoot = useSearchContentRoot()
         val sourceRoot = Files.createDirectories(projectRoot.resolve("fixture-src"))

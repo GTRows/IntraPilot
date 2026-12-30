@@ -57,8 +57,12 @@ internal object ContextProfile {
         }
     }
 
-    fun inspect(project: Project, folder: String): String? {
-        if (!folderName.matches(folder)) return null
+    fun discover(project: Project) = validate(project, null)
+
+    fun inspect(project: Project, folder: String) = validate(project, folder)?.second
+
+    private fun validate(project: Project, requested: String?): Pair<String, String>? {
+        if (requested != null && !folderName.matches(requested)) return null
         return try {
             val gate = ContextReadGate.create(project) ?: return null
             val base = Path.of(requireNotNull(project.basePath))
@@ -83,9 +87,15 @@ internal object ContextProfile {
                 digest.update(rev.bytes)
                 return access.decode(rev.bytes).removePrefix("\uFEFF")
             }
+            val loader = ProjectPromptCommands(base, ::check)
+            val folder = requested ?: run {
+                val learn = loader.load("learn") as? ProjectPromptCommands.Command ?: return null
+                val header = learn.template.lineSequence().first()
+                val reference = profileReference.findAll(header).singleOrNull() ?: return null
+                reference.groupValues[1].removeSuffix("/PROFILE.md").takeIf(folderName::matches) ?: return null
+            }
             val root = profile("AGENTS.md")
             val other = profile("$folder/PROFILE.md")
-            val loader = ProjectPromptCommands(base, ::check)
             val headers = commands.map { name ->
                 val command = loader.load(name) as? ProjectPromptCommands.Command ?: return null
                 if (name == "learn" && (command.parameters != listOf("arguments") ||
@@ -95,7 +105,7 @@ internal object ContextProfile {
                 command.template.lineSequence().first()
             }
             if (!compatible(folder, root, other, headers)) return null
-            version(requireNotNull(other ?: root)) + ":" + HexFormat.of().formatHex(digest.digest())
+            folder to version(requireNotNull(other ?: root)) + ":" + HexFormat.of().formatHex(digest.digest())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (cancelled: ProcessCanceledException) {

@@ -14,12 +14,31 @@ import java.time.ZoneOffset
 
 internal data class LearningGrant(
     val project: String, val folder: String, val roots: Set<String>, val boundary: String, val model: String,
-    val semantic: Boolean = false
+    val semantic: Boolean = false, val warm: Boolean = false, val serve: Boolean = false,
+    val recall: Boolean = false
 ) {
     val storedFolder = if (semantic) "~$folder" else folder
     val id = ReviewMemory.key(listOf(project, storedFolder, boundary, model) + roots.sorted())
-    fun selection() = ContextScope(folder, roots, warm = false, catalog = true, serve = false, learn = true,
+    fun selection() = ContextScope(folder, roots, warm = warm, catalog = true, serve = serve, learn = true, recall = recall,
         continuous = true, modelRank = model != "-", semantic = semantic)
+}
+
+internal data class ContextApproval(
+    val project: String, val scope: ContextScope, val known: Set<String>, val boundary: String, val model: String
+) {
+    val learning = if (scope.continuous) LearningGrant(project, scope.folder, scope.roots, boundary, model,
+        scope.semantic, scope.warm, scope.serve, scope.recall) else null
+
+    fun encode(): String {
+        val flags = with(scope) {
+            listOf(warm, catalog, serve, learn, recall, background, continuous, modelRank, semantic)
+                .joinToString("") { if (it) "1" else "0" }
+        }
+        val fields = mutableListOf("v2", scope.folder, boundary, model, flags)
+        for (root in known.sorted()) fields += (if (root in scope.roots) "+" else "-") + root
+        fields += ReviewMemory.key(listOf(project) + fields)
+        return fields.joinToString("|")
+    }
 }
 
 internal data class ObservedFile(val path: String, val stamp: String, val facts: List<JavaFact>? = null)
@@ -32,6 +51,8 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
     class Records {
         var version = 1
         var grants = linkedMapOf<String, String>()
+        var localScopes = linkedMapOf<String, String>()
+        var invalidScopes = mutableListOf<String>()
         var pairs = linkedMapOf<String, String>()
         var facts = linkedMapOf<String, String>()
         var attempts = linkedMapOf<String, String>()
@@ -42,32 +63,72 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
     private val hash = Regex("[a-f0-9]{64}")
     private fun day() = LocalDate.now(ZoneOffset.UTC).toEpochDay()
 
-    private fun grant(project: String, text: String): LearningGrant? {
-        if (!hash.matches(project) || text.length > 8192) return null
+    private val approvals = mutableMapOf<String, ContextApproval>()
+
+    private fun grant(project: String, text: String): ContextApproval? {
+        if (!hash.matches(project)) return null
         val fields = text.split('|')
-        if (fields.size !in 4..35 || !hash.matches(fields[1]) ||
-            fields[2] != "-" && !hash.matches(fields[2])) return null
-        val roots = fields.drop(3).toSet()
-        if (roots.size != fields.size - 3 || roots.any { it != "." && !safePath(it) }) return null
-        val result = LearningGrant(project, fields[0].removePrefix("~"), roots, fields[1], fields[2],
-            fields[0].startsWith("~"))
-        return result.takeIf { it.selection().valid(roots) }
+        if (fields.first() != "v2") {
+            if (fields.size < 4 || !hash.matches(fields[1]) || fields[2] != "-" && !hash.matches(fields[2])) return null
+            val roots = fields.drop(3).toSet()
+            if (roots.size != fields.size - 3 || !roots.all(::safeRoot)) return null
+            val legacy = LearningGrant(project, fields[0].removePrefix("~"), roots, fields[1], fields[2],
+                fields[0].startsWith("~"))
+            return ContextApproval(project, legacy.selection(), roots, legacy.boundary, legacy.model)
+                .takeIf { it.scope.valid(roots) }
+        }
+        if (fields.size < 6 || !hash.matches(fields[2]) || fields[3] != "-" && !hash.matches(fields[3]) ||
+            fields.last() != ReviewMemory.key(listOf(project) + fields.dropLast(1))) return null
+        val flags = fields[4]
+        if (flags.length != 9 || flags.any { it != '0' && it != '1' }) return null
+        val roots = linkedSetOf<String>()
+        val known = linkedSetOf<String>()
+        for (item in fields.subList(5, fields.lastIndex)) {
+            val path = item.drop(1)
+            if (!safeRoot(path) || !known.add(path)) return null
+            when (item.first()) {
+                '+' -> roots.add(path)
+                '-' -> Unit
+                else -> return null
+            }
+        }
+        val scope = ContextScope(fields[1], roots, warm = flags[0] == '1', catalog = flags[1] == '1',
+            serve = flags[2] == '1', learn = flags[3] == '1', recall = flags[4] == '1',
+            background = flags[5] == '1', continuous = flags[6] == '1', modelRank = flags[7] == '1',
+            semantic = flags[8] == '1')
+        if (!scope.valid(known) || scope.modelRank != (fields[3] != "-")) return null
+        return ContextApproval(project, scope, known, fields[2], fields[3])
     }
 
-    private fun safePath(value: String) = value.length <= 320 && directRelative(value) &&
+    private fun safeRoot(value: String) = value == "." || safePath(value)
+
+    private fun safePath(value: String) = directRelative(value) &&
         value.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
 
-    @Synchronized fun current(project: String) = data.grants[project]?.let { grant(project, it) }
+    @Synchronized fun invalid(project: String) = project in data.invalidScopes
+    @Synchronized fun saved(project: String) = approvals[project]
+    @Synchronized fun current(project: String) = approvals[project]?.learning
 
-    @Synchronized fun authorize(value: LearningGrant): Boolean {
-        val encoded = (listOf(value.storedFolder, value.boundary, value.model) + value.roots.sorted()).joinToString("|")
-        if (grant(value.project, encoded) != value || value.project !in data.grants && data.grants.size >= 32) return false
-        data.grants[value.project] = encoded
+    fun authorize(value: LearningGrant) =
+        save(ContextApproval(value.project, value.selection(), value.roots, value.boundary, value.model))
+
+    @Synchronized fun save(value: ContextApproval): Boolean {
+        val encoded = value.encode()
+        val verified = grant(value.project, encoded) ?: return false
+        if (verified != value) return false
+        if (value.scope.continuous && value.project !in data.grants && data.grants.size >= 32) return false
+        disable(value.project)
+        val target = if (value.scope.continuous) data.grants else data.localScopes
+        target[value.project] = encoded
+        approvals[value.project] = verified
         return true
     }
 
     @Synchronized fun disable(project: String) {
+        data.invalidScopes.remove(project)
+        approvals.remove(project)
         data.grants.remove(project)
+        data.localScopes.remove(project)
     }
 
     @Synchronized fun forget(project: String) {
@@ -107,7 +168,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
     }
 
     private fun validPair(id: String, text: String): Boolean {
-        if (text.length > 1600 || !hash.matches(id)) return false
+        if (!hash.matches(id)) return false
         val f = text.split('|')
         if (f.size != 10 || !listOf(0, 1, 3, 5).all { hash.matches(f[it]) } ||
             !safePath(f[2]) || !safePath(f[4]) || f[2] >= f[4]) return false
@@ -214,6 +275,8 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         return Records().also {
             it.facts.putAll(data.facts)
             it.grants.putAll(data.grants)
+            it.localScopes.putAll(data.localScopes)
+            it.invalidScopes.addAll(data.invalidScopes)
             it.pairs.putAll(data.pairs)
             it.attempts.putAll(data.attempts)
         }
@@ -221,7 +284,11 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
 
     @Synchronized override fun loadState(state: Records) {
         data.facts.clear()
+        approvals.clear()
+        data.invalidScopes = (state.invalidScopes + state.grants.keys + state.localScopes.keys)
+            .filter(hash::matches).distinct().toMutableList()
         data.grants.clear()
+        data.localScopes.clear()
         data.pairs.clear()
         data.attempts.clear()
         if (state.version != 1 || state.grants.size > 32 || state.pairs.size > 2048 || state.attempts.size > 512) return
@@ -229,7 +296,15 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
             data.facts.putAll(state.facts)
             semantic.prune()
         }
-        state.grants.forEach { (project, text) -> if (grant(project, text) != null) data.grants[project] = text }
+        fun load(records: Map<String, String>, continuous: Boolean) {
+            for ((project, text) in records) {
+                if (project in state.invalidScopes || project in state.grants && project in state.localScopes) continue
+                val approval = grant(project, text) ?: continue
+                if (approval.scope.continuous == continuous) save(approval)
+            }
+        }
+        load(state.grants, true)
+        load(state.localScopes, false)
         state.pairs.forEach { (id, text) -> if (validPair(id, text)) data.pairs[id] = text }
         state.attempts.forEach { (project, text) -> if (hash.matches(project)) data.attempts[project] = text.take(64) }
     }

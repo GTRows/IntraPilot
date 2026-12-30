@@ -247,6 +247,71 @@ class ContextInferenceTest : BasePlatformTestCase() {
         assertFalse(scope.copy(learn = false).valid(scope.roots))
     }
 
+    fun testLargeScopeXmlPreservesExclusionsAndAllFeaturesWithoutCrossProjectGrants() {
+        val roots = (1..512).map { "modules/team-$it/" + "long-directory/".repeat(24) + "child" }.toSet()
+        val approved = grant().copy(roots = roots, warm = true, serve = true, recall = true, semantic = true)
+        val known = roots + setOf(".", "modules", "excluded")
+        val binding = ContextApproval(approved.project, approved.selection(), known, approved.boundary, approved.model)
+        val other = contextDigest("independent")
+        val local = ContextApproval(other, ContextScope("user-local", setOf("modules"), warm = true,
+            catalog = true, serve = true, learn = true, recall = true, background = true), known, approved.boundary, "-")
+        val memory = ContinuousMemory()
+        assertTrue(approved.selection().valid(known))
+        assertTrue(memory.save(binding))
+        assertTrue(memory.save(local))
+        assertNull(memory.current(other))
+        val file = roots.first()
+        assertTrue(memory.record(approved, listOf(file("$file/A.java"), file("$file/B.java")), contextDigest("turn"), null))
+        val state = memory.getState()
+        assertTrue(state.grants.getValue(approved.project).length > 8192)
+        val xml = com.intellij.openapi.util.JDOMUtil.writeElement(XmlSerializer.serialize(state))
+        val restored = ContinuousMemory()
+        restored.loadState(XmlSerializer.deserialize(com.intellij.openapi.util.JDOMUtil.load(xml),
+            ContinuousMemory.Records::class.java))
+        assertEquals(binding, restored.saved(approved.project))
+        assertEquals(approved, restored.current(approved.project))
+        assertEquals(approved.selection(), restored.current(approved.project)?.selection())
+        assertEquals(1, restored.count(approved.project))
+        assertEquals(local, restored.saved(other))
+        assertNull(restored.current(other))
+        restored.disable(other)
+        assertNull(restored.saved(other))
+        assertEquals(binding, restored.saved(approved.project))
+        restored.forget(approved.project)
+        assertNull(restored.saved(approved.project))
+        assertEquals(0, restored.count(approved.project))
+        state.grants[other] = state.grants.getValue(approved.project)
+        state.localScopes.clear()
+        state.grants[approved.project] = state.grants.getValue(approved.project).dropLast(1)
+        restored.loadState(state)
+        assertNull(restored.saved(approved.project))
+        assertNull(restored.saved(other))
+        assertTrue(restored.invalid(approved.project))
+        assertTrue(restored.invalid(other))
+    }
+
+    fun testLegacyGrantMigrationPreservesIdentityAndProjectQuota() {
+        val original = grant(false).copy(semantic = true)
+        val state = ContinuousMemory.Records()
+        val legacy = listOf(original.storedFolder, original.boundary, original.model) + original.roots.sorted()
+        state.grants[original.project] = legacy.joinToString("|")
+        val memory = ContinuousMemory()
+        memory.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(state), ContinuousMemory.Records::class.java))
+        assertEquals(original, memory.current(original.project))
+        assertEquals(original.id, memory.current(original.project)?.id)
+        assertEquals(original.roots, memory.saved(original.project)?.known)
+        assertTrue(memory.getState().grants.getValue(original.project).startsWith("v2|"))
+        val many = original.copy(roots = (1..120).map { "module-$it" }.toSet())
+        assertTrue(memory.authorize(many))
+        repeat(31) { assertTrue(memory.authorize(many.copy(project = contextDigest("project-$it")))) }
+        assertFalse(memory.authorize(many.copy(project = contextDigest("overflow"))))
+        assertTrue(memory.authorize(original))
+        for (bad in listOf("../private", "a|b", "bad\\root", "dir//bad", "a\u202Ename", "a".repeat(4097))) {
+            assertFalse(memory.authorize(original.copy(roots = setOf(bad))))
+        }
+        assertEquals(original, memory.current(original.project))
+    }
+
     fun testMemorySurvivesReloadCountsDistinctEvidenceAndSeparatesOwners() {
         val memory = ContinuousMemory()
         val scope = grant()

@@ -11,6 +11,7 @@ import ee.carlrobert.codegpt.agent.AgentRunMode
 import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.clients.ContextModelRequest
 import ee.carlrobert.codegpt.agent.context.*
+import ee.carlrobert.codegpt.agent.learning.ContextApproval
 import ee.carlrobert.codegpt.agent.learning.LearningCoordinator
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.agent.tools.ReadTool
@@ -23,6 +24,85 @@ import java.awt.BorderLayout
 import java.awt.GridLayout
 import java.nio.file.Path
 import javax.swing.*
+
+internal class ContextRootsPanel(roots: List<String>, saved: ContextApproval?) : JPanel(BorderLayout(0, 4)) {
+    private val available = roots.toSet()
+    private val checked = (saved?.scope?.roots ?: available).intersect(available).toMutableSet()
+    private val added = available - (saved?.known ?: available)
+    private val count = JLabel()
+    private val addNew = JButton("Add new (${added.size})")
+    private val rows = object : javax.swing.table.AbstractTableModel() {
+        override fun getRowCount() = roots.size
+        override fun getColumnCount() = 3
+        override fun getColumnName(column: Int) = when (column) {
+            0 -> "Use"
+            1 -> "Root"
+            else -> "Status"
+        }
+        override fun getColumnClass(column: Int) =
+            if (column == 0) Boolean::class.javaObjectType else String::class.java
+        override fun getValueAt(row: Int, column: Int): Any = when (column) {
+            0 -> roots[row] in checked
+            1 -> roots[row]
+            else -> if (roots[row] in added) "New" else ""
+        }
+        override fun isCellEditable(row: Int, column: Int) = column == 0
+        override fun setValueAt(value: Any?, row: Int, column: Int) {
+            if (column == 0 && value is Boolean) change(listOf(roots[row]), value)
+        }
+    }
+
+    fun selection() = checked.toSet()
+
+    init {
+        val table = com.intellij.ui.table.JBTable(rows).apply {
+            name = "context.roots"
+            accessibleContext.accessibleName = "Project roots"
+            setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+            tableHeader.reorderingAllowed = false
+            columnModel.getColumn(0).maxWidth = com.intellij.util.ui.JBUI.scale(54)
+            columnModel.getColumn(2).maxWidth = com.intellij.util.ui.JBUI.scale(70)
+            setDefaultRenderer(String::class.java, javax.swing.table.DefaultTableCellRenderer().apply {
+                putClientProperty("html.disable", true)
+            })
+        }
+        fun subtree(select: Boolean) {
+            val parent = roots.getOrNull(table.selectedRow) ?: return
+            change(available.filter { parent == "." || it == parent || it.startsWith("$parent/") }, select)
+        }
+        val include = JButton("Include subtree").apply { addActionListener { subtree(true) } }
+        val exclude = JButton("Exclude subtree").apply { addActionListener { subtree(false) } }
+        include.isEnabled = false
+        exclude.isEnabled = false
+        table.selectionModel.addListSelectionListener {
+            include.isEnabled = table.selectedRow >= 0
+            exclude.isEnabled = table.selectedRow >= 0
+        }
+        addNew.addActionListener { change(added, true) }
+        add(JPanel(GridLayout(1, 3, 4, 0)).apply {
+            add(JButton("Select all").apply { addActionListener { change(available, true) } })
+            add(JButton("Clear").apply { addActionListener { change(available, false) } })
+            add(addNew)
+        }, BorderLayout.NORTH)
+        add(JScrollPane(table).apply { preferredSize = com.intellij.util.ui.JBUI.size(520, 180) })
+        add(JPanel(BorderLayout()).apply {
+            add(count, BorderLayout.WEST)
+            add(JPanel(GridLayout(1, 2, 4, 0)).apply { add(include); add(exclude) }, BorderLayout.EAST)
+        }, BorderLayout.SOUTH)
+        updateStatus()
+    }
+
+    private fun change(paths: Collection<String>, select: Boolean) {
+        if (select) checked.addAll(paths) else checked.removeAll(paths.toSet())
+        if (rows.rowCount > 0) rows.fireTableRowsUpdated(0, rows.rowCount - 1)
+        updateStatus()
+    }
+
+    private fun updateStatus() {
+        count.text = "${checked.size} of ${available.size} selected"
+        addNew.isEnabled = !checked.containsAll(added)
+    }
+}
 
 internal class LocalContextActions(
     private val project: Project, private val session: AgentSession, private val scope: CoroutineScope,
@@ -55,17 +135,18 @@ internal class LocalContextActions(
             })
         }
         item("Choose roots and features...") { configure() }
+        if (index.disabled()) item("Resume automatic context") { index.resumeAutomatic() }
         item("Inspect status...") {
             val status = withContext(Dispatchers.IO) {
                 val active = index.selection()
                 index.continuousStatus() + "\n" + lessons.automaticStatus() + "\n" +
-                    index.status() + "\n" + if (active == null) "No scope selected."
+                    index.status() + "\n" + if (active == null) "No active background scope."
                 else "Roots: " + active.roots.joinToString() + "\n" + catalog.status() +
                     "\n" + promotion.status(id) + "\n" + lessons.backgroundStatus(id) +
                     "\nRecall entries in project: " + memory.getState().entries.size + "\n" +
                     if (lessons.review(id) == null) "No current lesson receipts." else "Receipts available for review."
             }
-            if (available()) notice(status)
+            if (available()) form("Local Context Status", "Close", plain(status, 16))
         }
         item("Learned files for attachment...") {
             if (!idle()) return@item
@@ -128,9 +209,9 @@ internal class LocalContextActions(
             val candidate = withContext(Dispatchers.IO) { lessons.review(id) }
             if (candidate != null) lessons.dismiss(id, candidate.id)
         }
-        item("Disable context and revoke continuous learning") {
+        item("Disable automatic context and clear saved selection") {
             index.disableLearning()
-            notice("Local collection stopped. User files, drafts and saved lookup fingerprints are unchanged.")
+            notice("Local collection stopped and saved selection cleared. User files, drafts and saved lookup fingerprints are unchanged.")
         }
     }
 
@@ -156,11 +237,11 @@ internal class LocalContextActions(
     private suspend fun configure() {
         val roots = withContext(Dispatchers.IO) { index.roots() }
         if (roots.isEmpty()) return notice("No eligible roots. Check project trust, read preferences, hooks and path rules.")
-        val old = index.selection() ?: index.savedGrant()?.selection()
-        val folder = JTextField(old?.folder.orEmpty())
-        val boxes = roots.map { name -> JCheckBox(name, old?.roots?.contains(name) == true).apply {
-            putClientProperty("html.disable", true)
-        } }
+        val saved = index.savedContext()
+        val old = saved?.scope
+        val detected = if (old == null) withContext(Dispatchers.IO) { ContextProfile.discover(project) } else null
+        val folder = JTextField(old?.folder ?: detected?.first.orEmpty())
+        val choices = ContextRootsPanel(roots, saved)
         val warm = JCheckBox("Warm saved Java identifiers for open and changed files", old?.warm == true)
         val catalog = JCheckBox("Parse the selected knowledge/INDEX.md locally", old?.catalog == true)
         val serve = JCheckBox("Offer scoped decisions on request (requires catalog)", old?.serve == true)
@@ -183,21 +264,19 @@ internal class LocalContextActions(
                 semantic.isSelected = false
             }
         }
-        val agree = JCheckBox("I checked project instructions and authorize this selection.")
+        val agree = JCheckBox("I checked project instructions and authorize this selection until revoked.")
         val body = JPanel(BorderLayout()).apply {
-            add(plain("Select each repository separately. The outer root (.) excludes nested roots. " +
-                "Ignored, protected, linked, dirty and unapproved files are excluded. No automatic note writes. Continuous learning needs a separate standing approval. " +
-                "Reapplying clears the previous selection. Use the personal folder named in the selected profile."))
-            add(JScrollPane(JPanel(GridLayout(0, 1)).apply { boxes.forEach { add(it) } }).apply {
-                preferredSize = com.intellij.util.ui.JBUI.size(460, 130)
-            }, BorderLayout.NORTH)
+            add(plain("Check individual roots or select a row and include or exclude its subtree. " +
+                "New roots start unchecked after setup. Applying saves this folder, roots and features " +
+                "locally for this project. They resume only after validation. One-shot requests still need approval.", 4))
+            add(choices, BorderLayout.NORTH)
             add(JPanel(GridLayout(0, 1)).apply {
                 add(JLabel("Personal folder (name ending in -local)"))
                 add(folder); add(warm); add(catalog); add(serve); add(learn); add(recall); add(background); add(continuous); add(rank); add(semantic); add(agree)
             }, BorderLayout.SOUTH)
         }
         if (!form("Local Context for This Project", "Apply", body) || !agree.isSelected) return
-        val selection = ContextScope(folder.text.trim(), boxes.filter { it.isSelected }.map { it.text }.toSet(),
+        val selection = ContextScope(folder.text.trim(), choices.selection(),
             warm.isSelected, catalog.isSelected, serve.isSelected, learn.isSelected, recall.isSelected, background.isSelected,
             continuous.isSelected, rank.isSelected, semantic.isSelected)
         if (!selection.valid(roots.toSet())) return notice("Select a compatible folder, roots and features. Use Disable to stop.")
@@ -224,9 +303,9 @@ internal class LocalContextActions(
                 facts + destination
             if (!form("Continuous Learning Across Sessions", "Enable until revoked", plain(preview, 16))) return
         }
-        val ok = withContext(Dispatchers.IO) { index.activate(selection, model?.approvalStamp ?: "-") }
-        notice(if (ok && selection.continuous) "Continuous learning enabled for this scope. Other controls expire on close."
-            else if (ok) "Selection active for this project until changed or closed."
+        val ok = withContext(Dispatchers.IO) { index.activate(selection, model?.approvalStamp ?: "-", roots.toSet()) }
+        notice(if (ok && selection.continuous) "Continuous learning enabled. This project selection is saved until revoked."
+            else if (ok) "Selection saved for this project. Continuous learning is off."
             else "Inactive. Check profile version, command headers, selected roots and read permissions.")
     }
 

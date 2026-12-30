@@ -31,6 +31,8 @@ import ee.carlrobert.codegpt.agent.learning.Confidence
 import ee.carlrobert.codegpt.agent.learning.FactReport
 import ee.carlrobert.codegpt.agent.learning.JavaEvidence
 import ee.carlrobert.codegpt.agent.learning.LearnedFile
+import ee.carlrobert.codegpt.agent.clients.ContextModelRequest
+import ee.carlrobert.codegpt.agent.learning.ContextApproval
 import ee.carlrobert.codegpt.agent.learning.ContinuousMemory
 import ee.carlrobert.codegpt.agent.learning.LearningGrant
 import ee.carlrobert.codegpt.agent.learning.ObservedFile
@@ -254,10 +256,14 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     }
 
     fun roots(): List<String> = checkContext {
+        if (contextPolicy(project) == null) emptyList() else eligibleRoots(membership())
+    }.orEmpty()
+
+    private fun eligibleRoots(members: Membership): List<String> = checkContext {
         if (contextPolicy(project) == null) return@checkContext emptyList<String>()
         val access = ProjectFileAccess(base)
         val settings = project.service<ProxyAISettingsService>()
-        membership().roots.filter { name ->
+        members.roots.filter { name ->
             name == "." || checkContext {
                 val path = access.resolve(name)
                 directRelative(name) && Files.isDirectory(path, NOFOLLOW_LINKS) &&
@@ -271,11 +277,78 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     private val storage get() = service<ContinuousMemory>()
     private val projectId get() = contextDigest(requireNotNull(base))
 
-    fun savedGrant() = if (base == null || disposed || project.isDisposed) null else storage.current(projectId)
+    fun savedContext() = if (base == null || disposed || project.isDisposed) null else storage.saved(projectId)
+    fun savedGrant() = savedContext()?.learning
+
+    private val preferences get() = com.intellij.ide.util.PropertiesComponent.getInstance()
+    private val disabledKey get() = "intrapilot.context.disabled.$projectId"
+    private val declinedKey get() = "intrapilot.context.declined.$projectId"
+    private var initialRoots: Set<String>? = null
+    private var offered = false
+
+    fun disabled() = base == null || disposed || project.isDisposed || preferences.getBoolean(disabledKey, false)
+
+    fun resumeAutomatic() {
+        if (base != null && !disposed && !project.isDisposed) preferences.unsetValue(disabledKey)
+    }
+
+    fun declineLearning() {
+        if (base != null) preferences.setValue(declinedKey, true)
+    }
+
+    fun offerLearning(): Boolean = synchronized(lock) {
+        if (disabled() || offered || savedContext() != null || preferences.getBoolean(declinedKey, false)) return false
+        offered = true
+        true
+    }
+
+    fun foreground(): ForegroundScope? {
+        if (disabled() || contextPolicy(project) == null || storage.invalid(projectId)) return null
+        val saved = savedContext()
+        if (saved != null) {
+            if (selection() == null && !restore()) return null
+            val state = active ?: return null
+            if (state.selection != saved.scope || !valid(state)) return null
+            return ForegroundScope(state.selection, state.available, state.epoch, null) {
+                !disabled() && active === state && savedContext() == saved && valid(state)
+            }
+        }
+        val members = membership()
+        val allowed = eligibleRoots(members).toSet()
+        if (allowed.isEmpty()) return null
+        val initial = synchronized(lock) { initialRoots ?: allowed.also { initialRoots = it } }
+        val profile = ContextProfile.discover(project)
+        val local = ContextScope(profile?.first.orEmpty(), allowed.intersect(initial),
+            warm = false, catalog = false, serve = false, learn = false)
+        val revision = AgentPreferences(project).revision
+        val rules = policy() ?: return null
+        return ForegroundScope(local, members.roots, null, profile) {
+            !disabled() && savedContext() == null && membership() == members &&
+                AgentPreferences(project).revision == revision && policy() == rules
+        }
+    }
+
+    fun enableLearning(reviewed: ForegroundScope) {
+        val (folder, profile) = reviewed.profile ?: return
+        scope.launch(Dispatchers.IO) {
+            val roots = reviewed.selection.roots
+            if (!reviewed.current() || ContextProfile.inspect(project, folder) != profile) return@launch
+            val choice = ContextScope(folder, roots, false, true, false, true, continuous = true)
+            activateScope(choice, "-", null, roots, reviewed)
+        }
+    }
+
+    fun restoreOnOpen() {
+        if (disabled() || savedContext() == null) return
+        DumbService.getInstance(project).runWhenSmart {
+            if (!disposed && !project.isDisposed) scope.launch(Dispatchers.IO) { restore() }
+        }
+    }
 
     fun disableLearning(forget: Boolean = false) {
         synchronized(lock) {
             if (base != null) {
+                preferences.setValue(disabledKey, true)
                 if (forget) storage.forget(projectId) else storage.disable(projectId)
             }
             stop()
@@ -283,56 +356,70 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     }
 
     fun restore(): Boolean {
-        val saved = savedGrant() ?: return false
-        return activateScope(saved.selection(), saved.model, saved)
+        if (disabled()) return false
+        val saved = savedContext() ?: return false
+        return activateScope(saved.scope, saved.model, saved, null)
     }
 
-    fun activate(scope: ContextScope, model: String = "-"): Boolean {
-        disableLearning()
-        return activateScope(scope, model, null)
+    fun activate(scope: ContextScope, model: String = "-", reviewedRoots: Set<String>? = null): Boolean {
+        stop()
+        return activateScope(scope, model, null, reviewedRoots)
     }
 
-    private fun activateScope(scope: ContextScope, model: String, restoring: LearningGrant?): Boolean {
+    private fun activateScope(
+        scope: ContextScope, model: String, restoring: ContextApproval?, reviewedRoots: Set<String>?,
+        offeredScope: ForegroundScope? = null
+    ): Boolean {
         val ticket = synchronized(lock) { if (active != null) return false else serial }
         return checkContext {
             val choice = scope.copy(roots = scope.roots.toSet())
             val preferences = AgentPreferences(project)
-            if (disposed || !choice.valid(roots().toSet()) || choice.warm &&
-                preferences.choice(AgentOperation.SEARCH) != AgentChoice.ALLOW) return@checkContext false
+            if (disposed || project.isDisposed || base == null) return@checkContext false
             listeners
+            val members = membership()
+            val eligible = eligibleRoots(members).toSet()
+            if (eligible.isEmpty() || reviewedRoots != null && reviewedRoots != eligible ||
+                !choice.valid(eligible) || choice.warm && preferences.choice(AgentOperation.SEARCH) != AgentChoice.ALLOW)
+                return@checkContext false
             val rules = policy() ?: return@checkContext false
             val profile = ContextProfile.inspect(project, choice.folder) ?: return@checkContext false
+            if (offeredScope != null && (profile != offeredScope.profile?.second || !offeredScope.current())) return@checkContext false
             if ((choice.recall || choice.background) && profile.startsWith("02:")) return@checkContext false
-            val members = membership()
+            if (choice.continuous && !profile.startsWith("04:") && !profile.startsWith("05:") ||
+                choice.semantic && !profile.startsWith("05:") || choice.modelRank != (model != "-")) return@checkContext false
+            if (choice.modelRank && ContextModelRequest.prepare(CompanionRanking.prepare(
+                    listOf("DataService.java", "DataServiceTest.java", "CardController.java"), null)
+                ).approvalStamp != model) return@checkContext false
+            val revision = preferences.revision
+            val parts = mutableListOf(profile, revision, rules.toString())
+            val access = ProjectFileAccess(base)
             val directoryKeys = mutableMapOf<String, Any>()
-            val grant = if (choice.continuous) {
-                if (!profile.startsWith("04:") && !profile.startsWith("05:") ||
-                    choice.semantic && !profile.startsWith("05:") || choice.modelRank != (model != "-")) return@checkContext false
-                val parts = mutableListOf(profile, preferences.revision, rules.toString())
-                val access = ProjectFileAccess(base)
-                for (root in members.roots.sorted()) {
-                    val head = members.heads[root]
-                    val ref = when {
-                        head == null -> "local"
-                        head.first != null -> "branch/" + head.first
-                        else -> "detached/" + requireNotNull(head.second)
-                    }
-                    val key = access.directoryIdentity(root)
-                    directoryKeys[root] = key
-                    parts += listOf(root, key.toString(), ref)
+            for (root in members.roots.sorted()) {
+                val head = members.heads[root]
+                val ref = when {
+                    head == null -> "local"
+                    head.first != null -> "branch/" + head.first
+                    else -> "detached/" + requireNotNull(head.second)
                 }
-                LearningGrant(projectId, choice.folder, choice.roots, ReviewMemory.key(parts), model, choice.semantic)
-            } else null
-            if (restoring != null && grant != restoring) return@checkContext false
-            val state = Activation(choice, members, ticket, profile, preferences.revision,
-                rules, project.service(), project.service(), grant, directoryKeys)
+                val key = access.directoryIdentity(root)
+                directoryKeys[root] = key
+                parts += listOf(root, key.toString(), ref)
+            }
+            val approval = ContextApproval(projectId, choice, restoring?.known ?: eligible, ReviewMemory.key(parts), model)
+            if (restoring != null && approval != restoring || members != membership() ||
+                rules != policy() || revision != preferences.revision) return@checkContext false
+            val state = Activation(choice, members, ticket, profile, revision,
+                rules, project.service(), project.service(), approval.learning, directoryKeys)
             if (!state.available.containsAll(choice.roots)) return@checkContext false
             synchronized(lock) {
                 if (disposed || serial != ticket || active != null || project.isDisposed) return@checkContext false
-                if (grant != null) {
-                    if (restoring != null && savedGrant() != grant) return@checkContext false
-                    if (restoring == null && !storage.authorize(grant)) return@checkContext false
-                }
+                if (offeredScope != null && (disabled() || savedContext() != null)) return@checkContext false
+                if (restoring != null) {
+                    if (savedContext() != restoring || disabled()) return@checkContext false
+                    if (restoring.known == choice.roots && eligible != choice.roots &&
+                        !storage.save(approval.copy(known = eligible))) return@checkContext false
+                } else if (!storage.save(approval)) return@checkContext false
+                if (restoring == null) this.preferences.unsetValue(disabledKey)
                 active = state
                 if (choice.catalog) enqueue(state, choice.index, true)
                 state.worker = this.scope.launch(Dispatchers.IO) { maintain(state) }
@@ -379,7 +466,12 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     }
 
     fun status(): String = synchronized(lock) {
-        val state = active ?: return@synchronized "Off. No background collection."
+        val state = active ?: return@synchronized when {
+            disabled() -> "Automatic context is disabled for this project."
+            storage.invalid(projectId) -> "Invalid saved selection. Review the scope before resuming."
+            savedContext() != null -> "Saved selection inactive. Check the profile, roots, branch and permissions."
+            else -> "Automatic context for eligible Build tasks. No background collection."
+        }
         val (count, bytes) = state.map.factUsage()
         val mode = when {
             state.paused -> "Paused"
@@ -429,11 +521,9 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val state = active ?: return@checkContext null
         if (relativePath.startsWith(state.selection.folder + "/", true) || !valid(state)) return@checkContext null
         val root = owner(state, relativePath) ?: return@checkContext null
-        if (state.grant != null) {
-            val access = ProjectFileAccess(base)
-            if (access.directoryIdentity(".") != state.directoryKeys["."] ||
-                root != "." && access.directoryIdentity(root) != state.directoryKeys[root]) return@checkContext null
-        }
+        val access = ProjectFileAccess(base)
+        if (access.directoryIdentity(".") != state.directoryKeys["."] ||
+            root != "." && access.directoryIdentity(root) != state.directoryKeys[root]) return@checkContext null
         root.takeIf { checkedFile(relativePath, false) != null && compatible(state) }
     }
 
@@ -465,7 +555,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         epoch: Long, relative: String, owner: String, expectedRead: String? = null, display: Boolean = false
     ): ObservedFile? = checkContext {
         val grant = continuousGrant(epoch) ?: return@checkContext null
-        if (relative.length > 320 || currentOwner(relative) != owner) return@checkContext null
+        if (!directRelative(relative) || currentOwner(relative) != owner) return@checkContext null
         val access = ProjectFileAccess(base)
         val path = access.resolve(relative)
         val identity = access.fileIdentity(path)

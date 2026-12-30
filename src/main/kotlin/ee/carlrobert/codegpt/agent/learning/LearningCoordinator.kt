@@ -77,8 +77,8 @@ internal class LearningCoordinator(private val project: Project, private val sco
     fun submitted(session: AgentSession, message: MessageWithContext): Long? {
         val allowed = !project.isDisposed && TurnEvidence.eligible(session, message) &&
             (project.getServiceIfCreated(IndexCoordinator::class.java)?.learningEpoch() != null ||
-                project.basePath?.let { service<ContinuousMemory>().current(
-                    contextDigest(it.replace('\\', '/').trimEnd('/'))) } != null)
+                project.basePath?.let { service<ContinuousMemory>().saved(
+                    contextDigest(it.replace('\\', '/').trimEnd('/')))?.scope?.learn } == true)
         return synchronized(this) {
             queue.submitted(session.sessionId, session.contextBudget, allowed)
             serial++
@@ -99,7 +99,7 @@ internal class LearningCoordinator(private val project: Project, private val sco
         val sessionId = session.sessionId
         if (!matches(sessionId, ticket)) return null
         val index = project.service<IndexCoordinator>()
-        if (index.selection() == null && index.savedGrant() != null) index.restore()
+        if (index.selection() == null && index.savedContext()?.scope?.learn == true) index.restore()
         val epoch = index.learningEpoch() ?: return null
         if (!matches(sessionId, ticket)) return null
         return TurnEvidence(sessionId, message.id, epoch, {

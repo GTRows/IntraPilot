@@ -88,7 +88,11 @@ In Workflows, select Bearer, OAuth client credentials (HTTP Basic) or authorizat
 
 ### Project memory
 
-In Local Context, Context 04 remembers related files across Builds after separate standing approval. Context 05 adds local Java declaration analysis and tracks conflicting observations. Review the selected roots, managed permissions and data budget. Disable learning to revoke it or use Forget to remove stored relationships and facts. Recheck current source before editing.
+In a trusted project, start with a task in a normal Agent Build tab. No setup command or project map is required. For eligible requests, IntraPilot looks for the relevant saved editor file, Java declarations and resolved callers, applicable directory rules and matching decisions reviewed in the current session. It can include up to six file leads and a short rule or decision reference in the ordinary approved model request. It skips unavailable results during indexing. It does not make a separate model request or start persistent learning. Temporary, scheduled, read-only and delegated turns do not use this automatic selection.
+
+**Workspace > Local context** provides optional controls. A verified workflow profile supplies the personal folder. The first root list checks all eligible Git and IntelliJ content roots, including imported nested modules. Toggle individual checkboxes, select a row and use the subtree actions, or use Select all, Clear and Add new. Applying a selection authorizes it for this project on this device. Changes in roots, profile, branch or permissions can require another review. New roots are not automatically added to a saved scope. Disable clears the saved selection and keeps automatic context off until explicitly resumed. Forget also removes learned relationships and facts.
+
+A compatible Context 04 or 05 profile can offer local learning in the IDE. Declining keeps task context available and suppresses further offers for this project. The offer grants no model ranking, semantic analysis or automatic writes. In Local Context, Context 04 remembers related files across Builds after separate standing approval. Context 05 adds local Java declaration analysis and tracks conflicting observations. Review the selected roots, managed permissions and data budget. Disable learning to revoke it or use Forget to remove stored relationships and facts. Recheck current source before editing.
 
 ## IntelliJ workflows in 0.2.3
 

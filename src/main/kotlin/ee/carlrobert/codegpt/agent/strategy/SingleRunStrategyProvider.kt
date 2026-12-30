@@ -532,7 +532,11 @@ internal class SingleRunStrategyProvider(
                         provider,
                         stream,
                         clarificationAttempts,
-                        progress.searches
+                        progress.searches,
+                        localContext = project.getServiceIfCreated(AgentToolWindowContentManager::class.java)
+                            ?.getSession(sessionId)?.let { session ->
+                                ee.carlrobert.codegpt.agent.context.AutomaticContext.prepare(project, session, message)
+                            }
                     )
                 }
             }
@@ -792,12 +796,13 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     finalOnly: Message.Assistant? = null,
     answerOnly: Boolean = false,
     lines: InspectionLines? = null,
-    editTarget: ExplicitInspection.EditTarget? = null
+    editTarget: ExplicitInspection.EditTarget? = null,
+    localContext: String? = null
 ): List<Message.Response> {
     val original = prompt
     val goal = events.currentTaskGoal()
     val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
-    val guidance = events.projectGuidance()
+    val guidance = listOfNotNull(events.projectGuidance(), localContext).takeIf { it.isNotEmpty() }?.joinToString("\n")
     val turn = currentCoroutineContext()[TurnEvidence]
     val reviewing = turn?.active() == true
     val requestMessages = if (guidance == null && !reviewing) goalMessages else goalMessages.toMutableList().apply {

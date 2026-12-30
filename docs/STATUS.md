@@ -1,5 +1,11 @@
 # Project status
 
+## Unreleased local context
+
+Ordinary eligible Builds can select bounded local leads without a setup command. The picker supports bulk and subtree actions, saved exclusions and review of new roots. Explicitly approved feature selections restore after policy, profile, membership and model checks. Local task context grants no standing learning or model ranking permission.
+
+On macOS, 50 focused headless IntelliJ tests passed with the development classes compiled against the 0.5.0 fixture. A capturing executor checked first-turn guidance with no remote model. Coverage includes 512 long roots in serialized XML, a 406-row picker, nested content roots, a new module, opt-out, permission changes and the restore-on-open hook. These tests simulate a changed branch fingerprint and a mismatched model approval. They did not restart a desktop IDE, exercise the notification interactively or validate a new distribution.
+
 ## Unreleased conversation layout
 
 Agent and Chat share a resizable centered column with a saved width and a compact prompt. Fourteen focused headless IntelliJ tests passed on macOS with the changed sources compiled against the 0.5.0 test build. They cover dragging both edges, restoring width, expanding the column, docking, clearing a long draft and undo/redo. These checks used synthetic projects and did not validate a new distribution or live desktop interactions.

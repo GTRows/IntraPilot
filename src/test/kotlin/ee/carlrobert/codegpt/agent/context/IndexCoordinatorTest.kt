@@ -53,6 +53,84 @@ import java.util.concurrent.CompletableFuture
 class IndexCoordinatorTest : BasePlatformTestCase() {
     private val selected = ContextScope("demo-local", setOf("."), true, true, true, true)
 
+    fun testNestedContentRootsAreDiscoveredAndNewRootsCannotInheritScope() {
+        val base = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
+        val fs = LocalFileSystem.getInstance()
+        val names = (1..40).map { "modules/part-$it" } + listOf("modules", "modules/part-1/child")
+        fun register(items: List<String>) {
+            val roots = items.map { requireNotNull(fs.refreshAndFindFileByNioFile(Files.createDirectories(base.resolve(it)))) }
+            com.intellij.openapi.roots.ModuleRootModificationUtil.updateModel(myFixture.module) { model ->
+                roots.forEach { model.addContentEntry(it) }
+            }
+        }
+        register(names)
+        val index = project.service<IndexCoordinator>()
+        val available = outside { index.roots() }
+        assertTrue(available.toString(), available.containsAll(names))
+        val first = requireNotNull(outside { index.foreground() })
+        assertTrue(first.selection.roots.containsAll(names))
+        val added = "modules/part-1/new"
+        register(listOf(added))
+        assertFalse(outside { first.current() })
+        val next = requireNotNull(outside { index.foreground() })
+        assertTrue(added in next.available)
+        assertFalse(added in next.selection.roots)
+        assertNull(next.selection.owner("$added/Probe.java", next.available))
+        assertEquals("modules/part-1/child", next.selection.owner("modules/part-1/child/Probe.java", next.available))
+        assertNull(index.savedContext())
+    }
+
+    fun testRootPickerDefaultsSubtreesExclusionsAndNewModules() {
+        val roots = listOf(".", "app", "app/api", "app/api/model", "app2", "app2/test") +
+            (1..400).map { "modules/service-$it" }
+        val picker = ee.carlrobert.codegpt.toolwindow.agent.ContextRootsPanel(roots, null)
+        assertEquals(roots.toSet(), picker.selection())
+        fun components(c: java.awt.Container): List<java.awt.Component> =
+            c.components.toList() + c.components.filterIsInstance<java.awt.Container>().flatMap(::components)
+        fun button(panel: javax.swing.JPanel, label: String) = components(panel)
+            .filterIsInstance<javax.swing.JButton>().single { it.text == label }
+        val table = components(picker).filterIsInstance<javax.swing.JTable>().single()
+        assertEquals(roots.size, table.rowCount)
+        table.setRowSelectionInterval(1, 1)
+        button(picker, "Exclude subtree").doClick(0)
+        assertEquals(roots.toSet() - setOf("app", "app/api", "app/api/model"), picker.selection())
+        button(picker, "Include subtree").doClick(0)
+        assertEquals(roots.toSet(), picker.selection())
+        table.setValueAt(false, 2, 0)
+        assertTrue("app/api/model" in picker.selection())
+        assertFalse("app/api" in picker.selection())
+        val memory = ee.carlrobert.codegpt.agent.learning.ContinuousMemory()
+        val approval = ee.carlrobert.codegpt.agent.learning.ContextApproval(contextDigest("ui"),
+            selected.copy(roots = picker.selection()), roots.toSet(), contextDigest("scope"), "-")
+        assertTrue(memory.save(approval))
+        val next = ee.carlrobert.codegpt.toolwindow.agent.ContextRootsPanel(roots + "app/new", approval)
+        assertEquals(picker.selection(), next.selection())
+        button(next, "Add new (1)").doClick(0)
+        assertTrue("app/new" in next.selection())
+        assertFalse("app/api" in next.selection())
+        assertFalse(button(next, "Add new (1)").isEnabled)
+        button(next, "Clear").doClick(0)
+        assertTrue(next.selection().isEmpty())
+        button(next, "Select all").doClick(0)
+        assertEquals(roots.size + 1, next.selection().size)
+        assertEquals(approval, memory.saved(approval.project))
+        assertNull(memory.current(approval.project))
+        picker.setSize(600, 300)
+        fun layout(c: java.awt.Container) {
+            c.doLayout()
+            c.components.filterIsInstance<java.awt.Container>().forEach(::layout)
+        }
+        layout(picker)
+        assertTrue(table.width > 0)
+        assertTrue(table.height > picker.height)
+        System.getProperty("intrapilot.fixture.images")?.let {
+            val image = java.awt.image.BufferedImage(600, 300, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val graphics = image.createGraphics()
+            try { picker.printAll(graphics) } finally { graphics.dispose() }
+            javax.imageio.ImageIO.write(image, "png", java.io.File(it, "roots.png"))
+        }
+    }
+
     fun testSeparateRootConsentAndDirectOwnership() {
         val roots = setOf(".", "repo", "repo/child")
         assertTrue(selected.valid(roots))
@@ -337,7 +415,8 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             val title = "Test workflow v2 · context 02"
             write("AGENTS.md", "$title\nIntraPilot Context 02 | demo-local\n")
             ContextProfile.commands.forEach { write(".intrapilot/commands/$it.md", "$title demo-local/PROFILE.md\n{{arguments}}") }
-            write(selected.index, "Decision catalog v1\n| Trigger | Note | Applies to | Last verified |\n|---|---|---|---|\n")
+            write(selected.index, "Decision catalog v1\n| Trigger | Note | Applies to | Last verified |\n|---|---|---|---|\n" +
+                "| test | [Probe](example.md) | root=.; mode=main; contract=v1 | 2026-10-10 |\n")
             write("demo-local/knowledge/example.md", "Local note")
             assertNull(index.epoch())
             assertNotNull(outside { ContextProfile.inspect(project, "demo-local") })
@@ -371,6 +450,17 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
                 map.factUsage().first
             }
             assertTrue(index.status(), warmed > 0)
+            val snapshot = requireNotNull(catalog.snapshot(epoch))
+            fun hints(contract: String) = outside {
+                runBlocking {
+                    AutomaticContext.prepare(project, AgentSession("decision", Conversation()),
+                        MessageWithContext("Explain this file Probe main $contract test")).orEmpty()
+                }
+            }
+            assertFalse("Reviewed decision" in hints("v1"))
+            assertTrue(catalog.confirm(snapshot, NoteBinding(snapshot.rows.single(), requireNotNull(before.note))))
+            assertTrue("Reviewed decision" in hints("v1"))
+            assertFalse("Reviewed decision" in hints("v2"))
             fun stamps() = outside { sourceStamps(project, listOf("Probe.java"), epoch) }
             val stable = requireNotNull(stamps())
             assertEquals(stable, stamps())
@@ -392,7 +482,32 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             ContextProfile.commands.forEach {
                 write(".intrapilot/commands/$it.md", "$upgraded demo-local/PROFILE.md\n{{arguments}}")
             }
-            assertTrue(outside { index.activate(selected.copy(recall = true, background = true)) })
+            val local = selected.copy(recall = true, background = true)
+            assertTrue(outside { index.activate(local) })
+            assertNull(index.savedGrant())
+            index.stop()
+            val store = service<ee.carlrobert.codegpt.agent.learning.ContinuousMemory>()
+            store.loadState(store.getState())
+            assertTrue(outside { index.restore() })
+            assertEquals(local, index.selection())
+            assertNull(index.continuousGrant(requireNotNull(index.epoch())))
+            index.stop()
+            val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
+            val prefKey = "intrapilot.agent.permissions." + project.locationHash
+            val oldPreference = prefs.getValue(prefKey)
+            try {
+                prefs.setValue(prefKey, "READ=ASK")
+                assertFalse(outside { index.restore() })
+                assertNull(index.selection())
+                assertEquals(local, index.savedContext()?.scope)
+            } finally {
+                prefs.setValue(prefKey, oldPreference)
+            }
+            assertFalse(outside { index.activate(local, reviewedRoots = setOf(".", "unknown")) })
+            index.disableLearning()
+            assertNull(index.savedContext())
+            assertFalse(outside { index.restore() })
+            assertTrue(outside { index.activate(local) })
             val current = requireNotNull(index.learningEpoch())
             val key = DecisionKey(".", "Probe", "main", "v1")
             val first = requireNotNull(outside { index.recallKey(current, "Probe.java", key, "color") })
@@ -422,8 +537,43 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
                 val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(project.basePath)
                 assertEquals(access.directoryIdentity("."), access.directoryIdentity("."))
             }
+            val learn = ".intrapilot/commands/learn.md"
+            write(learn, "$latest demo-local/PROFILE.md other-local/PROFILE.md\n{{arguments}}")
+            assertNull(outside { ContextProfile.discover(project) })
+            write(learn, "$latest demo-local/PROFILE.md\n{{arguments}}")
+            val detected = outside { ContextProfile.discover(project) }
+            assertEquals("demo-local", detected?.first)
+            assertTrue(detected?.second?.startsWith("04:") == true)
+            index.disableLearning()
+            assertTrue(index.disabled())
+            assertNull(outside { index.foreground() })
+            index.resumeAutomatic()
+            assertEquals(detected, outside { index.foreground()?.profile })
+            assertNull(index.savedGrant())
+            assertTrue(index.offerLearning())
+            index.declineLearning()
+            assertFalse(index.offerLearning())
+            assertNotNull(outside { index.foreground() })
+            val allFeatures = auto.copy(warm = true, serve = true, recall = true)
+            assertTrue(outside { index.activate(allFeatures) })
+            index.stop()
+            index.restoreOnOpen()
+            assertTrue(outside {
+                val end = System.nanoTime() + 8_000_000_000L
+                while (index.selection() == null && System.nanoTime() < end) Thread.sleep(25)
+                index.selection() == allFeatures
+            })
+            val bound = requireNotNull(index.savedContext())
+            index.stop()
+            assertTrue(store.save(bound.copy(boundary = contextDigest("different-branch"))))
+            assertFalse(outside { index.restore() })
+            assertNull(outside { index.foreground() })
+            assertTrue(store.save(bound.copy(scope = allFeatures.copy(modelRank = true), model = contextDigest("unapproved"))))
+            assertFalse(outside { index.restore() })
+            assertNull(index.selection())
             assertTrue(outside { index.activate(auto) })
             val saved = requireNotNull(index.savedGrant())
+            assertEquals(auto, saved.selection())
             index.stop()
             outside {
                 runBlocking {
@@ -562,6 +712,7 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             assertFalse(outside { index.activate(selected) })
         } finally {
             index.disableLearning(true)
+            index.resumeAutomatic()
             map.setDictionary(prior)
             for ((path, bytes) in originals) {
                 if (bytes == null) Files.deleteIfExists(path) else Files.write(path, bytes)
