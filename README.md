@@ -41,6 +41,10 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## Development changes
+
+Ask a direct question such as "What is on line 12 of src/Main.kt?" or "Where does 'ready' appear in docs/Guide.md?" Agent uses the registered read or scoped search and sends the result to the selected model for an answer. The usual project rules and tool permissions apply. More complex requests continue through the model. Verify the scope of actions it proposes.
+
 ## 0.3.0 preview
 
 Use this unsigned GitHub pre-release only for organization-approved tests with synthetic data. Independent network and process isolation checks are pending.
