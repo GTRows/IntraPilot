@@ -120,6 +120,8 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
             "package large; class Example { void one() {} void two() {} void three() {} $body }")
         val result = run(Args("*", mode = "map", path = "map-src/large", limit = 5))
         assertTrue(result.output, "Resolution budget reached." in result.output)
+        assertTrue(IntelliJSearchTool.Limit.RESOLUTION in result.limits)
+        assertEquals(IntelliJSearchTool.Coverage.PARTIAL, result.resolution)
         assertTrue(result.output, "64 resolved Java edges" in result.output)
         assertEquals(5, result.matches.size)
     }
@@ -219,7 +221,11 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
         add(root, "sample/CartService.java", "package sample; class CartService { void find() { new CartDao().read(1); } }")
         add(root, "sample/CartDao.java", "package sample; class CartDao { void read(int i) {} void read(boolean i) {} }")
         val args = Args("web:web-src/webapp/view.jsp", mode = "impact", path = "web-src")
-        val output = run(args).output
+        val web = run(args)
+        assertEquals(IntelliJSearchTool.Evidence.CANDIDATE, web.evidence)
+        assertTrue(IntelliJSearchTool.Limit.UNSUPPORTED in web.limits)
+        assertFalse(web.definitiveEmpty())
+        val output = web.output
         for (expected in listOf("widget.js", "CartController#load", "CartService#find", "CartDao#read(int)", "Inferred", "resolved"))
             assertTrue(output, expected in output)
         assertFalse(output, "read(boolean)" in output || "key=private" in output || requireNotNull(project.basePath) in output)

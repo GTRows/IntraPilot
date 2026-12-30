@@ -143,6 +143,67 @@ class ProjectCodeMapTest : BasePlatformTestCase() {
         }
     }
 
+    fun testBoundedZeroAndNarrowHit() {
+        val root = fixtureRoot()
+        repeat(130) { i -> add(root, "wide/f$i/Entry$i.java", "class Entry$i { void marker${i}Tail() {} }") }
+        val all = Args("*", mode = "map", path = "map-src/wide")
+        val capped = run(all)
+        assertTrue(capped.output, "128 files" in capped.output)
+        assertTrue(IntelliJSearchTool.Limit.TRAVERSAL in capped.limits)
+        val index = ProjectFileIndex.getInstance(project)
+        val files = mutableListOf<String>()
+        val folder = requireNotNull(LocalFileSystem.getInstance().findFileByNioFile(root.resolve("wide")))
+        index.iterateContentUnderDirectory(folder, { file ->
+            if (!file.isDirectory) files += file.name
+            true
+        })
+        val last = files.last().removePrefix("Entry").removeSuffix(".java").toInt()
+        val query = all.copy(pattern = "ker${last}Tail")
+        val broad = run(query)
+        assertTrue(broad.output, broad.matches.isEmpty())
+        assertTrue(IntelliJSearchTool.Limit.TRAVERSAL in broad.limits)
+        assertFalse(broad.definitiveEmpty())
+        val tool = IntelliJSearchTool(project, "synthetic", HookManager(project))
+        val rendered = tool.encodeResultToString(broad, ee.carlrobert.codegpt.agent.koogJsonSerializer)
+        val clipped = tool.encodeResultToString(broad.copy(coverage = IntelliJSearchTool.Coverage.COMPLETE,
+            displayClipped = true), ee.carlrobert.codegpt.agent.koogJsonSerializer)
+        assertTrue(clipped, "Display clipped" in clipped && "Total matches" !in clipped)
+        assertTrue(rendered, "Coverage: PARTIAL" in rendered && "Total matches: 0" !in rendered)
+        assertEquals(1, run(query.copy(path = "map-src/wide/f$last")).matches.size)
+        assertTrue(run(Args("missing", mode = "text", path = "map-src/wide/f$last")).definitiveEmpty())
+    }
+
+    fun testWarmMapRetainsPerFileTraversalLimit() {
+        val body = (1..55).joinToString("\n") { "void operation$it() {}" }
+        add(fixtureRoot(), "Oversized.java", "class Oversized { $body }")
+        val args = Args("ation55", mode = "map", path = "map-src/Oversized.java")
+        repeat(2) {
+            val result = run(args)
+            assertTrue(result.output, result.matches.isEmpty())
+            assertTrue(result.output, IntelliJSearchTool.Limit.TRAVERSAL in result.limits)
+            assertFalse(result.definitiveEmpty())
+        }
+    }
+
+    fun testIncompleteAlternativesPreserveHitsWithoutClaimingAbsence() {
+        add(fixtureRoot(), "input.txt", "present")
+        val first = run(Args("unrelated", mode = "text", path = "map-src/input.txt"))
+        assertTrue(first.definitiveEmpty())
+        val hit = run(Args("present", mode = "text", path = "map-src/input.txt"))
+        val lead = hit.copy(status = Status.TIMED_OUT, totalMatches = null)
+        val recovered = first.withAlternatives(listOf("one" to lead), 10)
+        assertEquals(hit.matches, recovered.matches)
+        assertTrue(recovered.timedOut())
+        assertFalse(recovered.definitiveEmpty())
+        for (status in listOf(Status.TIMED_OUT, Status.DENIED)) {
+            val failed = first.copy(status = status, totalMatches = null)
+            val partial = first.withAlternatives(listOf("one" to hit, "two" to failed), 10)
+            assertEquals(hit.matches, partial.matches)
+            assertEquals(IntelliJSearchTool.Coverage.PARTIAL, partial.coverage)
+            assertFalse(first.withAlternatives(listOf("one" to failed), 10).definitiveEmpty())
+        }
+    }
+
     fun testTimeoutKeepsCountUnknownAndOnlySuggestsScopedFilenameLeads() {
         val root = fixtureRoot()
         val lead = add(root, "in/Entry.txt", "private-content")

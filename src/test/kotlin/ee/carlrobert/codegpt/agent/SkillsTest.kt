@@ -12,6 +12,7 @@ import ai.koog.prompt.dsl.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.Message
+import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.streaming.StreamFrame
 import com.intellij.openapi.components.service
@@ -665,15 +666,114 @@ class SkillsTest : BasePlatformTestCase() {
         }
     }
 
+    private fun searchCall(query: String, format: String = "content", id: String = query) =
+        Message.Tool.Call(id, "IntelliJSearch",
+            """{"pattern":"$query","mode":"text","outputMode":"$format"}""", ResponseMetaInfo.Empty)
+
+    private fun observation(query: String, value: IntelliJSearchTool.Result) =
+        ai.koog.agents.core.environment.ReceivedToolResult(
+            query, "IntelliJSearch", ai.koog.serialization.JSONObject(emptyMap()), "Search", value.output,
+            ai.koog.agents.core.environment.ToolResultKind.Success,
+            koogJsonSerializer.encodeToJSONElement(value, ai.koog.serialization.typeToken<IntelliJSearchTool.Result>())
+        )
+
+    fun testContinueRetainsOnlyClosedSearchesInTheSameTab() {
+        val history = ee.carlrobert.codegpt.agent.strategy.SearchContinuation()
+        var revision = 1
+        fun turn(text: String) = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress({ revision }, true)
+            .apply { beginTurn(history, MessageWithContext(text)) }
+        val empty = IntelliJSearchTool.Result("needle", "project", 0, emptyList(), "0",
+            coverage = IntelliJSearchTool.Coverage.COMPLETE, evidence = IntelliJSearchTool.Evidence.LITERAL)
+        val calls = listOf(searchCall("needle"), searchCall("slow"))
+        fun record() {
+            val guard = turn("start")
+            guard.select(calls)
+            guard.record(calls, listOf(observation("needle", empty),
+                observation("slow", empty.copy(pattern = "slow", status = IntelliJSearchTool.Status.TIMED_OUT))))
+        }
+        record()
+        val next = turn("devam")
+        val fresh = searchCall("other")
+        assertEquals(listOf(fresh), next.select(calls + fresh))
+        for (call in calls) assertNotNull(next.skippedResult(listOf(call)))
+        next.select(calls)
+        assertNotNull(next.takeRecovery())
+        assertFalse(turn("continue").isFresh(calls.first()))
+        revision++
+        assertTrue(turn("continue").isFresh(calls.first()))
+        record()
+        assertTrue(turn("retry explicitly").isFresh(calls.last()))
+    }
+
+    fun testOnlyCoveredAndPairedSearchesCanCloseAnEmptyScope() {
+        val legacy = ToolSpecs.decodeResultOrNull("IntelliJSearch",
+            """{"pattern":"needle","scope":"project","totalMatches":0,"matches":[],"output":"0"}""")
+            as IntelliJSearchTool.Result
+        assertFalse(legacy.definitiveEmpty())
+        val complete = legacy.copy(coverage = IntelliJSearchTool.Coverage.COMPLETE,
+            evidence = IntelliJSearchTool.Evidence.LITERAL)
+        val call = searchCall("needle")
+        val format = searchCall("needle", "count")
+        for (value in listOf(legacy, complete, complete.copy(displayClipped = true),
+            complete.copy(coverage = IntelliJSearchTool.Coverage.PARTIAL),
+            complete.withAlternatives(listOf("alias" to legacy.copy(status = IntelliJSearchTool.Status.DENIED)), 10),
+            complete.withAlternatives(listOf("alias" to legacy.copy(status = IntelliJSearchTool.Status.TIMED_OUT)), 10))) {
+            var revision = 1
+            val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress(revision = { revision })
+            val helper = ExploreBudget()
+            val calls = listOf(call)
+            val results = listOf(observation("needle", value))
+            guard.select(calls)
+            guard.record(calls, listOf(observation("other", complete)))
+            assertNull(guard.priorEmptyHint(format))
+            guard.record(calls, results)
+            helper.select(calls, 0)
+            helper.collect(results)
+            assertEquals(value == complete, guard.priorEmptyHint(format) != null)
+            val terminal = value.denied() || value.timedOut()
+            assertEquals(terminal || value == complete, helper.select(listOf(format), 0).single() is Message.Assistant)
+            if (terminal) {
+                val skipped = requireNotNull(guard.skippedResult(listOf(format)))
+                assertTrue(skipped.content.contains(if (value.denied()) "denied" else "timed-out"))
+            }
+            assertEquals(searchCall("narrow"), helper.select(listOf(searchCall("narrow")), 0).single())
+            revision++
+            assertNull(guard.skippedResult(calls))
+            assertNull(guard.priorEmptyHint(call))
+        }
+    }
+
+    fun testAmbiguousResultsCannotCloseAnotherQuery() {
+        val empty = IntelliJSearchTool.Result("one", "project", 0, emptyList(), "",
+            coverage = IntelliJSearchTool.Coverage.COMPLETE, evidence = IntelliJSearchTool.Evidence.LITERAL)
+        val hit = empty.copy(pattern = "two", totalMatches = 1,
+            matches = listOf(IntelliJSearchTool.SearchMatch("file", 1, 0, "two", null)))
+        val calls = listOf(searchCall("one"), searchCall("two", id = "one"))
+        val results = listOf(observation("one", empty), observation("one", hit))
+        val parent = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress()
+        parent.record(calls, results)
+        assertNull(parent.priorEmptyHint(searchCall("one", "count")))
+        val helper = ExploreBudget()
+        helper.select(calls, 0)
+        helper.collect(results)
+        val next = searchCall("two", "count")
+        assertEquals(listOf(next), helper.select(listOf(next), 0))
+        val opaque = observation("one", empty).copy(result = null, content = "Total matches: 0")
+        parent.record(calls.take(1), listOf(opaque))
+        assertNull(parent.priorEmptyHint(searchCall("one", "count")))
+    }
+
     fun testExploreOverlappingSearchesAndBoundedResults() {
         val budget = ExploreBudget()
-        val args = ai.koog.serialization.JSONObject(emptyMap())
-        fun search(query: String, matches: String) = ai.koog.agents.core.environment.ReceivedToolResult(
-            query, "IntelliJSearch", args, "Search", "Pattern: $query\nTotal matches: $matches",
-            ai.koog.agents.core.environment.ToolResultKind.Success, args
-        )
+        fun search(query: String, matches: String): ai.koog.agents.core.environment.ReceivedToolResult {
+            val hits = if (matches == "0") emptyList() else listOf(
+                IntelliJSearchTool.SearchMatch(matches.substringAfter('\n'), null, null, "match", null))
+            return observation(query, IntelliJSearchTool.Result(query, "project", hits.size, hits,
+                "Pattern: $query\nTotal matches: $matches"))
+        }
         for (query in listOf("pom", "pom.xml", "xml")) {
             assertThat(budget.beforeRequest(1000, 8192)).isNull()
+            budget.select(listOf(searchCall(query)), 0)
             budget.collect(listOf(search(query, "1\nmodule/pom.xml")))
         }
         assertThat(budget.beforeRequest(1000, 8192)?.single()?.content)
