@@ -129,14 +129,54 @@ internal object ExplicitInspection {
         return narrow.containsMatchIn(text) && !more.containsMatchIn(text)
     }
 
-    fun editTarget(request: Message.Tool.Call?, result: ReceivedToolResult?): String? {
+    internal data class EditTarget(val file: String, val source: String, val instruction: String) {
+        private val operatorOnly = Regex("""\b(?:only|just) (?:the )?operator\b|\b(?:sadece|yaln\u0131zca) operat\u00f6r\u00fc\b""",
+            RegexOption.IGNORE_CASE).containsMatchIn(instruction)
+        private val operators = Regex("""[+*/%&|^!=<>~-]+""")
+        private val binary = Regex("""\b[\w.]+[ \t]+[+*/%&|^!=<>~-]+[ \t]+[\w.]+\b""")
+
+        fun guidance(): String {
+            val sample = if (operatorOnly) binary.findAll(source).singleOrNull()?.value else null
+            val hint = sample?.let {
+                "The only binary expression found is untrusted code: " + it + ". Use exactly that expression for old_string. " +
+                    "For new_string copy it with just the requested operator changed. "
+            } ?: "Copy a unique old_string verbatim from the read. "
+            return "The read is complete. Use one Edit to $file. " + hint + "Original request: " + instruction
+        }
+
+        fun permits(args: EditTool.Args): Boolean {
+            if (args.filePath != file || args.replaceAll || args.oldString.isEmpty()) return false
+            if (!operatorOnly) return true
+            val start = source.indexOf(args.oldString)
+            if (start < 0 || source.indexOf(args.oldString, start + 1) >= 0) return false
+            val updated = source.replaceRange(start, start + args.oldString.length, args.newString)
+            if (operators.split(source) != operators.split(updated)) return false
+            val before = operators.findAll(source).map { it.value }.toList()
+            val after = operators.findAll(updated).map { it.value }.toList()
+            if (before.size != after.size) return false
+            val index = before.indices.singleOrNull { before[it] != after[it] } ?: return false
+            val allowed = setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||",
+                "&", "|", "^", "<<", ">>", ">>>", "++", "--", "!", "~", "===", "!==", "**", "??")
+            return before[index] in allowed && after[index] in allowed
+        }
+    }
+
+    fun editTarget(request: Message.Tool.Call?, result: ReceivedToolResult?, instruction: String): EditTarget? {
         if (request == null || result == null || request.id != result.id || result.tool != ReadTool.NAME ||
             result.resultKind !is ToolResultKind.Success) return null
         val page = result.result?.let { ToolSpecs.decodeResultOrNull(ReadTool.NAME, it) } as? ReadTool.Result.Success ?: return null
         if (page.clipped || page.truncated || page.unsaved || page.lineCount !in 1..100 ||
             page.content.length !in 1..8192 || (page.startLine ?: 1) != 1) return null
         val args = ToolSpecs.decodeArgsOrNull(ReadTool.NAME, request.content) as? ReadTool.Args ?: return null
-        return args.filePath.takeIf { it == page.filePath }
+        if (args.filePath != page.filePath) return null
+        val rows = page.content.split('\n')
+        if (rows.size != page.lineCount) return null
+        val source = rows.mapIndexed { index, row ->
+            val label = (index + 1).toString() + "\t"
+            if (!row.startsWith(label)) return null
+            row.removePrefix(label)
+        }.joinToString("\n")
+        return EditTarget(page.filePath, source, instruction)
     }
 
     private val navigate = Regex(
@@ -410,6 +450,7 @@ internal class SingleRunStrategyProvider(
             var lineRequest: Message.Tool.Call? = null
             var readingDocument = false
             var editSource: Message.Tool.Call? = null
+            var focusedCall: Message.Tool.Call? = null
             var checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
             var progress = ToolRunProgress(project = project, taskRecovery = true)
             val nodeCallLLM by node<MessageWithContext, List<Message.Response>>(
@@ -421,6 +462,7 @@ internal class SingleRunStrategyProvider(
                 lineRequest = null
                 readingDocument = false
                 editSource = null
+                focusedCall = null
                 clarificationAttempts.set(0)
                 checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
                 progress = ToolRunProgress(project = project, taskRecovery = true)
@@ -579,7 +621,24 @@ internal class SingleRunStrategyProvider(
                             pendingMessageQueue.removeIf { message -> !message.uiVisible || message.steer }
                         }
                     }
-                    val editTarget = if (queuedMessages.isEmpty()) ExplicitInspection.editTarget(editSource, results.singleOrNull()) else null
+                    val proposed = focusedCall
+                    focusedCall = null
+                    if (proposed != null && queuedMessages.isEmpty() && results.singleOrNull()?.id == proposed.id) {
+                        val outcome = results.single().result?.let { ToolSpecs.decodeResultOrNull(EditTool.NAME, it) }
+                        val args = ToolSpecs.decodeArgsOrNull(EditTool.NAME, proposed.content) as? EditTool.Args
+                        val instruction = (agentInput as? MessageWithContext)?.text.orEmpty()
+                        if (args != null && outcome is EditTool.Result.Success && outcome.replacementsMade == 1 &&
+                            !Regex("""\b(?:explain|why|describe|summarize|review|show|diff|compare|a\u00e7\u0131kla)\b""",
+                                RegexOption.IGNORE_CASE).containsMatchIn(instruction)) {
+                            val done = Message.Assistant("Updated " + args.filePath + ". One replacement confirmed. Tests not run.",
+                                ai.koog.prompt.message.ResponseMetaInfo.Empty)
+                            appendPrompt { message(done) }
+                            if (stream) events.onTextReceived(done.content)
+                            currentCoroutineContext()[TurnEvidence]?.finish(TerminalOutcome.ANSWER)
+                            return@writeSession listOf(done)
+                        }
+                    }
+                    val editTarget = if (queuedMessages.isEmpty()) ExplicitInspection.editTarget(editSource, results.singleOrNull(), (agentInput as? MessageWithContext)?.text.orEmpty()) else null
                     editSource = null
                     val finishInspection = inspection != null && results.singleOrNull()?.id == inspection && queuedMessages.isEmpty()
                     val lines = if (finishInspection) lineRequest?.let {
@@ -620,7 +679,9 @@ internal class SingleRunStrategyProvider(
                         clarificationAttempts,
                         progress.searches,
                         answerOnly = finishInspection, lines = lines, editTarget = editTarget
-                    )
+                    ).also { responses ->
+                        if (editTarget != null) focusedCall = responses.singleOrNull() as? Message.Tool.Call
+                    }
                 }
             }
             edge(nodeStart forwardTo nodeCallLLM)
@@ -731,7 +792,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     finalOnly: Message.Assistant? = null,
     answerOnly: Boolean = false,
     lines: InspectionLines? = null,
-    editTarget: String? = null
+    editTarget: ExplicitInspection.EditTarget? = null
 ): List<Message.Response> {
     val original = prompt
     val goal = events.currentTaskGoal()
@@ -755,8 +816,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
             message.copy(parts = listOf(message.parts.single().copy(text = compact)))
         } else message
     } + Message.User(
-        "The read is complete. Apply the user's requested change with one Edit to $editTarget. " +
-            "Copy old_string from the file above and change only the requested part. If unclear ask for clarification in text.",
+        requireNotNull(editTarget).guidance(),
         ai.koog.prompt.message.RequestMetaInfo.Empty)
     else if (recovery != null) requestMessages + Message.User(
         recovery, ai.koog.prompt.message.RequestMetaInfo.Empty
@@ -784,8 +844,8 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         val args = call?.takeIf { it.tool == EditTool.NAME }?.let {
             ToolSpecs.decodeArgsOrNull(EditTool.NAME, it.content) as? EditTool.Args
         }
-        if (call != null && args != null && !args.replaceAll && args.filePath == editTarget) listOf(call)
-        else listOf(Message.Assistant("No change applied to $editTarget. The model did not provide one valid edit for that file.",
+        if (call != null && args != null && requireNotNull(editTarget).permits(args)) listOf(call)
+        else listOf(Message.Assistant("No change applied to ${editTarget?.file}. The model did not provide one valid edit for that file.",
             ai.koog.prompt.message.ResponseMetaInfo.Empty))
     } else if (lines != null) {
         val draft = modelResponses.filterIsInstance<Message.Assistant>().singleOrNull()

@@ -240,6 +240,7 @@ internal class ToolRunProgress(
     private val failedWrites = mutableSetOf<Pair<String, String>>()
     private val readsAfterFailure = mutableMapOf<String, Int>()
     private var writeIssue: String? = null
+    private var declinedChange = false
     private var staleRounds = 0
     private var resultsReceived = 0
     internal var confirmedChanges = 0
@@ -341,6 +342,7 @@ internal class ToolRunProgress(
                                 progress = true
                             }
                             val issue = EditTool.issue(outcome.error)
+                            if (issue == EditTool.Issue.REJECTED) declinedChange = true
                             if (issue == EditTool.Issue.MISSING || issue == EditTool.Issue.AMBIGUOUS ||
                                 issue == EditTool.Issue.NUMBERED) mismatches[key] = issue
                         }
@@ -351,6 +353,7 @@ internal class ToolRunProgress(
                                 progress = true
                             }
                             if (writeIssue == null) staleRounds = 0
+                            if (outcome.error == WriteTool.NOT_APPROVED) declinedChange = true
                             writeIssue = outcome.error
                             if (outcome.error != WriteTool.NOT_APPROVED) failedWrites.add(key)
                         }
@@ -385,6 +388,10 @@ internal class ToolRunProgress(
     suspend fun finish(context: AIAgentContext, resultCount: Int): Message.Assistant? {
         currentCoroutineContext().ensureActive()
         resultsReceived += resultCount
+        if (declinedChange) return Message.Assistant(
+            "Change declined. No further actions will run in this turn. Confirmed file changes: $confirmedChanges.",
+            ResponseMetaInfo.Empty
+        )
         // Another batch needs both execute and send-results nodes, then a finish node.
         val remaining = context.config.maxAgentIterations - context.stateManager.withStateLock { it.iterations }
         val reason = when {

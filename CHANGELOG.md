@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-12-30
 
+- Stop the turn after a declined file change. Check explicit operator-only proposals against the source and confirm successful single replacements from tool evidence.
 - Limit the first proposal for narrow repairs of small files to one reviewed Edit of the successfully read target.
 - Route explicit line navigation to the IntelliJ editor and start clear single-source repair requests with an exact read.
 

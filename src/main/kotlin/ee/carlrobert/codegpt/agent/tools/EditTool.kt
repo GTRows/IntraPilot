@@ -202,7 +202,7 @@ class EditTool(
     @Serializable
     data class Args(
         @property:LLMDescription(
-            "The absolute path to the file to edit. Must be an absolute path, not a relative path."
+            "Use exactly the same project file path and casing as in the successful Read result."
         )
         @SerialName("file_path")
         val filePath: String,

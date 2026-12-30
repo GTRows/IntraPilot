@@ -4356,6 +4356,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(request, prompts.focusedEditPrompt(request))
         assertEquals("Custom policy", prompts.focusedEditPrompt("Custom policy"))
         val focus = ee.carlrobert.codegpt.agent.strategy.ExplicitInspection
+        val operator = ee.carlrobert.codegpt.agent.strategy.ExplicitInspection.EditTarget(
+            "File.java", "int price() { return amount * rate; }", "Change only the operator")
+        fun proposed(before: String, after: String) = EditTool.Args("File.java", before, after, "Adjust expression")
+        assertTrue(operator.guidance().contains("amount * rate"))
+        assertTrue(operator.permits(proposed("amount * rate", "amount / rate")))
+        assertFalse(operator.permits(proposed("int price()", "amount / rate")))
+        assertFalse(operator.permits(proposed("amount * rate", "rate / amount")))
+        assertFalse(operator.permits(proposed("amount / rate", "amount * rate")))
         assertTrue(focus.singleChange("Change only the label."))
         assertFalse(focus.singleChange("Change only the label and run the tests."))
         assertFalse(focus.singleChange("Modify this class and its callers."))
@@ -6406,6 +6414,16 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testParentRepeatedChangeIsNotReplayedAndReadsStayPaired() {
         val root = useSearchContentRoot()
         addSearchFile(root, "steps/example.md", "before")
+        var declines = 0
+        val rejected = runParentFixture(approve = { declines++; false }) { turn, _ ->
+            check(turn == 1)
+            listOf(PromptMessage.Tool.Call("declined", "Edit",
+                """{"file_path":"steps/example.md","old_string":"before","new_string":"after","short_description":"Test"}""",
+                ResponseMetaInfo.Empty))
+        }
+        assertEquals(1, declines)
+        assertThat(rejected).startsWith("Change declined.").contains("Confirmed file changes: 0")
+        assertEquals("before", Files.readString(root.resolve("steps/example.md")))
         var approvals = 0
         val output = runParentFixture(approve = { approvals++; true }) { turn, prompt ->
             val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
