@@ -640,6 +640,7 @@ object AgentFactory {
                 val editor = ConfirmingEditTool(EditTool(project, sessionId, hookManager)) { name, details ->
                     approveToolCall?.invoke(name, details) ?: false
                 }
+                editor.child = hookManager.parallelChild
                 tool(editor)
                 if (SubagentTool.READ in selected) {
                     tool(EditSymbolTool(editor))
@@ -657,7 +658,7 @@ object AgentFactory {
                         )
                     ) { name, details ->
                         approveToolCall?.invoke(name, details) ?: false
-                    }
+                    }.apply { child = hookManager.parallelChild }
                 )
             }
             if (SubagentTool.TODO_WRITE in selected) tool(

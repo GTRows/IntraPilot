@@ -326,8 +326,9 @@ class TaskTool(
         checkpoint.limits = limits
         trackingEvents.onSubAgentStarted(parentId)
         val toolCallBridge = SubagentToolCallBridge(observer, parentId, sessionId)
+        val batch = currentCoroutineContext()[ParallelChild]
         val agent = createNativeSubagent(
-            childHooks = HookManager(project, trackingEvents).apply { childCheckpoint = checkpoint },
+            childHooks = HookManager(project, trackingEvents).apply { childCheckpoint = checkpoint; parallelChild = batch },
             args = args,
             configuredSubagent = configuredSubagent,
             resolvedRuntime = resolvedRuntime,
@@ -593,6 +594,10 @@ internal class ChildTaskExecution {
 }
 
 private fun buildTaskDescription(project: Project): String {
+    val workflow = service<ee.carlrobert.codegpt.integrations.LocalWorkflows>().forProject(project)
+    val editing = if (workflow.parallelWriters && workflow.parallelReaders in 2..3)
+        "Group independent coding tasks in one response. Assign disjoint files explicitly. Each edit requires review."
+    else "Keep tasks with edit or write access separate."
     return buildString {
         appendLine(
             """
@@ -607,9 +612,9 @@ private fun buildTaskDescription(project: Project): String {
 
                 Usage notes:
                 - If enabled, issue independent read-only Task calls together in a single response to run them concurrently.
-                - Keep any task with edit or write access separate. Wait for all findings before proposing changes.
+                - $editing
                 - Give each child a distinct question, the relevant paths or symbols, and the evidence to return.
-                - For edits, gather the child findings first and use the parent Agent to prepare the approved change.
+                - Wait for all children before integrating their changes and reviewing conflicts.
                 """.trimIndent()
         )
 

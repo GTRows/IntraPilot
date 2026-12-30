@@ -91,7 +91,8 @@ internal data class WorkflowOptions(
     val ide: Boolean = false,
     val worktrees: Boolean = false,
     val background: Boolean = false,
-    val parallelReaders: Int = 1
+    val parallelReaders: Int = 1,
+    val parallelWriters: Boolean = false
 ) {
     fun signature() = copy(jobs = emptyList())
 }

@@ -21,6 +21,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     private val store get() = service<LocalWorkflows>()
     private val ide = JCheckBox("Enable IDE navigation, Git, Shelf, changelists and debugger in Build")
     private val worktrees = JCheckBox("Manage isolated Git worktrees with approval")
+    private val writers = JCheckBox("Include coding agents on separate files. Review each change in order.")
     private val readers = com.intellij.openapi.ui.ComboBox(arrayOf(1, 2, 3))
     private val background = JCheckBox("Allow background commands until stopped or the chat closes")
     private val terminal = JCheckBox("Offer shell commands with approval for every command")
@@ -53,7 +54,8 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             .addComponent(JLabel("IntelliJ IDEA", com.intellij.icons.AllIcons.Actions.StartDebugger, SwingConstants.LEADING))
             .addComponent(ide)
             .addComponent(worktrees)
-            .addLabeledComponent("Parallel read-only subagents", readers)
+            .addLabeledComponent("Parallel subagents", readers)
+            .addComponent(writers)
             .addComponent(JLabel("Set permissions in Agent. Running code can access the network."))
             .addSeparator()
             .addComponent(JLabel("Terminal", PilotIcon.RUN, SwingConstants.LEADING))
@@ -165,7 +167,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
 
     private fun <T> DefaultListModel<T>.items() = (0 until size()).map { get(it) }
     override fun isModified() = worktrees.isSelected != initial.worktrees || background.isSelected != initial.background ||
-        readers.selectedItem != initial.parallelReaders || ide.isSelected != initial.ide || terminal.isSelected != initial.terminal || scheduling.isSelected != initial.scheduling ||
+        writers.isSelected != initial.parallelWriters || readers.selectedItem != initial.parallelReaders || ide.isSelected != initial.ide || terminal.isSelected != initial.terminal || scheduling.isSelected != initial.scheduling ||
         apps.items() != initial.apps || jobs.items() != initial.jobs || tokens.isNotEmpty()
 
     override fun apply() {
@@ -180,7 +182,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         store.update(project) {
             if (it != current) throw ConfigurationException("Workflow state changed. Reset to reload it.")
             WorkflowOptions(terminal.isSelected, scheduling.isSelected, approved, jobs.items(), ide.isSelected,
-                worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int)
+                worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int, writers.isSelected)
         }
         if (!terminal.isSelected || !background.isSelected) project.getServiceIfCreated(TerminalJobs::class.java)?.stopAll()
         current.apps.filter { previous -> approved.none { it.id == previous.id } }.forEach {
@@ -194,6 +196,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         initial = store.forProject(project)
         ide.isSelected = initial.ide
         worktrees.isSelected = initial.worktrees
+        writers.isSelected = initial.parallelWriters
         readers.selectedItem = initial.parallelReaders.coerceIn(1, 3)
         background.isSelected = initial.background && initial.terminal
         background.isEnabled = initial.terminal

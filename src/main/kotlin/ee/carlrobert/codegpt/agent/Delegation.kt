@@ -7,6 +7,12 @@ import ee.carlrobert.codegpt.agent.tools.TaskTool
 import ee.carlrobert.codegpt.integrations.LocalWorkflows
 import ee.carlrobert.codegpt.settings.agents.SubagentRuntimeResolver
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.nio.file.Path
+import java.text.Normalizer
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
@@ -66,12 +72,30 @@ internal fun scheduleTools(calls: List<Message.Tool.Call>): List<List<Message.To
     return scheduled
 }
 
-internal class ParallelChild(val id: String, val args: TaskTool.Args, val profile: ProxyAISubagent) :
+internal class BatchWrites {
+    private val review = Mutex()
+    private val owners = mutableMapOf<String, String>()
+
+    suspend fun <T> submit(id: String, path: Path, allowed: () -> Boolean, denied: (String) -> T,
+                           preview: suspend () -> Boolean, apply: suspend () -> T): T = review.withLock {
+        currentCoroutineContext().ensureActive()
+        val key = Normalizer.normalize(path.toAbsolutePath().normalize().toString(), Normalizer.Form.NFC).lowercase()
+        if (owners.getOrPut(key) { id } != id)
+            return@withLock denied("Another agent owns this file. Report the conflict without retrying.")
+        if (!allowed() || !preview()) return@withLock denied("Change not approved. Do not retry.")
+        currentCoroutineContext().ensureActive()
+        if (!allowed()) return@withLock denied("Parallel editing permission changed. Do not retry.")
+        apply()
+    }
+}
+
+internal class ParallelChild(val id: String, val args: TaskTool.Args, val profile: ProxyAISubagent,
+                            val writes: BatchWrites, val authorized: () -> Boolean) :
     AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ParallelChild> {
-        fun eligible(profile: ProxyAISubagent): Boolean {
+        fun eligible(profile: ProxyAISubagent, writers: Boolean): Boolean {
             val tools = SubagentTool.parse(profile.tools)
-            return tools.isNotEmpty() && tools.none { it.isWrite } &&
+            return tools.isNotEmpty() && (writers || tools.none { it.isWrite }) &&
                 profile.tools.all { SubagentTool.fromString(it) != null }
         }
     }
@@ -79,25 +103,34 @@ internal class ParallelChild(val id: String, val args: TaskTool.Args, val profil
 
 internal class ReaderBatch(
     private val limit: Int,
+    private val writers: Boolean = false,
+    private val current: () -> Boolean = { true },
     private val resolve: (String) -> ProxyAISubagent?
 ) {
-    constructor(project: Project) : this(service<LocalWorkflows>().forProject(project).parallelReaders,
+    constructor(project: Project, options: ee.carlrobert.codegpt.integrations.WorkflowOptions =
+        service<LocalWorkflows>().forProject(project)) : this(options.parallelReaders, options.parallelWriters,
+        { !project.isDisposed && com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project) &&
+            service<LocalWorkflows>().forProject(project).signature() == options.signature() },
         { SubagentRuntimeResolver.findConfiguredSubagent(project, it) })
 
-    private fun reader(call: Message.Tool.Call): ParallelChild? {
+    private fun reader(call: Message.Tool.Call, writes: BatchWrites): ParallelChild? {
         val id = call.id?.takeIf { it.isNotBlank() && !it.startsWith(ChildCheckpoints.PREFIX) } ?: return null
         if (call.tool != TaskTool.NAME) return null
         val args = try {
             Json.decodeFromString(TaskTool.Args.serializer(), call.content)
         } catch (_: IllegalArgumentException) { return null }
-        val profile = resolve(args.subagentType)?.takeIf(ParallelChild::eligible) ?: return null
-        return ParallelChild(id, args, profile)
+        val profile = resolve(args.subagentType)?.takeIf { ParallelChild.eligible(it, writers) } ?: return null
+        return ParallelChild(id, args, profile, writes) {
+            writers && current() && resolve(args.subagentType) == profile &&
+                SubagentTool.parse(profile.tools).any { it.isWrite }
+        }
     }
 
     suspend fun <T> dispatch(
         calls: List<Message.Tool.Call>, execute: suspend (List<Message.Tool.Call>) -> List<T>
     ): List<T> {
         val output = mutableListOf<T>()
+        val writes = BatchWrites()
         val tasks = mutableListOf<Pair<Message.Tool.Call, ParallelChild>>()
         suspend fun flush() {
             if (tasks.isEmpty()) return
@@ -110,7 +143,7 @@ internal class ReaderBatch(
         val ids = calls.groupingBy { it.id }.eachCount()
         for (batch in scheduleTools(calls)) {
             val call = batch.singleOrNull()
-            val child = if (limit in 2..3 && call != null && ids[call.id] == 1) reader(call) else null
+            val child = if (limit in 2..3 && call != null && ids[call.id] == 1) reader(call, writes) else null
             if (child == null || call == null) {
                 flush()
                 output += execute(batch)

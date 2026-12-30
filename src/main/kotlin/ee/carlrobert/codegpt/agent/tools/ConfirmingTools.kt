@@ -20,6 +20,8 @@ class ConfirmingWriteTool(
     description = delegate.descriptor.description
 ) {
 
+    internal var child: ee.carlrobert.codegpt.agent.ParallelChild? = null
+
     override fun encodeResultToString(result: WriteTool.Result, serializer: ai.koog.serialization.JSONSerializer): String =
         if (result is WriteTool.Result.Error) result.error else delegate.encodeResultToString(result, serializer)
 
@@ -33,6 +35,12 @@ class ConfirmingWriteTool(
         val details = fileApprovalDetails(ToolApprovalType.WRITE, mutation.path.toString(),
             mutation.before, mutation.after, "Write ${mutation.path.fileName}",
             newDirectoryCount = mutation.parents?.missing?.size ?: 0)
+        child?.let { batch ->
+            return batch.writes.submit<WriteTool.Result>(batch.id, mutation.path, batch.authorized,
+                { WriteTool.Result.Error(args.filePath, it) }, { approve("Write", details) }) {
+                delegate.executeApproved(args, mutation)
+            }
+        }
         val ok = approve("Write", details)
         if (!ok) {
             return WriteTool.Result.Error(
@@ -56,6 +64,8 @@ class ConfirmingEditTool(
 ) {
 
     internal var recoveryReader: ReadTool? = null
+
+    internal var child: ee.carlrobert.codegpt.agent.ParallelChild? = null
 
     override fun encodeResultToString(result: EditTool.Result, serializer: ai.koog.serialization.JSONSerializer): String =
         if (result is EditTool.Result.Error) result.error + result.recovery.orEmpty()
@@ -105,6 +115,12 @@ class ConfirmingEditTool(
             mutation.before, mutation.after,
             if (match.adjusted) "Review matched lines and indentation. " + args.shortDescription else args.shortDescription,
             match.old, match.replacement, args.replaceAll, adjustedEdit = match.adjusted || structured)
+        child?.let { batch ->
+            return batch.writes.submit<EditTool.Result>(batch.id, mutation.path, batch.authorized,
+                { EditTool.Result.Error(args.filePath, it) }, { approve("Edit", details) }) {
+                delegate.executeApproved(args, plan)
+            }
+        }
         val ok = approve("Edit", details)
         if (!ok) {
             return EditTool.Result.Error(

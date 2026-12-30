@@ -2501,6 +2501,37 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
+    fun testParallelCodingKeepsFilesExclusiveAndRechecksRevocation() = runBlocking<Unit> {
+        val profile = ee.carlrobert.codegpt.settings.agents.SubagentDefaults.defaults().single { it.title == "General Task" }
+        val batch = ee.carlrobert.codegpt.agent.ReaderBatch(2, true) { profile }
+        val calls = listOf("left", "right").map { id -> PromptMessage.Tool.Call(id, "Task",
+            """{"description":"Edit $id","prompt":"Change $id","subagent_type":"General Task"}""", ResponseMetaInfo.Empty) }
+        val ready = CompletableDeferred<Unit>()
+        val first = CompletableDeferred<Unit>()
+        val shared = java.nio.file.Path.of("feature.kt")
+        val outcomes = withTimeout(5000) {
+            batch.dispatch(calls) {
+                val child = requireNotNull(kotlinx.coroutines.currentCoroutineContext()[ee.carlrobert.codegpt.agent.ParallelChild])
+                suspend fun write(path: java.nio.file.Path) = child.writes.submit(child.id, path, child.authorized,
+                    { "denied" }, { true }) { "written" }
+                if (child.id == "left") {
+                    ready.await()
+                    listOf(write(shared)).also { first.complete(Unit) }
+                } else {
+                    ready.complete(Unit)
+                    first.await()
+                    assertEquals("denied", write(java.nio.file.Path.of("FEATURE.kt")))
+                    listOf(write(java.nio.file.Path.of("other.kt")))
+                }
+            }
+        }
+        assertThat(outcomes).containsExactly("written", "written")
+        var active = true
+        val writes = ee.carlrobert.codegpt.agent.BatchWrites()
+        assertEquals("denied", writes.submit("owner", shared, { active }, { "denied" },
+            { active = false; true }) { "written" })
+    }
+
     fun testParallelReadersOverlapInOrderAndWaitBeforeWrites() = runBlocking<Unit> {
         val profiles = ee.carlrobert.codegpt.settings.agents.SubagentDefaults.defaults()
         val execution = ChildTaskExecution()
