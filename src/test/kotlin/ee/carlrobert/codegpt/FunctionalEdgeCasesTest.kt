@@ -4375,6 +4375,28 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             args("""Call Read once with these arguments: {"file_path":"doc.md","offset":2,"limit":9}."""))
         assertEquals("""{"action":"shelves"}""", select("List IntelliJ shelves")?.content)
         assertEquals("IntelliJ", select("Use the IntelliJ tool once with action changelists")?.tool)
+        fun edit(text: String, tools: List<String> = listOf("Read", "Edit")) =
+            ee.carlrobert.codegpt.agent.strategy.ExplicitInspection.editRead(
+                ee.carlrobert.codegpt.agent.MessageWithContext(text), tools)
+        val source = requireNotNull(edit("Fix the arithmetic bug in src/CaseFile2.java so the total adds both arguments. Read it first."))
+        assertEquals("Read", source.tool)
+        assertEquals("src/CaseFile2.java", kotlinx.serialization.json.Json.decodeFromString(
+            ReadTool.Args.serializer(), source.content).filePath)
+        assertNotNull(edit("CaseFile2.java dosyas\u0131ndaki hatay\u0131 d\u00fczelt"))
+        assertNull(edit("Fix the bug in src/A.java without reading it."))
+        assertNull(edit("Edit a.java and b.java"))
+        assertNull(edit("Edit src/A.java", listOf("Read")))
+        assertNull(edit("Edit ../A.java"))
+        val open = """{"action":"open","file":"src/Case.kt","line":15}"""
+        for (request in listOf("Open src/Case.kt:15", "In IntelliJ, navigate to src/Case.kt at line 15.",
+                "Open src/Case.kt in the editor on line 15. Do not edit the file.", "src/Case.kt 15. sat\u0131ra git")) {
+            assertEquals(open, select(request)?.content)
+            assertNull(select(request, listOf(ReadTool.NAME)))
+            assertNull(select(request, visible = false))
+        }
+        assertNull(select("Do not open src/Case.kt:15"))
+        assertNull(select("Open src/Case.kt:15 and rename the class"))
+        assertNull(select("Open ../Case.kt:15"))
         assertNull(select("List shelves", listOf(ReadTool.NAME)))
         assertNull(select("Read example.txt", emptyList()))
         assertNull(select("Read example.txt", visible = false))

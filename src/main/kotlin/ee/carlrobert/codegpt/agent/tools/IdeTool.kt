@@ -257,7 +257,13 @@ internal class IdeTool(
             return Plan("$action at $location" + if (before != null) "\nRemoves any condition and log settings on this breakpoint." else "") {
                 check(file.isValid && doc.modificationStamp == stamp && FileDocumentManager.getInstance().getFile(doc) == file)
                 when (action) {
-                    "open" -> OpenFileDescriptor(project, file, line, 0).navigate(true)
+                    "open" -> {
+                        val editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+                            .openTextEditor(OpenFileDescriptor(project, file, line, 0), true)
+                            ?: return@Plan "No text editor available. Navigation unconfirmed."
+                        if (editor.document !== doc || editor.caretModel.logicalPosition.line != line)
+                            return@Plan "Editor did not reach $location. Navigation unconfirmed."
+                    }
                     "add_breakpoint" -> {
                         if (existing().isNotEmpty()) return@Plan "Breakpoint already present. Unchanged."
                         val type = XDebuggerUtil.getInstance().lineBreakpointTypes

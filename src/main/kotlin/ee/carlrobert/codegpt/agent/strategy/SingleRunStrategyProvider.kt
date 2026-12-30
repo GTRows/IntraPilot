@@ -99,6 +99,40 @@ internal object ExplicitInspection {
             """(?:sat\u0131r(?:\u0131|lar\u0131|\u0131n\u0131|lar\u0131n\u0131)? (?:g\u00f6ster|oku)|sat\u0131rda ne (?:var|yaz\u0131yor))""",
         RegexOption.IGNORE_CASE
     )
+    private val editSource = Regex(
+        """(?:please )?(?:fix|correct|repair|change|update|edit|refactor|modify) """ +
+            """(?:(?:[\p{L}\p{N}_-]+ ){1,12}(?:in|inside|of) )?(?:the file )?[\x60]?($FILE)[\x60]?(?:[.,:]? .{1,700}|[.]?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val editSourceLast = Regex(
+        """($FILE)(?:['\u2019]?(?:da|de|ta|te)(?:ki)?| dosyas\u0131nda(?:ki)?)? """ +
+            """(?:[\p{L}\p{N}_-]+ ){0,10}(?:d\u00fczelt|g\u00fcncelle|de\u011fi\u015ftir)\.?""", RegexOption.IGNORE_CASE
+    )
+    private val fileToken = Regex("""(?<![./\\\w-])$FILE(?![\w/-])""")
+    private val sourceRestriction = Regex("""\b(?:unless|without|avoid|never|don't|instead|except|if|only after|do not read|do not open)\b""",
+        RegexOption.IGNORE_CASE)
+
+    fun editRead(message: MessageWithContext, registered: Collection<String>): Message.Tool.Call? {
+        if (!eligible(message) || ReadTool.NAME !in registered || EditTool.NAME !in registered || message.readOnly) return null
+        val text = message.text.trim()
+        val match = editSource.matchEntire(text) ?: editSourceLast.matchEntire(text) ?: return null
+        val file = match.groupValues[1]
+        if (sourceRestriction.containsMatchIn(text) || fileToken.findAll(text).map { it.value }.toSet() != setOf(file)) return null
+        return Message.Tool.Call("call_source_" + java.util.UUID.randomUUID(), ReadTool.NAME,
+            kotlinx.serialization.json.Json.encodeToString(ReadTool.Args.serializer(), ReadTool.Args(file)),
+            ai.koog.prompt.message.ResponseMetaInfo.Empty)
+    }
+
+    private val navigate = Regex(
+        """(?:in (?:IntelliJ(?: IDEA)?|the editor),? )?(?:please )?(?:open|go to|navigate to) (?:the file )?($FILE)""" +
+            """(?: in (?:the editor|IntelliJ(?: IDEA)?))?(?: at line | on line |:)$NUMBER""" +
+            """(?:\. (?:just navigate there|do not (?:change|edit) (?:it|the file))){0,2}\.?""", RegexOption.IGNORE_CASE
+    )
+    private val navigateLast = Regex(
+        """($FILE)(?:['\u2019]?(?:da|de|ta|te)| dosyas\u0131nda| dosyas\u0131n\u0131n)? $NUMBER\.? """ +
+            """(?:sat\u0131ra git|sat\u0131r\u0131 (?:edit\u00f6rde )?a\u00e7)\.?""", RegexOption.IGNORE_CASE
+    )
+
     private val directorySearch = Regex(
         """(?:find|search for) $TERM (?:in|under) (?:the )?(?:directory|folder) ([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)""",
         RegexOption.IGNORE_CASE
@@ -211,6 +245,16 @@ internal object ExplicitInspection {
         if (!eligible(message)) return null
         val text = message.text.trim()
         val id = "call_inspect_" + java.util.UUID.randomUUID()
+        if ("IntelliJ" in registered) {
+            val match = navigate.matchEntire(text) ?: navigateLast.matchEntire(text)
+            if (match != null) {
+                val args = ee.carlrobert.codegpt.agent.tools.IdeTool.Args(
+                    "open", match.groupValues[1], match.groupValues[2].toInt())
+                return Message.Tool.Call(id, "IntelliJ", kotlinx.serialization.json.Json.encodeToString(
+                    ee.carlrobert.codegpt.agent.tools.IdeTool.Args.serializer(), args),
+                    ai.koog.prompt.message.ResponseMetaInfo.Empty)
+            }
+        }
         scopedLookup(text.removeSuffix("."), registered, id)?.let { return it }
         val command = text.substringBefore(". ").removeSuffix(".")
         val instructions = text.substringAfter(". ", "").removeSuffix(".").split(". ")
@@ -405,6 +449,13 @@ internal class SingleRunStrategyProvider(
 
                     if (message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
                         val registered = tools.map { it.name }
+                        ExplicitInspection.editRead(message, registered)?.let { call ->
+                            appendPrompt {
+                                user("Use the exact path and source from the approved read. For a requested change use Edit with file_path, old_string, new_string and short_description. Never claim an edit without a successful tool result.")
+                                message(call)
+                            }
+                            return@writeSession listOf(call)
+                        }
                         val document = ExplicitInspection.documentRead(message, registered)
                         readingDocument = document != null
                         (document ?: ExplicitInspection.select(message, registered))?.let { call ->
