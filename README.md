@@ -6,6 +6,8 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 - Edit shows the reason for a mismatch. When only indentation or verified Read labels differ, review the matched lines before applying. These adjusted edits always require a fresh approval.
 - Ask about your code in Chat and continue previous conversations.
+- In wide Agent and Chat windows, drag either side grip to resize the conversation and prompt together. Double-click a grip for full width and double-click again to restore the default. Narrow panels use the available space without replacing your saved preference.
+- The prompt starts at one line, grows with wrapped text up to eight lines, then scrolls. Clearing the draft returns it to one line.
 - Click the light bulb (**Suggest Next Prompt**) in Chat or Agent to request follow-ups from the selected internal model using up to three recent turns. A suggestion appends to the draft without sending it. Click the bulb again to cancel a pending request.
 - Use **Pin goal** to keep an objective in the current Agent tab across tool turns and compaction. Save an empty goal to clear it.
 - In Build, **Resume task** resumes an unfinished child with the original task, matching model and profile, and up to 12 recent complete tool batches (24,000 characters). The last five eligible checkpoints live in that tab only. Historical results can be stale. Recheck the files. Normal permissions still apply.

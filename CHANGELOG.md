@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resize the centered Agent and Chat column from either edge and remember its width between sessions.
+- Keep empty prompts compact and recalculate their height as text wraps, changes or clears.
+
 ## [0.5.0] - 2026-12-30
 
 - Stop the turn after a declined file change. Check explicit operator-only proposals against the source and confirm successful single replacements from tool evidence.

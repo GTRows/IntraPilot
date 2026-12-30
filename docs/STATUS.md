@@ -1,5 +1,9 @@
 # Project status
 
+## Unreleased conversation layout
+
+Agent and Chat share a resizable centered column with a saved width and a compact prompt. Fourteen focused headless IntelliJ tests passed on macOS with the changed sources compiled against the 0.5.0 test build. They cover dragging both edges, restoring width, expanding the column, docking, clearing a long draft and undo/redo. These checks used synthetic projects and did not validate a new distribution or live desktop interactions.
+
 ## 2026-12-16 Source history
 
 The development branch incorporates the public release history through

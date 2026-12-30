@@ -35,8 +35,6 @@ import com.intellij.openapi.ui.InputValidator
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.wm.ToolWindow
-import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.EditorTextField
 import com.intellij.ui.JBColor
 import com.intellij.util.IncorrectOperationException
@@ -53,6 +51,8 @@ import kotlinx.coroutines.*
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.datatransfer.DataFlavor
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.MouseAdapter
@@ -138,6 +138,11 @@ class PromptTextField(
         document.putUserData(PROMPT_FIELD_KEY, this)
         setPlaceholder(CodeGPTBundle.get("toolwindow.chat.textArea.emptyText"))
 
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) {
+                (editor as? EditorEx)?.let(::scheduleHeight)
+            }
+        })
         installEditorInputHandlers()
     }
 
@@ -691,11 +696,7 @@ class PromptTextField(
                         return
                     }
                     bulkRefreshJob?.cancel()
-                    if (heightJob?.isActive != true) {
-                        heightJob = coroutineScope.launch {
-                            if (this@PromptTextField.editor === editor) adjustHeight(editor)
-                        }
-                    }
+                    scheduleHeight(editor)
                     onTextChanged(event.document.text)
                     handleDocumentChange(event)
                 }
@@ -1431,39 +1432,25 @@ class PromptTextField(
         }
     }
 
+    private fun scheduleHeight(editor: EditorEx) {
+        if (heightJob?.isActive == true) return
+        heightJob = coroutineScope.launch {
+            if (this@PromptTextField.editor === editor) adjustHeight(editor)
+        }
+    }
+
     private fun adjustHeight(editor: EditorEx) {
         if (isFieldDisposed || project.isDisposed || editor.isDisposed || editor.document.isInBulkUpdate) return
-        val contentHeight =
-            editor.contentComponent.preferredSize.height + PromptTextFieldConstants.HEIGHT_PADDING
-        val minimumHeight = calculateMinimumHeight(editor)
-
-        val toolWindow = project.service<ToolWindowManager>().getToolWindow("ProxyAI")
-        val maxHeight = if (toolWindow == null || !toolWindow.component.isAncestorOf(this)) {
-            JBUI.scale(600)
-        } else {
-            JBUI.scale(getToolWindowHeight(toolWindow) / 2)
+        val length = editor.document.textLength
+        val lines = if (length == 0) 1 else editor.offsetToVisualPosition(length).line + 1
+        val padding = JBUI.scale(PromptTextFieldConstants.BORDER_PADDING * 2)
+        val limit = PromptTextFieldConstants.MAX_VISIBLE_LINES
+        val newHeight = editor.lineHeight * minOf(lines, limit) + padding
+        if (!isPreferredSizeSet || preferredSize.height != newHeight) {
+            preferredSize = Dimension(width, newHeight)
+            parent?.revalidate()
         }
-        val newHeight = minOf(maxOf(contentHeight, minimumHeight), maxHeight)
-
-        runInEdt {
-            if (isFieldDisposed || project.isDisposed || editor.isDisposed || editor.document.isInBulkUpdate) return@runInEdt
-            val next = Dimension(width, newHeight)
-            if (!isPreferredSizeSet || preferredSize != next) {
-                preferredSize = next
-                parent?.revalidate()
-            }
-            editor.setVerticalScrollbarVisible(contentHeight > maxHeight)
-        }
-    }
-
-    private fun calculateMinimumHeight(editor: EditorEx): Int {
-        val verticalPadding = JBUI.scale(PromptTextFieldConstants.BORDER_PADDING * 2)
-        return editor.lineHeight * PromptTextFieldConstants.MIN_VISIBLE_LINES + verticalPadding
-    }
-
-    private fun getToolWindowHeight(toolWindow: ToolWindow): Int {
-        val h = toolWindow.component.visibleRect.height
-        return if (h > 0) h else PromptTextFieldConstants.DEFAULT_TOOL_WINDOW_HEIGHT
+        editor.setVerticalScrollbarVisible(lines > limit)
     }
 
     companion object {

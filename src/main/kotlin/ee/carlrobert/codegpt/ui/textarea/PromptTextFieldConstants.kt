@@ -7,11 +7,9 @@ object PromptTextFieldConstants {
     const val LOOKUP_LOADING_REVEAL_MS = 120L
     const val LOOKUP_LOADING_MIN_VISIBLE_MS = 180L
     const val MAX_SEARCH_RESULTS = 100
-    const val MIN_VISIBLE_LINES = 2
-    const val DEFAULT_TOOL_WINDOW_HEIGHT = 400
+    const val MAX_VISIBLE_LINES = 8
     const val BORDER_PADDING = 4
     const val BORDER_SIDE_PADDING = 8
-    const val HEIGHT_PADDING = 8
     const val PASTE_PLACEHOLDER_MIN_LENGTH = 250
 
     val DEFAULT_GROUP_NAMES = listOf(

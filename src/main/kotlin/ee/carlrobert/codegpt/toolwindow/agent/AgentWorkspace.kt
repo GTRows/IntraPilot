@@ -1,5 +1,6 @@
 package ee.carlrobert.codegpt.toolwindow.agent
 
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.editor.SelectionModel
@@ -22,14 +23,105 @@ import ee.carlrobert.codegpt.ui.textarea.header.tag.TagManagerListener
 import java.awt.*
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import javax.swing.*
 
+private const val WIDTH_KEY = "intrapilot.layout.threadWidth"
+private const val DEFAULT_WIDTH = 840
+private const val MIN_WIDTH = 480
+private const val FULL_WIDTH = 0
+
 internal fun readingColumn(body: JComponent): JPanel = object : JPanel(null) {
-    init { add(body) }
+    private val prefs = PropertiesComponent.getInstance()
+    private var target = prefs.getInt(WIDTH_KEY, DEFAULT_WIDTH)
+    private val left = grip(-1)
+    private val right = grip(1)
+
+    init {
+        add(body)
+        add(left)
+        add(right)
+        addHierarchyListener {
+            if (it.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && isShowing) {
+                target = prefs.getInt(WIDTH_KEY, DEFAULT_WIDTH)
+                revalidate()
+            }
+        }
+    }
+
     override fun getPreferredSize() = body.preferredSize
+
     override fun doLayout() {
-        val column = minOf(width, JBUI.scale(840))
-        body.setBounds((width - column) / 2, 0, column, height)
+        val edge = if (width >= JBUI.scale(600)) JBUI.scale(10) else 0
+        val available = width - 2 * edge
+        val column = if (edge == 0 || target == FULL_WIDTH) available
+            else JBUI.scale(target.coerceAtLeast(MIN_WIDTH)).coerceAtMost(available)
+        val x = (width - column) / 2
+        body.setBounds(x, 0, column, height)
+        left.setBounds(x - edge, 0, edge, height)
+        right.setBounds(x + column, 0, edge, height)
+    }
+
+    private fun resizeColumn(value: Int) {
+        target = value
+        revalidate()
+        repaint()
+    }
+
+    private fun grip(side: Int): JComponent {
+        val grip = object : JComponent() {
+            var hovered = false
+            override fun paintComponent(g: Graphics) {
+                val bar = JBUI.scale(3)
+                val length = JBUI.scale(42)
+                g.color = if (hovered) JBColor.namedColor("Component.focusedBorderColor", JBColor.BLUE) else JBColor.border()
+                g.fillRoundRect((width - bar) / 2, (height - length) / 2, bar, length, bar, bar)
+            }
+        }
+        grip.name = if (side < 0) "thread.resize.left" else "thread.resize.right"
+        grip.toolTipText = label("resize")
+        grip.cursor = Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)
+        val drag = object : MouseAdapter() {
+            private var start: Int? = null
+            private var initial = 0
+            private fun x(e: MouseEvent) = SwingUtilities.convertPoint(grip, e.point, body.parent).x
+
+            override fun mouseEntered(e: MouseEvent) {
+                grip.hovered = true
+                grip.repaint()
+            }
+
+            override fun mouseExited(e: MouseEvent) {
+                grip.hovered = false
+                grip.repaint()
+            }
+
+            override fun mousePressed(e: MouseEvent) {
+                if (!SwingUtilities.isLeftMouseButton(e)) return
+                start = x(e)
+                initial = body.width
+                if (e.clickCount == 2) resizeColumn(if (target == FULL_WIDTH) DEFAULT_WIDTH else FULL_WIDTH)
+            }
+
+            override fun mouseDragged(e: MouseEvent) {
+                val origin = start ?: return
+                val requested = initial + 2 * side * (x(e) - origin)
+                val available = body.parent.width - grip.width * 2
+                val scale = JBUI.scale(100) / 100f
+                resizeColumn(if (requested >= available) FULL_WIDTH
+                    else (requested / scale).toInt().coerceAtLeast(MIN_WIDTH))
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (start == null) return
+                start = null
+                prefs.setValue(WIDTH_KEY, target, DEFAULT_WIDTH)
+            }
+        }
+        grip.addMouseListener(drag)
+        grip.addMouseMotionListener(drag)
+        return grip
     }
 }
 

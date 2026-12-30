@@ -1090,7 +1090,7 @@ class UserInputPanel @JvmOverloads constructor(
             menuHeight + headerHeight + textFieldHeight + footerHeight + insets.top + insets.bottom
 
         val oldSize = preferredSize
-        val newSize = Dimension(JBUI.scale(600), desiredHeight.coerceAtLeast(JBUI.scale(if (featureType == FeatureType.AGENT) 108 else 80)))
+        val newSize = Dimension(JBUI.scale(600), desiredHeight.coerceAtLeast(JBUI.scale(80)))
         if (oldSize != newSize) {
             preferredSize = newSize
             revalidate()

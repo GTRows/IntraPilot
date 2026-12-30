@@ -794,6 +794,126 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testThreadWidthDragsFromEitherSideAndRestoresAfterDocking() {
+        val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
+        val key = "intrapilot.layout.threadWidth"
+        val old = prefs.getValue(key)
+        val body = javax.swing.JPanel()
+        try {
+            prefs.unsetValue(key)
+            val column = ee.carlrobert.codegpt.toolwindow.agent.readingColumn(body)
+            fun layout(width: Int) {
+                column.setSize(com.intellij.util.ui.JBUI.scale(width), 520)
+                column.doLayout()
+                assertTrue(kotlin.math.abs(column.width - body.width - 2 * body.x) <= 1)
+            }
+            fun move(side: String, delta: Int, clicks: Int = 1) {
+                val handle = column.components.single { it.name == "thread.resize.$side" }
+                assertTrue(handle.width > 0)
+                fun send(id: Int, offset: Int) {
+                    handle.dispatchEvent(java.awt.event.MouseEvent(handle, id, 1L, 0,
+                        handle.width / 2 + offset, 30, clicks, false, java.awt.event.MouseEvent.BUTTON1))
+                }
+                send(java.awt.event.MouseEvent.MOUSE_PRESSED, 0)
+                if (delta != 0) send(java.awt.event.MouseEvent.MOUSE_DRAGGED, delta)
+                send(java.awt.event.MouseEvent.MOUSE_RELEASED, delta)
+                column.doLayout()
+            }
+            layout(2000)
+            val initial = body.width
+            move("right", 140)
+            assertTrue(body.width > initial)
+            val wider = body.width
+            move("left", -80)
+            assertTrue(body.width > wider)
+            val preferred = body.width
+            layout(320)
+            assertEquals(column.width, body.width)
+            layout(2000)
+            assertEquals(preferred, body.width)
+            val restored = javax.swing.JPanel()
+            ee.carlrobert.codegpt.toolwindow.agent.readingColumn(restored).apply {
+                size = column.size
+                doLayout()
+            }
+            assertEquals(preferred, restored.width)
+            move("left", 0, 2)
+            assertEquals(column.width - com.intellij.util.ui.JBUI.scale(10) * 2, body.width)
+            move("right", 0, 2)
+            assertEquals(initial, body.width)
+            move("left", 1800)
+            assertEquals(com.intellij.util.ui.JBUI.scale(480), body.width)
+        } finally {
+            prefs.setValue(key, old)
+        }
+    }
+
+    fun testPromptShrinksWhenClearedAndCapsVisibleLines() {
+        val field = PromptTextField(project, TagManager(), {}, {}, {}, onSubmit = {})
+        field.setDisposedWith(field)
+        try {
+            val editor = requireNotNull(field.getEditor(true))
+            val line = editor.lineHeight
+            val empty = line + com.intellij.util.ui.JBUI.scale(8)
+            assertEquals(empty, field.preferredSize.height)
+            fun draft(text: String, lines: Int) {
+                com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                    editor.document.setText(text)
+                }
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                assertEquals(empty + (lines - 1) * line, field.preferredSize.height)
+            }
+            draft("Short", 1)
+            draft("First\nSecond\n", 3)
+            draft("Long\n".repeat(32), 8)
+            draft("", 1)
+        } finally {
+            Disposer.dispose(field)
+        }
+    }
+
+    fun testAgentComposerFollowsThreadWidthAndShrinksAfterLongDraft() {
+        val host = ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowPanel(project)
+        val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
+        val key = "intrapilot.layout.threadWidth"
+        val old = prefs.getValue(key)
+        try {
+            val input = settingsComponents(host).filterIsInstance<UserInputPanel>().single()
+            val field = settingsComponents(input).filterIsInstance<PromptTextField>().single()
+            field.setDisposedWith(host)
+            val editor = requireNotNull(field.getEditor(true))
+            fun layout(width: Int, name: String) {
+                renderFixture(host, width, 760, name)
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                renderFixture(host, width, 760, name)
+            }
+            layout(1960, "thread")
+            val startWidth = input.width
+            val empty = input.height
+            assertTrue("Empty composer height $empty", empty in 70..120)
+            val handle = settingsComponents(host).single { it.name == "thread.resize.right" }
+            for (event in listOf(java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.MOUSE_RELEASED)) {
+                handle.dispatchEvent(java.awt.event.MouseEvent(handle, event, 1L, 0, 4, 30, 2, false,
+                    java.awt.event.MouseEvent.BUTTON1))
+            }
+            layout(1960, "expanded")
+            assertTrue(input.width > startWidth)
+            input.setTextAndFocus("Line\n".repeat(15))
+            layout(1960, "multiline")
+            assertTrue(input.height > empty)
+            assertTrue(input.height <= empty + 7 * editor.lineHeight)
+            field.clear()
+            layout(1960, "cleared")
+            assertEquals(empty, input.height)
+            layout(320, "compact")
+            assertTrue(input.width in 250..320)
+            assertTrue(input.height < 150)
+        } finally {
+            prefs.setValue(key, old)
+            Disposer.dispose(host)
+        }
+    }
+
     fun testAdaptiveToolWindowShowsHistoryAndDetailsBesideActiveThread() {
         val host = ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowPanel(project)
         try {
