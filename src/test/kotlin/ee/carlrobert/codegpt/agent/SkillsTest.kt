@@ -842,7 +842,10 @@ class SkillsTest : BasePlatformTestCase() {
             budget.select(listOf(searchCall(query)), 0)
             budget.collect(listOf(search(query, "1\nmodule/pom.xml")))
         }
-        assertThat(budget.beforeRequest(1000, 8192)?.single()?.content)
+        assertThat(budget.beforeRequest(1000, 8192)).isNull()
+        val fresh = searchCall("dependency")
+        assertEquals(listOf(fresh), budget.select(listOf(fresh, searchCall("xml")), 0))
+        assertThat(budget.select(listOf(searchCall("pom")), 0).single().content)
             .startsWith("Incomplete:").contains("module/pom.xml")
         val different = ExploreBudget()
         val large = (1..8).map { search("match-$it", "1\n" + "a".repeat(6000)) }

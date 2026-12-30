@@ -87,7 +87,6 @@ internal class ExploreBudget(private val project: Project? = null) {
         pending.clear()
         closed.clear()
         seenSearches.clear()
-        stagnantSearches = 0
     }
 
     private val requested = mutableSetOf<Pair<String, JsonObject>>()
@@ -97,7 +96,6 @@ internal class ExploreBudget(private val project: Project? = null) {
     private var deferred = 0
     private var calls = 0
     private var rounds = 0
-    private var stagnantSearches = 0
     private var invalidRounds = 0
     private var estimatedTotal = 0L
 
@@ -105,7 +103,6 @@ internal class ExploreBudget(private val project: Project? = null) {
         if (tokens > minOf(24_000L, available)) return incomplete("context budget reached")
         if (estimatedTotal + tokens > 120_000L) return incomplete("cumulative token budget reached")
         if (invalidRounds >= 2) return incomplete("repeated invalid tool arguments")
-        if (stagnantSearches >= 2) return incomplete("searches returned no new results")
         estimatedTotal += tokens
         return null
     }
@@ -175,13 +172,9 @@ internal class ExploreBudget(private val project: Project? = null) {
             val counts = results.groupingBy { it.id }.eachCount()
             pending.keys.removeAll { counts[it] != 1 }
         }
-        var repeatedSearchesOnly = results.isNotEmpty()
         val limit = 24_000 / results.size.coerceAtLeast(1)
         val bounded = results.mapIndexed { index, result ->
             val body = result.content
-            if (result.tool != "IntelliJSearch" || result.resultKind !is ToolResultKind.Success) {
-                repeatedSearchesOnly = false
-            }
             if (result.resultKind is ToolResultKind.Success) {
                 when (result.tool) {
                     "Read" -> {
@@ -202,10 +195,8 @@ internal class ExploreBudget(private val project: Project? = null) {
                             (search.definitiveEmpty() || search.denied() || search.timedOut())) {
                             closed.add(query.copy(outputMode = null))
                         }
-                        if (query == null || search == null || search.matches.isEmpty() || search.denied()) {
-                            repeatedSearchesOnly = false
-                        } else if (seenSearches.add(search.matches.toString())) {
-                            repeatedSearchesOnly = false
+                        if (query != null && search != null && search.matches.isNotEmpty() && !search.denied() &&
+                            seenSearches.add(search.matches.toString())) {
                             evidence.add("Search matches: " + search.output.take(300))
                         }
                     }
@@ -222,7 +213,6 @@ internal class ExploreBudget(private val project: Project? = null) {
                 body.take(available - 80) + "\n[Explore excerpt. Use a smaller range or a narrower search.]"
             if (notice.isEmpty() && excerpt === body) result else result.copy(content = excerpt + notice)
         }
-        stagnantSearches = if (repeatedSearchesOnly) stagnantSearches + 1 else 0
         return bounded
     }
 
