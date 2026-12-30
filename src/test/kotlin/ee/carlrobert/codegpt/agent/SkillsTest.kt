@@ -1082,7 +1082,7 @@ class SkillsTest : BasePlatformTestCase() {
     fun testWritableChildHonorsRejectionAndSkipsRepeatedApprovedWrite() {
         val file = File(requireNotNull(project.basePath), "Report.md")
         var approvals = 0
-        val output = runReview(names = reviewTools + setOf("edit", "write"), approve = { name, details ->
+        fun request() = runReview(names = reviewTools + setOf("edit", "write"), approve = { name, details ->
             assertEquals("Write", name)
             assertThat(details).contains("Report.md", "Verified result")
             ++approvals == 2
@@ -1094,9 +1094,8 @@ class SkillsTest : BasePlatformTestCase() {
             val results = prompt.messages.filterIsInstance<Message.Tool.Result>()
             assertEquals(prompt.messages.filterIsInstance<Message.Tool.Call>().map { it.id }, results.map { it.id })
             when (turn) {
-                2 -> assertFalse(file.exists())
-                3 -> assertEquals("Verified result", file.readText())
-                4 -> {
+                2 -> assertEquals("Verified result", file.readText())
+                3 -> {
                     assertThat(results.last().content).contains("Skipped duplicate")
                     return@runReview listOf(Message.Assistant("Checked", ResponseMetaInfo.Empty))
                 }
@@ -1105,7 +1104,10 @@ class SkillsTest : BasePlatformTestCase() {
             listOf(Message.Tool.Call("write-$turn", "Write",
                 """{"file_path":"Report.md","content":"Verified result"}""", ResponseMetaInfo.Empty))
         }
-        assertEquals("Checked", output)
+        assertThat(request()).startsWith("Change declined.").contains("Confirmed file changes: 0")
+        assertEquals(1, approvals)
+        assertFalse(file.exists())
+        assertEquals("Checked", request())
         assertEquals(2, approvals)
         assertEquals("Verified result", file.readText())
     }

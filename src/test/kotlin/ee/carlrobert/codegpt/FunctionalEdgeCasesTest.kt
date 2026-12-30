@@ -6781,7 +6781,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val output = runParentFixture(approve = { details ->
             assertThat(details).contains("before", "widget")
             approvals++
-            approvals == 2
+            true
         }) { turn, prompt ->
             val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
             fun edit() = PromptMessage.Tool.Call("edit-$turn", "Edit",
@@ -6796,11 +6796,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     listOf(searchCall("blocked-with-edit"), edit())
                 }
                 5 -> {
-                    assertEquals("before", Files.readString(root.resolve("webapp/example.txt")))
-                    listOf(edit())
+                    assertEquals("widget", Files.readString(root.resolve("webapp/example.txt")))
+                    listOf(searchCall("fresh"))
                 }
-                6 -> listOf(searchCall("fresh"))
-                7 -> {
+                6 -> {
                     assertEquals("fresh", results.last().id)
                     assertThat(results.last().content).contains("Total matches: 1")
                     listOf(PromptMessage.Assistant("Verified", ResponseMetaInfo.Empty))
@@ -6809,7 +6808,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }
         }
         assertEquals("Verified", output)
-        assertEquals(2, approvals)
+        assertEquals(1, approvals)
         assertEquals("widget", Files.readString(root.resolve("webapp/example.txt")))
     }
 
