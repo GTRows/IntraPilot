@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit
 @Serializable
 internal data class NamedApp(
     val name: String, val base: String, val id: String, val binding: String, val write: Boolean,
-    val enabled: Boolean = true, val description: String = "", val update: Boolean = false
+    val enabled: Boolean = true, val description: String = "", val update: Boolean = false,
+    val oauth: AppAuthorization? = null
 ) {
     val credential get() = CredentialsStore.CredentialKey.InternalIntegration("APP-$id")
 
@@ -170,9 +171,10 @@ internal class WorkflowTool(
                     val target = app.target(args)
                     fun verify() {
                         check(live() && unmanaged() && !settings.isToolInvocationDenied(this@WorkflowTool, target.toString()))
+                        app.oauth?.let { check(!settings.isToolInvocationDenied(this@WorkflowTool, it.tokenUrl)) }
                     }
                     verify()
-                    val preview = args.action.uppercase() + " " + target.toASCIIString() + "\n" + args.query + "\n" + args.body
+                    val preview = app.oauth?.let { "OAuth token endpoint: " + it.tokenUrl + "\n" }.orEmpty() + args.action.uppercase() + " " + target.toASCIIString() + "\n" + args.query + "\n" + args.body
                     if (!confirm("Allow one app request?", preview)) return@withContext "Declined. Do not retry."
                     ensureActive()
                     verify()

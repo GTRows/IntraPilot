@@ -41,6 +41,12 @@ object CredentialsStore {
         failedBindings.remove(keyModel.value)
     }
 
+    @Synchronized
+    internal fun rotateGrant(key: CredentialKey.InternalIntegration, binding: String, previous: String, next: String) {
+        check(key.provider.startsWith("APP-") && getApprovedCredential(key, binding) == previous)
+        runBlocking(Dispatchers.IO) { PasswordSafe.instance.set(attributes(key), Credentials(binding, next)) }
+    }
+
     internal fun requireCredentialVersion(serviceId: String, version: String?) {
         val credential = read(CredentialKey.CustomServiceApiKeyById(serviceId))
         check(credential?.userName == version) { "The credential binding has not been approved" }

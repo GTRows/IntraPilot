@@ -106,18 +106,73 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         }.show()
     }
 
+    private fun signIn(auth: AppAuthorization, destination: String): CharArray {
+        val login = auth.Login()
+        val link = JTextArea(login.link, 5, 46).apply { isEditable = false; lineWrap = true }
+        val response = JBPasswordField()
+        val panel = FormBuilder.createFormBuilder()
+            .addLabeledComponent("Open this URL in your organization browser", JBScrollPane(link))
+            .addLabeledComponent("Paste the complete callback URL", response)
+            .addComponent(JLabel("Exchange code at " + auth.tokenUrl))
+            .addComponent(JLabel("Authorize access to " + destination)).panel
+        val accepted = object : DialogWrapper(project) {
+            init { title = "Authorize with PKCE"; init() }
+            override fun createCenterPanel() = panel
+        }.showAndGet()
+        require(accepted)
+        val body = try { login.exchange(String(response.password)) } finally { response.text = "" }
+        fun verify() {
+            check(!project.isDisposed && com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project))
+            check(WorkflowTool.unmanaged())
+            val permission = project.service<ee.carlrobert.codegpt.settings.ProxyAISettingsService>()
+            check(permission.permissionFor("Workflow", auth.tokenUrl) != ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision.DENY)
+        }
+        var result: CharArray? = null
+        com.intellij.openapi.progress.ProgressManager.getInstance().runProcessWithProgressSynchronously(
+            Runnable {
+                result = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeout(30000L) {
+                            auth.grant(IntegrationReader.exchange(auth, body, null, ::verify)).store().toCharArray()
+                        }
+                    }
+                }.getOrNull()
+            }, "Authorizing Application", false, project)
+        return requireNotNull(result)
+    }
+
     private fun editApp(index: Int) {
         val old = if (index >= 0) apps[index] else null
         val name = JTextField(old?.name.orEmpty(), 34)
         val base = JTextField(old?.base.orEmpty())
         val description = JTextField(old?.description.orEmpty())
         val password = JBPasswordField()
+        val mode = JComboBox(arrayOf("Bearer token", "OAuth client credentials", "OAuth authorization code (PKCE)"))
+        mode.selectedIndex = when (old?.oauth?.interactive) { null -> 0; false -> 1; true -> 2 }
+        val tokenUrl = JTextField(old?.oauth?.tokenUrl.orEmpty())
+        val client = JTextField(old?.oauth?.client.orEmpty())
+        val scope = JTextField(old?.oauth?.scope.orEmpty())
+        val authorize = JTextField(old?.oauth?.authorizeUrl.orEmpty())
+        val redirect = JTextField(old?.oauth?.redirect.orEmpty())
+        val login = JCheckBox("Sign in again")
+        fun fields() {
+            listOf(tokenUrl, client, scope).forEach { it.isEnabled = mode.selectedIndex != 0 }
+            listOf(authorize, redirect, login).forEach { it.isEnabled = mode.selectedIndex == 2 }
+            password.isEnabled = mode.selectedIndex != 2
+        }
+        mode.addActionListener { fields() }
+        fields()
         val write = JCheckBox("Allow POST with preview", old?.write == true)
         val update = JCheckBox("Allow PUT and PATCH with preview", old?.update == true)
         val enabled = JCheckBox("Enable this connection", old?.enabled ?: true)
         val panel = FormBuilder.createFormBuilder().addLabeledComponent("Name", name)
-            .addLabeledComponent("HTTPS base URL", base).addLabeledComponent("Bearer token", password)
-            .addTooltip("Required for a new or changed URL. Leave empty to keep the existing token.")
+            .addLabeledComponent("HTTPS base URL", base).addLabeledComponent("Authentication", mode)
+            .addLabeledComponent("Bearer token or client secret", password)
+            .addTooltip("Leave blank to retain an unchanged credential.")
+            .addLabeledComponent("OAuth token HTTPS URL", tokenUrl)
+            .addLabeledComponent("Client ID", client).addLabeledComponent("Scopes", scope)
+            .addLabeledComponent("Authorization HTTPS URL", authorize)
+            .addLabeledComponent("Registered HTTPS callback", redirect).addComponent(login)
             .addLabeledComponent("API hint for the model", description)
             .addTooltip("Describe paths only. Never put credentials in the hint.")
             .addComponent(write).addComponent(update).addComponent(enabled).panel
@@ -128,15 +183,21 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             val url = IntegrationPolicy.parseBase(base.text.trim()).toASCIIString()
             val hint = description.text.trim()
             require(hint.length <= 240 && hint.none { it.isISOControl() })
-            val secret = password.password
-            val unchanged = old != null && old.base == url && old.name == label
-            require(secret.isEmpty() && unchanged || secret.size in 8..4096 && secret.all { it in '!'..'~' })
+            val auth = if (mode.selectedIndex == 0) null else AppAuthorization(tokenUrl.text.trim(),
+                client.text.trim(), scope.text.trim(), if (authorize.isEnabled) authorize.text.trim() else "",
+                if (redirect.isEnabled) redirect.text.trim() else "").also { it.validate() }
+            val unchanged = old != null && old.base == url && old.name == label && old.oauth == auth
+            val secret = if (auth?.interactive == true) {
+                if (unchanged && !login.isSelected) charArrayOf() else signIn(auth, url)
+            } else password.password.also { value ->
+                require(value.isEmpty() && unchanged || value.size in 8..4096 && value.all { it in '!'..'~' })
+            }
             val id = if (unchanged) requireNotNull(old).id else UUID.randomUUID().toString()
             if (secret.isNotEmpty()) {
                 require(!hint.contains(String(secret)) && !label.contains(String(secret)) && !url.contains(String(secret)))
                 tokens.put(id, secret)?.fill(' ')
             }
-            val app = NamedApp(label, url, id, old?.binding.orEmpty(), write.isSelected, enabled.isSelected, hint, update.isSelected)
+            val app = NamedApp(label, url, id, old?.binding.orEmpty(), write.isSelected, enabled.isSelected, hint, update.isSelected, auth)
             if (index == -1) apps.addElement(app) else apps.set(index, app)
         }
         password.text = ""

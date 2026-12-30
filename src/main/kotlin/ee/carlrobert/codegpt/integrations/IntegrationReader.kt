@@ -215,6 +215,23 @@ internal object IntegrationReader {
             approval.provider == GITLAB, uri, accept, token, json, verify)
     }
 
+    internal suspend fun exchange(auth: AppAuthorization, form: String, basic: String?, verify: () -> Unit): ByteArray {
+        auth.validate()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        verify()
+        val uri = URI(auth.tokenUrl)
+        val host = uri.host
+        val addresses = if (host.all { it.isDigit() || it == '.' }) listOf(host)
+            else java.net.InetAddress.getAllByName("$host.").map { it.hostAddress }
+        require(addresses.size in 1..32)
+        val pins = addresses.distinct().map(ConnectionPolicy::parseAddress)
+        verify()
+        return sendPinned(host, { name ->
+            require(name == host)
+            pins.map { java.net.InetAddress.getByAddress(host, it.copyOf()) }.toTypedArray()
+        }, true, false, uri, "application/json", basic.orEmpty(), form, verify, "POST", oauth = true)
+    }
+
     internal suspend fun namedRequest(app: NamedApp, args: WorkflowTool.Args, allowed: () -> Unit): String {
         val uri = app.target(args)
         allowed()
@@ -229,8 +246,8 @@ internal object IntegrationReader {
         }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         verify()
-        val secret = CredentialsStore.getApprovedCredential(app.credential, app.binding)
-        require(secret.length in 8..4096 && secret.all { it in '!'..'~' })
+        val secret = app.oauth?.access(app, ::verify) ?: CredentialsStore.getApprovedCredential(app.credential, app.binding)
+        require(secret.length in 8..8192 && secret.all { it in '!'..'~' })
         val bytes = sendPinned(host, { name ->
             require(name == host)
             pins.map { java.net.InetAddress.getByAddress(host, it.copyOf()) }.toTypedArray()
@@ -260,14 +277,14 @@ internal object IntegrationReader {
 
     private suspend fun sendPinned(host: String, resolve: (String) -> Array<java.net.InetAddress>,
         ideTls: Boolean, gitlab: Boolean, uri: URI, accept: String, token: String, json: String?,
-        verify: () -> Unit, method: String = if (json == null) "GET" else "POST"): ByteArray {
+        verify: () -> Unit, method: String = if (json == null) "GET" else "POST", oauth: Boolean = false): ByteArray {
         require(if (json == null) method == "GET" else method in setOf("POST", "PUT", "PATCH"))
         val client = if (ideTls)
             HttpClientProvider.createPinnedClient(host, resolve, verify, HttpClientProvider.modelTlsContext())
         else HttpClientProvider.createPinnedClient(host, resolve, verify)
         try {
             val wireUri = URI(URLBuilder(uri.toASCIIString()).buildString())
-            val body = json?.let { ByteArrayContent(it.toByteArray(Charsets.UTF_8), ContentType.Application.Json) }
+            val body = json?.let { ByteArrayContent(it.toByteArray(Charsets.UTF_8), if (oauth) ContentType.Application.FormUrlEncoded else ContentType.Application.Json) }
             val phase = PipelinePhase("IntraPilot approved integration request")
             client.sendPipeline.insertPhaseBefore(HttpSendPipeline.Engine, phase)
             client.sendPipeline.intercept(phase) {
@@ -278,7 +295,9 @@ internal object IntegrationReader {
                 verify()
                 context.headers.clear()
                 context.headers.append(HttpHeaders.Accept, accept)
-                if (gitlab) context.headers.append("PRIVATE-TOKEN", token)
+                if (oauth) {
+                    if (token.isNotEmpty()) context.headers.append(HttpHeaders.Authorization, "Basic $token")
+                } else if (gitlab) context.headers.append("PRIVATE-TOKEN", token)
                 else context.headers.append(HttpHeaders.Authorization, "Bearer $token")
                 context.executionContext.ensureActive()
                 proceedWith(body ?: EmptyContent)

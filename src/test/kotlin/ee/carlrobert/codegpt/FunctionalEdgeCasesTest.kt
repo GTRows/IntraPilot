@@ -2501,6 +2501,33 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
+    fun testAppOAuthRejectsWrongIssuerCallbackReplayAndInvalidTokens() {
+        val service = ee.carlrobert.codegpt.integrations.AppAuthorization(
+            "https://issuer.example.invalid/token", "example", "issues read")
+        assertEquals("grant_type=client_credentials&scope=issues+read", service.serviceForm())
+        assertEquals("example:sample%2Bsecret", String(java.util.Base64.getDecoder().decode(service.basic("sample+secret"))))
+        val auth = service.copy(authorizeUrl = "https://issuer.example.invalid/start",
+            redirect = "https://app.example.invalid/return")
+        assertTrue(runCatching { auth.copy(authorizeUrl = "https://other.example.invalid/start").validate() }.isFailure)
+        val login = auth.Login()
+        val state = login.link.substringAfter("&state=").substringBefore("&")
+        assertTrue(login.link.contains("code_challenge_method=S256"))
+        assertFalse(login.link.contains("verifier"))
+        val response = auth.redirect + "?code=sample&state=" + state
+        for (invalid in listOf(response + "&state=other", response + "wrong", response + "#fragment",
+            response.replace("app.", "other."), response + "&error=denied")) {
+            assertTrue(runCatching { login.exchange(invalid) }.isFailure)
+        }
+        val form = login.exchange(response)
+        assertTrue(form.contains("code_verifier="))
+        assertTrue(runCatching { login.exchange(response) }.isFailure)
+        val grant = auth.grant("""{"token_type":"Bearer","access_token":"sample_value","expires_in":60}""".toByteArray(),
+            "previous", 1000)
+        assertEquals("previous", grant.refresh)
+        assertEquals(61000L, grant.expires)
+        assertTrue(runCatching { auth.grant("""{"token_type":"Basic","access_token":"sample_value"}""".toByteArray()) }.isFailure)
+    }
+
     fun testParallelCodingKeepsFilesExclusiveAndRechecksRevocation() = runBlocking<Unit> {
         val profile = ee.carlrobert.codegpt.settings.agents.SubagentDefaults.defaults().single { it.title == "General Task" }
         val batch = ee.carlrobert.codegpt.agent.ReaderBatch(2, true) { profile }
