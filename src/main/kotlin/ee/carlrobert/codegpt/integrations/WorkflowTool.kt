@@ -71,10 +71,14 @@ internal class WorkflowTool(
         if (!scheduled && approved.terminal && approved.background) {
             append("action=background with command starts a noninteractive job for up to one hour. Use jobs for status, output or stop with job ID in job. Output needs separate approval. ")
         }
+        if (!scheduled && approved.localGit)
+            append("Use exact repository root for git_branch (create and switch), git_switch, git_merge or git_rebase with local branch name in name. Use git_commit with prompt for a one-line staged commit message or git_conflicts for native conflict resolution. One approval per root. ")
         if (!scheduled && approved.worktrees) {
             append("action=worktrees lists repository roots and managed copies. worktree_create or worktree_remove needs exact root and simple name. Creates a local branch from committed HEAD. Removal keeps the branch. ")
         }
         if (!scheduled && approved.scheduling) append("action=schedule, name, cron (five numeric fields, local time), prompt and optional category. Requires approval. ")
+        if (!scheduled && approved.chains && approved.apps.any { it.enabled })
+            append("action=chain uses steps: a JSON array string of 2-5 {action,app,path,query?,body?} requests. Use objects inside steps. Use {{/issues/0/id}} as a whole path segment or string value to insert a scalar from the preceding response. Each expanded request requires separate review. ")
         if (approved.apps.any { it.enabled }) {
             append("Use lowercase HTTP action, app name and relative path without leading slash or query. Optional query is a JSON object string of string values, e.g. JQL, fields, pagination. Send a JSON object string in body for writes. Every request needs approval. ")
             approved.apps.filter { it.enabled }.forEach {
@@ -87,7 +91,7 @@ internal class WorkflowTool(
     @Serializable
     data class Args(val action: String, val app: String = "", val path: String = "", val body: String = "",
         val command: String = "", val name: String = "", val cron: String = "", val prompt: String = "",
-        val category: String = "", val query: String = "", val job: String = "", val root: String = "")
+        val category: String = "", val query: String = "", val job: String = "", val root: String = "", val steps: String = "")
 
     companion object {
         internal fun process(command: String, folder: String): Process {
@@ -184,11 +188,41 @@ internal class WorkflowTool(
                             allowed(args.action) && jobs.find(sessionId, args.job) === entry) preview else "Output withheld."
                     }
                 }
+                "git_branch", "git_switch", "git_merge", "git_rebase", "git_commit", "git_conflicts" -> {
+                    check(approved.localGit && ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable)
+                    fun permitted() = unrestricted() && localAllowed(args.action + " " + args.root + " " + args.name)
+                    check(permitted())
+                    GitWorktrees(project).local(args, ::permitted, confirm)
+                }
                 "worktrees", "worktree_create", "worktree_remove" -> {
                     check(approved.worktrees && ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable)
                     GitWorktrees(project).request(args.action, args.root, args.name, {
                         (args.action == "worktrees" || unrestricted()) && localAllowed(args.action + " " + args.root + " " + args.name)
                     }, confirm)
+                }
+                "chain" -> {
+                    check(approved.chains && allowed("chain") && unrestricted())
+                    val steps = AppChain.steps(args.steps)
+                    var completed = 0
+                    var previous = ""
+                    try {
+                        for (step in steps) {
+                            ensureActive()
+                            check(allowed("chain") && unrestricted())
+                            val call = AppChain.expand(step, previous)
+                            val app = approved.apps.single { it.enabled && it.name == call.app }
+                            app.target(call)
+                            previous = doExecute(call)
+                            if (!previous.startsWith("Untrusted response data:\n") && previous != "Request completed.")
+                                return@withContext "Stopped after $completed completed requests. Do not replay. " + previous
+                            completed++
+                        }
+                        "Completed $completed requests.\n$previous"
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        "Stopped after $completed completed requests. Inspect the application before any further action. Do not replay."
+                    }
                 }
                 "get", "post", "put", "patch" -> {
                     val app = approved.apps.single { it.enabled && it.name == args.app }

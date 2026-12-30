@@ -27,13 +27,14 @@ enum class AgentOperation(val tool: String, val label: String, val default: Agen
     VCS_INSPECT("VcsInspect", "List shelves and changelists", AgentChoice.ASK),
     VCS_SHARE("VcsShare", "Share a VCS diff with the model", AgentChoice.ASK),
     VCS_CHANGE("VcsChange", "Change shelves and changelists", AgentChoice.ASK),
+    REFACTOR("Refactor", "Open native refactoring actions", AgentChoice.ASK),
     BREAKPOINT("Breakpoint", "Change line breakpoints", AgentChoice.ASK),
     LAUNCH("Launch", "Run or debug an IDE configuration", AgentChoice.ASK),
     DEBUG("Debug", "Control a debug session", AgentChoice.ASK),
     EVALUATE("Evaluate", "Evaluate code and share results", AgentChoice.ASK),
     REVIEW("PullRequest", "Post reviews and PRs", AgentChoice.ASK);
 
-    val reusable get() = this !in setOf(REVIEW, BREAKPOINT, LAUNCH, DEBUG, EVALUATE, VCS_CHANGE, VCS_SHARE)
+    val reusable get() = this !in setOf(REVIEW, REFACTOR, BREAKPOINT, LAUNCH, DEBUG, EVALUATE, VCS_CHANGE, VCS_SHARE)
     val mutates get() = this == EDIT || this == WRITE
 }
 

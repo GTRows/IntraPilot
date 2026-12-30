@@ -100,7 +100,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
                         reset()
                     }
                 }))
-            .addComponentFillVertically(JPanel(), 0).panel.apply { border = JBUI.Borders.empty(8) }
+            .addComponentFillVertically(JPanel(), 0).panel.apply { border = JBUI.Borders.empty(8) }.let { JBScrollPane(it).apply { border = null } }
     }
 
     private fun dialog(caption: String, content: JComponent, acceptDraft: () -> Unit) {

@@ -11,6 +11,7 @@ import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.util.GitUtil
 import git4idea.commands.GitBinaryHandler
 import git4idea.commands.GitCommand
+import com.intellij.openapi.application.EDT
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.nio.file.Files
@@ -20,6 +21,9 @@ import java.util.UUID
 
 internal class GitWorktrees(private val project: Project) {
     companion object {
+        fun branch(name: String) = name.length <= 120 && !name.equals("HEAD", true) &&
+            name.split('/').all { it.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]*")) &&
+                !it.endsWith(".lock", true) && !it.endsWith('.') && ".." !in it }
         fun valid(name: String) = name.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")) &&
             !name.matches(Regex("(?i)CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]"))
     }
@@ -49,7 +53,11 @@ internal class GitWorktrees(private val project: Project) {
         val empty = if (com.intellij.openapi.util.SystemInfo.isWindows) "NUL" else "/dev/null"
         mapOf("GIT_CONFIG_GLOBAL" to empty, "GIT_CONFIG_NOSYSTEM" to "1", "GIT_ALLOW_PROTOCOL" to "",
             "GIT_NO_LAZY_FETCH" to "1", "GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0",
-            "GIT_CONFIG_COUNT" to "4", "GIT_CONFIG_KEY_0" to "core.hooksPath", "GIT_CONFIG_VALUE_0" to empty,
+            "GIT_CONFIG_COUNT" to "8", "GIT_EDITOR" to "false", "GIT_SEQUENCE_EDITOR" to "false",
+            "GIT_CONFIG_KEY_4" to "commit.gpgSign", "GIT_CONFIG_VALUE_4" to "false",
+            "GIT_CONFIG_KEY_5" to "rebase.autoStash", "GIT_CONFIG_VALUE_5" to "false",
+            "GIT_CONFIG_KEY_6" to "rebase.updateRefs", "GIT_CONFIG_VALUE_6" to "false",
+            "GIT_CONFIG_KEY_7" to "merge.autoStash", "GIT_CONFIG_VALUE_7" to "false", "GIT_CONFIG_KEY_0" to "core.hooksPath", "GIT_CONFIG_VALUE_0" to empty,
             "GIT_CONFIG_KEY_1" to "core.fsmonitor", "GIT_CONFIG_VALUE_1" to "false",
             "GIT_CONFIG_KEY_2" to "submodule.recurse", "GIT_CONFIG_VALUE_2" to "false",
             "GIT_CONFIG_KEY_3" to "core.symlinks", "GIT_CONFIG_VALUE_3" to "false"
@@ -64,10 +72,89 @@ internal class GitWorktrees(private val project: Project) {
         ModelFileAccess.requireAllowed(repo.gitDir)
         val keys = git(repo.root, GitCommand.CONFIG, "--no-includes", "--name-only", "--list", "-z")
         require(keys.lowercase().split('\u0000').none {
-            it.startsWith("include") || it.startsWith("filter.") || it.startsWith("remote.") && it.endsWith(".promisor") ||
+            it.startsWith("include") || it.startsWith("merge.") && it.endsWith(".driver") || it.startsWith("filter.") || it.startsWith("remote.") && it.endsWith(".promisor") ||
                 it in setOf("extensions.partialclone", "extensions.worktreeconfig", "core.worktree", "core.sparsecheckout")
         })
         return repo.root
+    }
+
+    internal suspend fun local(args: WorkflowTool.Args, enabled: () -> Boolean,
+                               confirm: suspend (String, String) -> Boolean): String {
+        val folder = source(args.root)
+        val action = args.action
+        val name = args.name
+        val message = args.prompt
+        val commit = action == "git_commit"
+        val conflicts = action == "git_conflicts"
+        val create = action == "git_branch"
+        if (commit) require(message.isNotBlank() && message.length <= 500 &&
+            message.none { it.isISOControl() || it.category == CharCategory.FORMAT })
+        if (!commit && !conflicts) require(branch(name))
+        val backup = "intrapilot/backup-" + UUID.randomUUID().toString().take(12)
+        suspend fun revision(ref: String) = git(folder, GitCommand.REV_PARSE, "--verify", ref).trim().also {
+            require(it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+        }
+        data class State(val head: String, val current: String, val target: String, val changes: String)
+        suspend fun state(): State {
+            check(enabled() && folder == source(args.root))
+            val docs = FileDocumentManager.getInstance()
+            check(docs.unsavedDocuments.none { doc ->
+                docs.getFile(doc)?.let { it.isInLocalFileSystem && it.toNioPath().startsWith(folder.toNioPath()) } == true
+            })
+            val head = revision("HEAD")
+            val current = git(folder, GitCommand.BRANCH, "--show-current").trim()
+            require(conflicts || branch(current))
+            val target = if (commit || conflicts || create) head else revision("refs/heads/$name")
+            val changes = when {
+                conflicts -> git(folder, GitCommand.DIFF, "--name-only", "--diff-filter=U", "-z")
+                commit -> git(folder, GitCommand.DIFF, "--cached", "--no-ext-diff", "--no-textconv", "--binary", head, "--")
+                else -> git(folder, GitCommand.STATUS, "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+            }
+            if (commit || conflicts) require(changes.length in 1..64000) else require(changes.isEmpty())
+            return State(head, current, target, changes)
+        }
+        val before = state()
+        val preview = "Repository: " + folder.path + "\n" + before.current + " at " + before.head +
+            "\n$action $name " + before.target + (if (action == "git_rebase") "\nBackup: $backup" else "") +
+            "\nUses local Git with hooks and signing disabled. No push.\n$message\n" + before.changes.replace('\u0000', '\n')
+        if (!confirm("Review local Git operation", preview)) return "Declined. Do not retry."
+        currentCoroutineContext().ensureActive()
+        if (before != state() || !enabled()) return "Repository changed. No operation started."
+        if (conflicts) {
+            val files = before.changes.split('\u0000').filter { it.isNotEmpty() }.map {
+                val file = requireNotNull(folder.findFileByRelativePath(it))
+                ModelFileAccess.requireAllowed(file)
+                file
+            }
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+                check(enabled())
+                val resolved = com.intellij.openapi.vcs.AbstractVcsHelper.getInstance(project).showMergeDialog(files)
+                "IDE reported " + resolved.size + " resolved files. Inspect Git status before continuing."
+            }
+        }
+        try {
+            when (action) {
+                "git_commit" -> git(folder, GitCommand.COMMIT, "-m", message)
+                "git_branch" -> git(folder, GitCommand.CHECKOUT, "--no-overwrite-ignore", "-b", name, before.head)
+                "git_switch" -> git(folder, GitCommand.CHECKOUT, "--no-overwrite-ignore", "--no-guess", name, "--")
+                "git_merge" -> git(folder, GitCommand.MERGE, "--no-edit", "--no-overwrite-ignore", before.target)
+                "git_rebase" -> {
+                    git(folder, GitCommand.BRANCH, backup, before.head)
+                    check(state() == before && enabled())
+                    git(folder, GitCommand.REBASE, before.target)
+                }
+                else -> error("Unsupported operation")
+            }
+            return "Completed $action in " + args.root + " at " + revision("HEAD") +
+                if (action == "git_rebase") ". Backup $backup" else ""
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return "Git stopped. Inspect the repository and use git_conflicts for unmerged files. Do not replay." +
+                if (action == "git_rebase") " Check for backup branch $backup." else ""
+        } finally {
+            folder.refresh(true, true)
+        }
     }
 
     internal data class ShelfRoot(val key: String, val head: String, val paths: Map<String, String>,

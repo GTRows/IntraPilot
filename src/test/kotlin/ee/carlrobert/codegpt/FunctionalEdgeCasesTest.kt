@@ -2543,6 +2543,20 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testWorkflowChainExpandsOnlySafeValues() {
+        val chain = ee.carlrobert.codegpt.integrations.AppChain
+        val steps = chain.steps("""[{"action":"get","app":"issues","path":"tickets"},{"action":"post","app":"time","path":"log/{{/items/0/id}}","body":{"title":"{{/items/0/title}}"}}]""")
+        val next = chain.expand(steps.last(), "Untrusted response data:\n" + """{"items":[{"id":3,"title":"A\"B"}]}""")
+        assertEquals("log/3", next.path)
+        assertEquals("""{"title":"A\"B"}""", next.body)
+        for (id in listOf("a/b", "..", "a?token=x")) {
+            assertTrue(runCatching { chain.expand(steps.last(), "Untrusted response data:\n" +
+                """{"items":[{"id":"$id","title":"title"}]}""") }.isFailure)
+        }
+        assertTrue(runCatching { chain.expand(steps.last(), "Request completed.") }.isFailure)
+        assertTrue(runCatching { chain.steps("""[{"action":"terminal"},{"action":"get"}]""") }.isFailure)
+    }
+
     fun testFixedScheduleBindsRequestProjectCredentialAndCadence() {
         val app = NamedApp("tracker", "https://tracker.example.invalid/base", "opaque", "binding", true)
         val fixed = ee.carlrobert.codegpt.integrations.FixedRequest(java.util.UUID.randomUUID().toString(), app,

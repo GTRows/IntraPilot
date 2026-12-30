@@ -55,7 +55,7 @@ class AgentConfigurable(project: Project) : Configurable {
         preset("Deny all") { AgentChoice.DENY }
         form.addComponent(presets)
         val ide = setOf(AgentOperation.IDE_INSPECT, AgentOperation.IDE_NAVIGATE, AgentOperation.BREAKPOINT,
-            AgentOperation.LAUNCH, AgentOperation.DEBUG, AgentOperation.EVALUATE,
+            AgentOperation.REFACTOR, AgentOperation.LAUNCH, AgentOperation.DEBUG, AgentOperation.EVALUATE,
             AgentOperation.VCS_INSPECT, AgentOperation.VCS_SHARE, AgentOperation.VCS_CHANGE)
         fun permissions(operations: Collection<AgentOperation>, note: String): JComponent {
             val rows = FormBuilder.createFormBuilder().setVerticalGap(5)

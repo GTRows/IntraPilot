@@ -338,7 +338,7 @@ object ProxyAIAgent {
         fun enabled(tool: SubagentTool) = permitted == null || tool in permitted
         return ToolRegistry {
             if (mode == AgentRunMode.BUILD && permitted == null &&
-                ((!scheduled && (workflows.terminal || workflows.scheduling || workflows.worktrees)) || workflows.apps.any { it.enabled })) {
+                ((!scheduled && (workflows.localGit || workflows.terminal || workflows.scheduling || workflows.worktrees)) || workflows.apps.any { it.enabled })) {
                 tool(ee.carlrobert.codegpt.integrations.WorkflowTool(project, sessionId, hookManager, workflows, scheduled) { title, details ->
                     events.approveToolCall(ToolApprovalRequest(ToolApprovalType.GENERIC, title, details))
                 })

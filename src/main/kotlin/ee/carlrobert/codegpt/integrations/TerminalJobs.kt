@@ -131,6 +131,8 @@ internal class TerminalMonitor(project: Project, private val session: String) : 
         font = java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, JBUI.scale(12))
     }
     private val stop = JButton("Stop job", ee.carlrobert.codegpt.ui.PilotIcon.STOP)
+    private val follow = JCheckBox("Follow output", true)
+    private val find = JTextField(18).apply { toolTipText = "Find in the current log and press Enter" }
     private val timer = Timer(500) { refresh() }
 
     init {
@@ -138,6 +140,18 @@ internal class TerminalMonitor(project: Project, private val session: String) : 
         setModal(false)
         init()
         list.addListSelectionListener { if (!it.valueIsAdjusting) updateDetails() }
+        find.addActionListener {
+            val needle = find.text
+            if (needle.isNotEmpty()) {
+                val start = text.text.indexOf(needle, text.selectionEnd, true).takeIf { it >= 0 }
+                    ?: text.text.indexOf(needle, ignoreCase = true)
+                if (start >= 0) {
+                    follow.isSelected = false
+                    text.requestFocusInWindow()
+                    text.select(start, start + needle.length)
+                }
+            }
+        }
         stop.addActionListener { list.selectedValue?.worker?.cancel(); updateDetails() }
         refresh()
         timer.start()
@@ -161,15 +175,26 @@ internal class TerminalMonitor(project: Project, private val session: String) : 
         stop.isEnabled = entry?.worker?.isActive == true
         val body = if (entry == null) "No jobs in this chat." else entry.command + "\n\n" + entry.output()
         if (text.text != body) {
-            val follow = text.caretPosition == text.document.length
+            val position = text.caretPosition
             text.text = body
-            if (follow) text.caretPosition = text.document.length
+            text.caretPosition = if (follow.isSelected) text.document.length else minOf(position, text.document.length)
         }
     }
 
     override fun createCenterPanel() = JPanel(BorderLayout(8, 8)).apply {
         preferredSize = JBUI.size(680, 360)
         add(JBScrollPane(list).apply { preferredSize = JBUI.size(235, 320) }, BorderLayout.WEST)
+        add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEADING)).apply {
+            add(JLabel("Find"))
+            add(find)
+            add(follow)
+            add(JButton("Stop all in chat").apply {
+                addActionListener {
+                    if (JOptionPane.showConfirmDialog(this, "Stop all commands in this chat?", "Background commands",
+                            JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) jobs.stopAll(session)
+                }
+            })
+        }, BorderLayout.NORTH)
         add(JBScrollPane(text), BorderLayout.CENTER)
         add(JPanel(BorderLayout()).apply {
             add(JLabel("Local output only. Closing this window keeps jobs running."))
