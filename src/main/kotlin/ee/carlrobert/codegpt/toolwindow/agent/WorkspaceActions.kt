@@ -57,6 +57,7 @@ internal class WorkspaceActions(
             menu.add(JMenuItem(label).apply { addActionListener { action() } })
         }
         if (!TrustedProjects.isProjectTrusted(project)) return notice("Workspace actions require a trusted project.")
+        item("Task center...") { TaskCenter(project, scope).show() }
         item("Open project titles...") { OpenTitleSearch(project, scope).show() }
         val options = service<LocalWorkflows>().forProject(project)
         if (ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable) {

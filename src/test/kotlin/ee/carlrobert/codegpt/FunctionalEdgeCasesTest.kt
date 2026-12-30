@@ -2557,6 +2557,22 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(runCatching { chain.steps("""[{"action":"terminal"},{"action":"get"}]""") }.isFailure)
     }
 
+    fun testReviewedGitAndTaskCenter() {
+        for (branch in listOf("main", "feature/small.change", "release/1.2")) {
+            assertTrue(ee.carlrobert.codegpt.integrations.GitWorktrees.branch(branch))
+        }
+        for (branch in listOf("--force", "HEAD", "a..b", "../main", "abc.lock", "a//b", "a@{1}")) {
+            assertFalse(ee.carlrobert.codegpt.integrations.GitWorktrees.branch(branch))
+        }
+        val center = ee.carlrobert.codegpt.toolwindow.agent.TaskCenter
+        val tasks = center.parse(". | parser | Add tests\nlib | docs | Review changes | keep samples")
+        assertEquals(2, tasks.size)
+        assertEquals("Review changes | keep samples", tasks.last().goal)
+        assertTrue(runCatching { center.parse(".|a|one\n.|A|two") }.isFailure)
+        assertTrue(runCatching { center.parse(".|../new|one") }.isFailure)
+        assertTrue(runCatching { center.parse(".|a|1\n.|b|2\n.|c|3\n.|d|4") }.isFailure)
+    }
+
     fun testFixedScheduleBindsRequestProjectCredentialAndCadence() {
         val app = NamedApp("tracker", "https://tracker.example.invalid/base", "opaque", "binding", true)
         val fixed = ee.carlrobert.codegpt.integrations.FixedRequest(java.util.UUID.randomUUID().toString(), app,

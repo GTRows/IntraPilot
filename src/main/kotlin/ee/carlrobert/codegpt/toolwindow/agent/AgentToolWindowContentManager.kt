@@ -108,6 +108,13 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         createNewAgentTab()
     }
 
+    internal fun taskPanels() = tabPanels.values.toList()
+
+    internal fun focusTask(panel: AgentToolWindowTabPanel) {
+        selectAgentTab()
+        tabbedPane.selectSession(panel.getSessionId())
+    }
+
     private fun selectAgentTab() {
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("ProxyAI") ?: return
         toolWindow.show()

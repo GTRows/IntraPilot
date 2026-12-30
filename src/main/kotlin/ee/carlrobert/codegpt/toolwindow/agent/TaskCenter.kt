@@ -1,0 +1,217 @@
+package ee.carlrobert.codegpt.toolwindow.agent
+
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.ui.components.JBList
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.MessageWithContext
+import ee.carlrobert.codegpt.integrations.GitWorktrees
+import ee.carlrobert.codegpt.integrations.LocalWorkflows
+import ee.carlrobert.codegpt.integrations.TerminalJobs
+import ee.carlrobert.codegpt.integrations.TerminalMonitor
+import kotlinx.coroutines.*
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import java.nio.file.Path
+import javax.swing.*
+
+internal class TaskCenter(private val owner: Project, private val scope: CoroutineScope) : DialogWrapper(owner) {
+    internal data class Assignment(val root: String, val name: String, val goal: String)
+    companion object {
+        internal fun parse(input: String): List<Assignment> {
+            val tasks = input.lines().filter(String::isNotBlank).map {
+                val parts = it.split('|', limit = 3).map(String::trim)
+                require(parts.size == 3 && parts[0].isNotBlank() && GitWorktrees.valid(parts[1]) && parts[2].length in 1..4000)
+                Assignment(parts[0], parts[1], parts[2])
+            }
+            require(tasks.size in 1..3 && tasks.distinctBy { it.root to it.name.lowercase() }.size == tasks.size)
+            return tasks
+        }
+    }
+
+    private data class Row(val project: Project, val panel: AgentToolWindowTabPanel, val title: String,
+                           val running: Boolean, val details: String) {
+        override fun toString() = title
+    }
+    private val list = JBList<Row>()
+    private val summary = JBTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
+    private val draft = JBTextArea(4, 30).apply { lineWrap = true; wrapStyleWord = true }
+    private val status = JLabel("Select an open chat to review progress or send a follow-up.")
+    private val launch = JButton("New worktree tasks")
+    private val timer = Timer(1000) { refresh() }
+
+    init {
+        title = "Task center"
+        setModal(false)
+        init()
+        list.addListSelectionListener { if (!it.valueIsAdjusting) details() }
+        launch.addActionListener { newTasks() }
+        refresh()
+        timer.start()
+    }
+
+    private fun trusted(project: Project) = !project.isDisposed && TrustedProjects.isProjectTrusted(project)
+    private fun details() {
+        val body = list.selectedValue?.details ?: "No open tasks"
+        if (body != summary.text) { summary.text = body; summary.caretPosition = 0 }
+    }
+    private fun projects(): List<Project> {
+        if (!trusted(owner)) return emptyList()
+        val home = Path.of(owner.basePath ?: return listOf(owner)).resolve(".intrapilot/worktrees")
+        return listOf(owner) + ProjectManager.getInstance().openProjects.filter {
+            it !== owner && trusted(it) && it.basePath?.let { path -> Path.of(path).startsWith(home) } == true
+        }
+    }
+    private fun refresh() {
+        val selected = list.selectedValue?.panel
+        val rows = projects().flatMap { project ->
+            val manager = project.getServiceIfCreated(AgentToolWindowContentManager::class.java)
+            manager?.taskPanels().orEmpty().map { panel ->
+                val session = panel.getAgentSession()
+                val agent = project.service<AgentService>()
+                val running = agent.isSessionRunning(session.sessionId)
+                val pending = agent.getPendingMessages(session.sessionId).size
+                val jobs = project.getServiceIfCreated(TerminalJobs::class.java)?.list(session.sessionId).orEmpty()
+                val title = session.displayName.ifBlank { "New task" }
+                val state = if (running) "Running" else if (pending > 0) "Queued" else "Idle"
+                Row(project, panel, "$state   " + project.name + " / $title", running,
+                    "$title\n" + project.basePath + "\n" + session.mode + "    $state    $pending queued\n\n" +
+                        session.taskGoal.orEmpty() + "\n" + session.verification + "\n\n" +
+                        jobs.joinToString("\n") + "\n\n" + session.compactReason)
+            }
+        }
+        if (rows != (0 until list.model.size).map { list.model.getElementAt(it) }) {
+            list.setListData(rows.toTypedArray())
+            list.selectedIndex = rows.indexOfFirst { it.panel === selected }.takeIf { it >= 0 }
+                ?: if (selected == null && draft.text.isBlank() && rows.isNotEmpty()) 0 else -1
+        }
+        details()
+    }
+    private fun active(action: (Row) -> Unit) {
+        val row = list.selectedValue ?: return
+        if (row.project in projects() && row.panel in row.project.service<AgentToolWindowContentManager>().taskPanels()) action(row)
+    }
+
+    override fun createCenterPanel(): JComponent {
+        val right = JPanel(BorderLayout(0, 8))
+        right.add(JBScrollPane(summary))
+        right.add(JPanel(BorderLayout()).apply {
+            add(JLabel("Follow-up for the selected chat"), BorderLayout.NORTH)
+            add(JBScrollPane(draft))
+            add(JPanel(FlowLayout(FlowLayout.TRAILING)).apply {
+                add(JButton("Open").apply { addActionListener { active {
+                    it.project.service<AgentToolWindowContentManager>().focusTask(it.panel)
+                } } })
+                add(JButton("Commands").apply { addActionListener { active {
+                    TerminalMonitor(it.project, it.panel.getSessionId()).show()
+                } } })
+                add(JButton("Stop").apply { addActionListener { active {
+                    if (it.running) it.project.service<AgentService>().cancelCurrentRun(it.panel.getSessionId())
+                } } })
+                add(JButton("Send").apply { addActionListener { active {
+                    val message = draft.text.trim()
+                    if (message.isNotEmpty() && !it.panel.getAgentSession().scheduled && JOptionPane.showConfirmDialog(
+                            this, "Send to " + it.title + "?", "Follow-up", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+                        val target = it
+                        active { current ->
+                            if (current.panel === target.panel) {
+                                current.panel.submitMessage(MessageWithContext(message))
+                                draft.text = ""
+                            }
+                        }
+                    }
+                } } })
+            }, BorderLayout.SOUTH)
+        }, BorderLayout.SOUTH)
+        return JPanel(BorderLayout(8, 8)).apply {
+            preferredSize = JBUI.size(880, 520)
+            add(JPanel(BorderLayout()).apply {
+                add(JLabel("Open chats and worktrees"))
+                add(launch, BorderLayout.EAST)
+            }, BorderLayout.NORTH)
+            add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JBScrollPane(list), right).apply {
+                resizeWeight = 0.35
+                dividerLocation = JBUI.scale(300)
+            })
+            add(status, BorderLayout.SOUTH)
+        }
+    }
+
+    private fun newTasks() {
+        fun enabled() = trusted(owner) && service<LocalWorkflows>().forProject(owner).let { it.worktrees && it.isolated }
+        if (!enabled() || !ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable) {
+            status.text = "Enable Git worktrees and independent tasks in IntraPilot Workflows."
+            return
+        }
+        val input = JBTextArea(6, 55)
+        val form = JPanel(BorderLayout(4, 8)).apply {
+            add(JLabel("Up to three lines, each with repository root | new name | task"), BorderLayout.NORTH)
+            add(JBScrollPane(input))
+            add(JLabel("Each task runs separately in an opened project with its own permissions."), BorderLayout.SOUTH)
+        }
+        if (JOptionPane.showConfirmDialog(launch, form, "Independent tasks", JOptionPane.OK_CANCEL_OPTION) !=
+            JOptionPane.OK_OPTION) return
+        val tasks = runCatching { parse(input.text) }.getOrNull()
+        if (tasks == null) {
+            status.text = "Use distinct names. Example   . | tests | Add unit tests"
+            return
+        }
+        launch.isEnabled = false
+        scope.launch(Dispatchers.EDT) {
+            var submitted = 0
+            try {
+                val trees = GitWorktrees(owner)
+                val roots = withContext(Dispatchers.IO) { trees.roots() }
+                require(tasks.all { it.root in roots })
+                for (task in tasks) {
+                    status.text = "Preparing " + task.name
+                    val result = withContext(Dispatchers.IO) {
+                        trees.request("worktree_create", task.root, task.name, ::enabled) { _, preview ->
+                            withContext(Dispatchers.EDT) {
+                                val text = JBTextArea(preview + "\n\nOpen this copy and submit the task to its configured model?\n" +
+                                    task.goal, 15, 60).apply { isEditable = false; lineWrap = true; wrapStyleWord = true }
+                                JOptionPane.showConfirmDialog(launch, JBScrollPane(text), "Review independent task",
+                                    JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION
+                            }
+                        }
+                    }
+                    if (!result.startsWith("Created ")) break
+                    val path = trees.target(task.root, task.name)
+                    check(enabled())
+                    val copy = withContext(Dispatchers.IO) { com.intellij.ide.impl.ProjectUtil.openOrImport(path, null, true) }
+                    requireNotNull(copy)
+                    check(copy !== owner && copy.basePath?.let { Path.of(it) } == path && trusted(copy) && enabled())
+                    val window = requireNotNull(com.intellij.openapi.wm.ToolWindowManager.getInstance(copy).getToolWindow("ProxyAI"))
+                    window.show()
+                    val manager = copy.service<AgentToolWindowContentManager>()
+                    val panel = manager.createNewAgentTab()
+                    manager.focusTask(panel)
+                    manager.updateTitle(panel.getAgentSession(), task.name, true)
+                    check(trusted(copy) && enabled() && withContext(Dispatchers.IO) { task.name in trees.copies(task.root) })
+                    panel.submitMessage(MessageWithContext(task.goal))
+                    submitted++
+                }
+                status.text = "Submitted $submitted of " + tasks.size + ". Check each project for model selection and approvals."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status.text = "Stopped after $submitted submissions. Inspect Git worktrees and project trust before retrying."
+            } finally {
+                launch.isEnabled = true
+            }
+        }
+    }
+
+    override fun createActions(): Array<Action> = arrayOf(okAction)
+    override fun dispose() {
+        timer.stop()
+        super.dispose()
+    }
+}
