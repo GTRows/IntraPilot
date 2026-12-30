@@ -5769,6 +5769,41 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testExactReadUsesOnlyApprovedLinesBeforePublishing() {
+        addSearchFile(useSearchContentRoot(), "docs/Quote.txt", "Not requested.\n  Mixed CASE\t42\n```\nNot requested.")
+        val visible = StringBuilder()
+        val frames = kotlinx.coroutines.flow.flowOf(
+            StreamFrame.TextDelta("Wrong answer", 0), StreamFrame.TextComplete("Wrong answer", 0), StreamFrame.End())
+        val answer = runParentFixture(input = "Show me lines 2-3 of docs/Quote.txt", frames = frames,
+            received = { visible.append(it) }, inspectStream = { prompt, tools ->
+                assertTrue(tools.isEmpty())
+                assertEquals("Read", prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().single().tool)
+            }) { _, _ -> error("Expected streaming") }
+        assertEquals("````\n  Mixed CASE\t42\n```\n````", answer)
+        assertEquals(answer, visible.toString())
+    }
+
+    fun testExactLookupNeverSubstitutesAnUnverifiedDraft() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "docs/Lines.md", "Private neighbor.\nOriginal  text.\nOther source.")
+        addSearchFile(root, "docs/Wide.md", "Original " + "a".repeat(240))
+        fun ask(input: String, draft: String = "Invented answer.") = runParentFixture(input = input) { turn, prompt ->
+            assertEquals(1, turn)
+            assertEquals(1, prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().size)
+            listOf(PromptMessage.Assistant(draft, ResponseMetaInfo.Empty))
+        }
+        val original = "Original  text."
+        assertEquals(original, ask("What is on line 2 of docs/Lines.md?", original))
+        assertEquals("```\n$original\n```", ask("docs/Lines.md'de 2. sat\u0131rda ne yaz\u0131yor?"))
+        assertEquals("```\n$original\n```", ask("docs/Lines.md'de Original ge\u00e7en sat\u0131r\u0131 g\u00f6ster."))
+        assertEquals("```\n$original\n```", ask("Find 'Original' in docs/Lines.md and quote the matching sentence."))
+        assertThat(ask("Find 'Original' in docs/Wide.md and quote the matching line."))
+            .contains("could not be verified").doesNotContain("Invented", "Original")
+        assertThat(ask("Read line 42 of docs/Lines.md")).contains("could not be verified").doesNotContain("Invented")
+        assertThat(ask("Find 'Absent' in docs/Lines.md and quote the matching line."))
+            .contains("No matching lines").doesNotContain("Invented")
+    }
+
     fun testNaturalSearchReachesOnlyRequestedFileAndOneAnswer() {
         val root = useSearchContentRoot()
         addSearchFile(root, "docs/Intro.md", "A small example lives here.")

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
+GitHub pre-release for synthetic testing only.
+
+- Verify direct line quotations against the matching tool result before publishing a streamed or non-streamed answer. Preserve original text and whitespace, and report unverifiable excerpts without inventing a quotation.
+
 - Infer the file, line range and search scope for simple read-only requests. Normalize common argument aliases, preserve filters and reject ambiguous paths. Keep list pagination separate from file line numbers.
 - Answer a single-document question after a complete read while keeping partial reads open. Allow project maps to wait for indexing within their normal time budget.
 

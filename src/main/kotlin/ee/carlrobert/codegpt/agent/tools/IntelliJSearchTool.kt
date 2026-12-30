@@ -226,7 +226,8 @@ class IntelliJSearchTool(
         val line: Int?,
         val column: Int?,
         val text: String,
-        val context: String?
+        val context: String?,
+        val contextClipped: Boolean = false
     )
 
     override suspend fun doExecute(args: Args): Result {
@@ -637,7 +638,8 @@ class IntelliJSearchTool(
                     val at = start + col
                     val left = maxOf(start, at - MAX_CONTEXT_CHARS / 2)
                     matches.add(SearchMatch(file.path, line, col, content.substring(at, at + args.pattern.length),
-                        content.substring(left, minOf(end, left + MAX_CONTEXT_CHARS))))
+                        content.substring(left, minOf(end, left + MAX_CONTEXT_CHARS)),
+                        contextClipped = left > start || end - left > MAX_CONTEXT_CHARS))
                     matches.size < limit && !args.outputMode.equals("files_with_matches", true)
                 }
                 return matches.size < limit

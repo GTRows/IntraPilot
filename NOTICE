@@ -175,4 +175,5 @@ local integrations, search, context management, permissions, tests and
 documentation for 0.3.0.
 
 IntraPilot contributors updated read-only routing, argument validation,
-model guidance, tool schemas and regression tests after 0.3.0.
+model guidance, tool schemas, quotation verification, search result metadata,
+documentation and regression tests for 0.3.1.

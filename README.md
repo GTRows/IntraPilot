@@ -41,7 +41,11 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## Development changes
+## 0.3.1 preview
+
+This unsigned GitHub pre-release is for organization-approved synthetic testing only. Independent network and process isolation checks remain pending.
+
+For a direct line request such as "Show lines 5-7 of docs/Guide.md" or "Find 'ready' in src/Main.kt and quote the matching line", Agent checks the answer against the approved tool result before displaying it. If the model changes the text, the original lines appear in a code block. Incomplete or clipped evidence cannot supply a verified quotation. Summaries and open-ended explanations remain model-generated.
 
 Ask a direct question such as "What is on line 12 of src/Main.kt?" or "Where does 'ready' appear in docs/Guide.md?" Agent uses the registered read or scoped search and sends the result to the selected model for an answer. The usual project rules and tool permissions apply. More complex requests continue through the model. Verify the scope of actions it proposes.
 
