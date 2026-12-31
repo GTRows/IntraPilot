@@ -15,6 +15,7 @@ import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.RequestMetaInfo
+import ee.carlrobert.codegpt.toolwindow.agent.TaskCenter
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.message.Message as PromptMessage
 import ai.koog.prompt.streaming.StreamFrame
@@ -6010,6 +6011,52 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(messages.subList(6, 9), plan!!.withSummary("Earlier work")!!.drop(1))
     }
 
+    fun testTaskTreePreservesParentageAndBreaksCycles() {
+        val nodes = listOf(
+            TaskCenter.Node("Worker", "w", parent = "a", group = "Agents"),
+            TaskCenter.Node("Owner", "a", group = "Agents"),
+            TaskCenter.Node("Shell", "job", job = true, group = "Terminals"),
+            TaskCenter.Node("Review", group = "Approvals")
+        )
+        val tree = TaskCenter.taskTree("Root", nodes)
+        assertEquals(3, tree.childCount)
+        assertEquals("Worker", tree.getChildAt(0).getChildAt(0).getChildAt(0).toString())
+        val cycle = TaskCenter.taskTree("Root", listOf(nodes[0], nodes[1].copy(parent = "w")))
+        assertEquals(3, cycle.depth)
+        assertEquals(1, cycle.leafCount)
+    }
+
+    fun testReadPressureDecaysAndIncompleteScansRemainVisible() {
+        val metrics = ee.carlrobert.codegpt.agent.ToolTimings()
+        assertEquals(500, metrics.lines(500))
+        repeat(5) { metrics.page(950_000_000) }
+        assertEquals(32, metrics.lines(500))
+        assertEquals(10, metrics.lines(10))
+        metrics.scanned(IntelliJSearchTool.Result("", "", null, emptyList(), "", IntelliJSearchTool.Status.DENIED))
+        assertTrue(metrics.coverage().contains("1 incomplete"))
+        assertTrue(metrics.coverage().contains("Slow I/O"))
+        repeat(3) { metrics.page(100_000_000) }
+        assertEquals(500, metrics.lines(500))
+        assertFalse(metrics.coverage().contains("Slow I/O"))
+    }
+
+    fun testRepeatedCompactionKeepsGoalAndQuestion() {
+        fun turn(text: String) = listOf(PromptMessage.User(text, RequestMetaInfo.Empty),
+            PromptMessage.Assistant("Evidence ".repeat(140), ResponseMetaInfo.Empty))
+        val goal = "Trace the invoice handler"
+        val question = "Where is the mapping?"
+        var history: List<PromptMessage> = turn(goal) + turn(question) + turn("Inspect tests")
+        repeat(2) {
+            val plan = requireNotNull(ee.carlrobert.codegpt.agent.history.AgentContextCompaction.plan(
+                history, 4096, keepRecent = 1))
+            val compacted = requireNotNull(plan.withSummary("Earlier steps completed"))
+            val summary = compacted.filterIsInstance<PromptMessage.User>().first().content
+            assertTrue(summary.contains(goal))
+            assertTrue(summary.contains(question))
+            history = compacted + turn("Check another file")
+        }
+    }
+
     fun testPartialUndoKeepsOriginalSnapshotAndRejectsEdits() {
         val root = useSearchContentRoot()
         val rollback = RollbackService.getInstance(project)
@@ -6017,7 +6064,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             CompletableFuture.supplyAsync { runBlocking { block() } })
         val initial = "one\nmiddle\nthree\n"
         val updated = "ONE\nmiddle\nTHREE\n"
-        for (action in listOf("remaining", "redo", "stale")) {
+        for (action in listOf("remaining", "redo", "stale", "keep", "keepAll")) {
             val path = root.resolve("$action.txt")
             Files.writeString(path, initial)
             val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
@@ -6029,8 +6076,26 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             rollback.finishRun(run)
             val original = rollback.getRunDiffs(run)
             val parts = mapOf(original.single().path to setOf(0))
+            if (action.startsWith("keep")) {
+                assertTrue(background { rollback.keepSelection(action, "wrong", original) } is RollbackResult.Failure)
+                val partial = action == "keep"
+                assertTrue(background {
+                    rollback.keepSelection(action, run, original, if (partial) parts else emptyMap())
+                } is RollbackResult.Success)
+                assertEquals(updated, Files.readString(path))
+                val remainder = rollback.getRunDiffs(run)
+                if (partial) {
+                    val accepted = "ONE\nmiddle\nthree\n"
+                    assertEquals(accepted, remainder.single().beforeText)
+                    assertTrue(background { rollback.rollbackSelection(run, remainder) } is RollbackResult.Success)
+                    assertEquals(accepted, Files.readString(path))
+                } else assertTrue(remainder.isEmpty())
+                continue
+            }
             if (action == "stale") {
                 Files.writeString(path, "external")
+                assertTrue(background { rollback.keepSelection(action, run, original, parts) } is RollbackResult.Failure)
+                assertEquals(original, rollback.getRunDiffs(run))
                 assertTrue(background { rollback.undoHunks(run, original, parts) } is RollbackResult.Failure)
                 assertEquals("external", Files.readString(path))
                 continue
