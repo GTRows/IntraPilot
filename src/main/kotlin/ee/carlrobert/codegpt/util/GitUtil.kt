@@ -29,6 +29,14 @@ object GitUtil {
 
     data class CommitSummary(val hash: String, val subject: String, val fullMessage: String)
 
+    internal fun requireLocalRepository(repository: GitRepository) {
+        ModelFileAccess.requireAllowed(repository.root)
+        ModelFileAccess.requireAllowed(repository.root.toNioPath().resolve(".git").toString())
+        val files = repository.repositoryFiles
+        ModelFileAccess.requireAllowed(files.headFile.path)
+        ModelFileAccess.requireAllowed(files.configFile.path)
+    }
+
     internal fun roots(project: Project): Map<String, GitRepository> {
         val base = project.basePath?.toNioPathOrNull() ?: return emptyMap()
         return project.service<GitRepositoryManager>().repositories.mapNotNull { repo ->
@@ -200,8 +208,7 @@ object GitUtil {
         arguments: List<String>,
     ): List<String> {
         try {
-            ModelFileAccess.requireAllowed(repository.root)
-            ModelFileAccess.requireAllowed(repository.gitDir)
+            requireLocalRepository(repository)
         } catch (_: IllegalArgumentException) {
             throw VcsException("The Git repository must be on an allowed local path.")
         }

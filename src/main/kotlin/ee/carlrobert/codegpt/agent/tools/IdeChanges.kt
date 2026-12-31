@@ -160,7 +160,7 @@ internal class IdeChanges(
         val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(2097153) }
         require(bytes.size <= 2097152)
         return ShelfText.parse(bytes.decodeToString(throwOnInvalidSequence = true)).map { ShelfEntry.text(it) } +
-            list.binaryFiles.map { ShelfEntry.binary(it) }
+            ShelfEntry.binaries(list)
     }
 
     private fun patches(list: ShelvedChangeList) = entries(list).mapNotNull { it.patch }

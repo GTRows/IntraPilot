@@ -381,7 +381,7 @@ internal class ProjectFileAccess(basePath: String?) {
             ApplicationManager.getApplication().invokeLater {
                 if (continuation.isActive) try { continuation.resume(action()) } catch (error: Throwable) {
                     if (continuation.isActive) continuation.resumeWithException(error)
-                    if (error is VirtualMachineError || error is ThreadDeath) throw error
+                    if (error is VirtualMachineError) throw error
                 }
             }
         }

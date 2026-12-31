@@ -10,7 +10,6 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import ee.carlrobert.codegpt.agent.rollback.RollbackDiffData
-import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
 import ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerpt
 import ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerptDialog
@@ -65,8 +64,7 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
     private suspend fun git(command: GitCommand, vararg args: String): ByteArray {
         currentCoroutineContext().ensureActive()
         require(!project.isDisposed && TrustedProjects.isProjectTrusted(project))
-        ModelFileAccess.requireAllowed(repository.root)
-        ModelFileAccess.requireAllowed(repository.gitDir)
+        ee.carlrobert.codegpt.util.GitUtil.requireLocalRepository(repository)
         val handler = GitBinaryHandler(project, repository.root, command)
         handler.setSilent(true)
         handler.setStdoutSuppressed(true)

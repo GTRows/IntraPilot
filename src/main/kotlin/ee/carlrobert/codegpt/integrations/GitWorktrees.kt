@@ -69,7 +69,7 @@ internal class GitWorktrees(private val project: Project) {
     private suspend fun source(root: String): VirtualFile {
         require(root in roots())
         val repo = GitUtil.roots(project).getValue(root)
-        ModelFileAccess.requireAllowed(repo.gitDir)
+        GitUtil.requireLocalRepository(repo)
         val keys = git(repo.root, GitCommand.CONFIG, "--no-includes", "--name-only", "--list", "-z")
         require(keys.lowercase().split('\u0000').none {
             it.startsWith("include") || it.startsWith("merge.") && it.endsWith(".driver") || it.startsWith("filter.") || it.startsWith("remote.") && it.endsWith(".promisor") ||

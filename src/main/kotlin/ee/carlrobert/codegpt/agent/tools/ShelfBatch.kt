@@ -20,7 +20,9 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 internal class ShelfEntry(val before: String?, val after: String?, val patch: TextFilePatch? = null,
-                          val binary: ShelvedBinaryFile? = null) {
+                          val binary: Binary? = null) {
+    data class Binary(val index: Int, val stored: String?)
+
     val paths = listOfNotNull(before, after).distinct()
     val label = (if (binary != null) "Binary " else "") + when {
         before == null -> "Add $after"
@@ -64,7 +66,35 @@ internal class ShelfEntry(val before: String?, val after: String?, val patch: Te
             return ShelfEntry(patch.beforeName.takeUnless { patch.isNewFile },
                 patch.afterName.takeUnless { patch.isDeletedFile }, patch)
         }
-        fun binary(file: ShelvedBinaryFile) = ShelfEntry(file.BEFORE_PATH, file.AFTER_PATH, binary = file)
+        fun binaries(list: ShelvedChangeList): List<ShelfEntry> {
+            val count = list.binaryFiles.size
+            if (count == 0) return emptyList()
+            require(count <= 200)
+            val shelf = org.jdom.Element("changelist")
+            ShelvedChangeList.writeExternal(list, shelf, null)
+            val files = shelf.getChildren("binary")
+            require(files.size == count)
+            return files.mapIndexed { index, file ->
+                val options = file.getChildren("option")
+                val paths = options.associate { requireNotNull(it.getAttributeValue("name")) to
+                    requireNotNull(it.getAttributeValue("value")) }
+                require(paths.size == options.size && paths.keys.all { it in setOf("BEFORE_PATH", "AFTER_PATH", "SHELVED_PATH") })
+                require(("AFTER_PATH" in paths) == ("SHELVED_PATH" in paths))
+                ShelfEntry(paths["BEFORE_PATH"], paths["AFTER_PATH"], binary = Binary(index, paths["SHELVED_PATH"]))
+            }
+        }
+
+        fun selection(list: ShelvedChangeList, chosen: List<ShelfEntry>): Set<Int> {
+            val current = binaries(list)
+            val selected = mutableSetOf<Int>()
+            for (entry in chosen) {
+                val binary = entry.binary ?: continue
+                val live = current.getOrNull(binary.index)
+                require(live != null && live.binary == binary && live.before == entry.before && live.after == entry.after)
+                require(selected.add(binary.index))
+            }
+            return selected
+        }
 
         fun validate(entries: List<ShelfEntry>): List<String> {
             require(entries.size in 1..200)
@@ -117,8 +147,7 @@ internal class ShelfBatch(
     }
 
     private fun binary(list: ShelvedChangeList, entry: ShelfEntry): ByteArray? {
-        val file = requireNotNull(entry.binary)
-        val stored = file.SHELVED_PATH
+        val stored = requireNotNull(entry.binary).stored
         if (stored == null) {
             require(entry.after == null)
             return null
@@ -242,6 +271,8 @@ internal class ShelfBatch(
         project.getServiceIfCreated(IndexCoordinator::class.java)?.shelfChanged(paths)
     }
 
+    private fun <T> subset(items: List<T>, indices: Set<Int>) = items.filterIndexed { index, _ -> index in indices }
+
     private fun restore(args: IdeTool.Args, plan: Plan): String {
         val list = requireNotNull(plan.list)
         val chosen = if (args.resolution == "keep_local") plan.items - plan.conflicts.toSet() else plan.items
@@ -251,7 +282,10 @@ internal class ShelfBatch(
         val text = chosen.mapNotNull { it.patch }.map { patch ->
             changes.single { change -> change.beforePath == patch.beforeName && change.afterPath == patch.afterName }
         }
-        val status = shelf.unshelveChangeList(list, text, chosen.mapNotNull { it.binary }, plan.target,
+        val snapshot = list.binaryFiles.toList()
+        val indices = ShelfEntry.selection(list, chosen)
+        require(snapshot == list.binaryFiles)
+        val status = shelf.unshelveChangeList(list, text, subset(snapshot, indices), plan.target,
             false, false, false, "Local changes", "Shelf", false, true)
         val kept = plan.items.size - chosen.size
         return "IntelliJ unshelve: $status. Kept local: $kept. Shelf retained. Inspect changes before retrying."

@@ -4625,10 +4625,38 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(runCatching { ShelfEntry("ok", "dir/../unsafe") }.isFailure)
         assertTrue(runCatching { ShelfEntry.validate(listOf(rename, ShelfEntry(null, "UI/New.java"))) }.isFailure)
         assertTrue(runCatching { ShelfEntry.validate(emptyList()) }.isFailure)
-        val bin = ShelfEntry.binary(com.intellij.openapi.vcs.changes.shelf.ShelvedBinaryFile("a.bin", "b.bin", "/local/private"))
+        val bin = ShelfEntry("a.bin", "b.bin", binary = ShelfEntry.Binary(0, "/local/private"))
         assertEquals("Binary Rename a.bin -> b.bin", bin.preview().trim())
         assertEquals("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", ShelfEntry.blob(byteArrayOf(), 40))
         assertFalse(ShelfEntry.blob(byteArrayOf(0, -1), 40) == ShelfEntry.blob(byteArrayOf(0, -2), 40))
+    }
+
+    fun testShelfBinarySelectionUsesOnlyReviewedMetadata() {
+        val xml = org.jdom.Element("changelist").setAttribute("name", "sample").setAttribute("date", "1")
+        fun option(parent: org.jdom.Element, key: String, value: String) {
+            parent.addContent(org.jdom.Element("option").setAttribute("name", key).setAttribute("value", value))
+        }
+        option(xml, "PATH", "test.patch")
+        for (index in 1..3) {
+            val file = org.jdom.Element("binary")
+            if (index != 1) option(file, "BEFORE_PATH", "before$index.bin")
+            if (index != 3) {
+                option(file, "AFTER_PATH", "after$index.bin")
+                option(file, "SHELVED_PATH", "private$index.bin")
+            }
+            xml.addContent(file)
+        }
+        val list = com.intellij.openapi.vcs.changes.shelf.ShelvedChangeList.readExternal(xml,
+            com.intellij.openapi.components.PathMacroManager.getInstance(project))
+        val files = ShelfEntry.binaries(list)
+        assertEquals(listOf("Binary Add after1.bin", "Binary Rename before2.bin -> after2.bin",
+            "Binary Delete before3.bin"), files.map { it.label })
+        assertEquals(listOf("private1.bin", "private2.bin", null), files.map { it.binary?.stored })
+        assertEquals(setOf(0, 2), ShelfEntry.selection(list, listOf(files.last(), files.first())))
+        assertTrue(ShelfEntry.selection(list, emptyList()).isEmpty())
+        val changed = ShelfEntry("before2.bin", "after2.bin", binary = ShelfEntry.Binary(1, "other.bin"))
+        assertTrue(runCatching { ShelfEntry.selection(list, listOf(changed)) }.isFailure)
+        assertTrue(runCatching { ShelfEntry.selection(list, listOf(files.first(), files.first())) }.isFailure)
     }
 
     fun testShelfPreviewShowsAllHunksWithoutBinaryPayload() {
