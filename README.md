@@ -10,7 +10,7 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 - Optional search recovery in **Workflows** can follow one visible source match on a repeated search. This is off by default. The match must be in the same search scope and already eligible for an unattended Read. Changing permissions, project state or a known Git revision invalidates previous navigation hints.
 - Use **Workspace > Task center** for plan items, child agents, background commands, pending reviews and timing. Lookups can overlap, so cumulative stage times can exceed wall time. Respond to approvals in the original chat.
 - In the prompt undo preview, select the files and text hunks to undo. Uncheck a hunk to keep it. A stale file blocks the operation. Binary files and renames stay in the separate Shelf workflow.
-- For test verification, specify a project-relative module or its pom.xml and up to eight comma-separated Maven profile IDs. Review the generated command. This uses the configured command workflow. It does not inherit the IDE's delegated Maven profile selection.
+- For test verification, specify a project-relative module or its pom.xml and up to eight comma-separated Maven profile IDs. Review the generated command before it runs.
 - Request a location-only logpoint when debugging. Review the proposed file and line. A logpoint records the location without evaluating an expression or suspending execution.
 - In wide Agent and Chat windows, drag either side grip to resize the conversation and prompt together. Double-click a grip for full width and double-click again to restore the default. Narrow panels use the available space without replacing your saved preference.
 - The prompt starts at one line, grows with wrapped text up to eight lines, then scrolls. Clearing the draft returns it to one line.
@@ -48,6 +48,16 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Security](docs/pages/privacy.mdx) for what the plugin sends and stores.
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
+
+## Optional IDE integrations
+
+In Workflows, enable IDE integration and the individual features you need. These settings are per project and default to off. Use Build in a trusted project with the matching bundled plugin enabled. Inspect the preview before sharing any data with the approved model. Each preview or navigation requires a fresh decision. The assistant checks the selection again after approval.
+
+- **Terminal**. Ask to list terminal blocks in the selected shell-integrated tab. The list shows IDs and exit codes for up to ten completed project commands. Ask to select a block or inspect its output by ID. A preview shows at most the last 4,096 characters and skips oversized output above 65,536 characters. Review it for secrets. The text filter cannot recognize all sensitive data. This integration never types commands into the tab.
+- **Database**. Ask to list database tables matching a name, inspect columns by ID or select an object in the Database window. The current project metadata supplies table and view names. No connection setup, synchronization, row reads or SQL execution is requested. Partial lists are marked. Global data sources are excluded.
+- **Maven**. Ask to show Maven profiles for a relative pom.xml. Available, active and explicitly enabled or disabled profiles are separate. For reviewed verification, request the IDE's explicit profiles using the workflow profile selector `ide:explicit`. It passes those flags to the offline command and rechecks them before launch. It does not copy Maven settings, credentials, build delegation or automatically activated profiles.
+
+For local compilation, point the Gradle property `intrapilotNativeSdk` or environment variable `INTRAPILOT_NATIVE_SDK` to an extracted IDEA Ultimate 2026.3.2 SDK (the Contents directory on macOS). Only compile-time API jars are used. The normal startup and release gates still apply.
 
 ## 0.6.0 preview
 

@@ -2,15 +2,15 @@
 
 ## 0.7.0 local integration candidate
 
-This local package was assembled from the dev7 baseline with rebuilt production classes and a test descriptor. The five offline Plugin Verifier targets returned Compatible. None reported a scheduled removal or internal API use. Deprecated and experimental usages remain.
+The local candidate at 25d81e85 was assembled from the dev7 baseline with rebuilt production classes and a test descriptor. The five offline Plugin Verifier targets returned Compatible. No deprecated, scheduled-for-removal, internal or override-only usages were reported. Experimental API counts include the optional adapters. A compatible verdict does not guarantee that every optional feature is present in every build.
 
 | IDE build | Scheduled removal | Deprecated | Experimental | Internal |
 | --- | ---: | ---: | ---: | ---: |
-| IC-252.27397.103 | 0 | 16 | 25 | 0 |
-| IU-253.33813.120 | 0 | 28 | 25 | 0 |
-| IU-261.27258.136 | 0 | 107 | 25 | 0 |
-| IU-262.13037.15 | 0 | 108 | 23 | 0 |
-| IU-263.9005.84 | 0 | 121 | 23 | 0 |
+| IC-252.27397.103 | 0 | 0 | 25 | 0 |
+| IU-253.33813.120 | 0 | 0 | 25 | 0 |
+| IU-261.27258.136 | 0 | 0 | 93 | 0 |
+| IU-262.13037.15 | 0 | 0 | 91 | 0 |
+| IU-263.9005.84 | 0 | 0 | 91 | 0 |
 
 ### Synthetic desktop checks on Mac
 
@@ -21,14 +21,18 @@ A separate IntelliJ IDEA 2026.3.2 profile loaded the Ultimate, database, Maven a
 - The static screen trace used one local search across four Git roots with an excluded directory, decoys and 8,100 unrelated entries. It returned nine references, including a named listener, request, controller, DAO, XML mapper, local DDL, property keys and possible profile selection. Source traces do not prove database state, runtime dispatch or the effective configuration.
 - Editing the mapper namespace between launches without changing file size or modification time removed the stale mapper and DDL. The answer identified the missing binding. Restoring the namespace returned the references. The lookup compares bounded XML content off the UI thread and can parse a changed snapshot in memory. Unsaved editor state takes precedence. The initial dev7 comparison used a smaller six-location fixture and an IDE with paid functionality disabled.
 - A synthetic changelist contained a modification, addition, deletion, rename and binary change. The harness approved the exact previews. Shelving restored HEAD. Unshelving restored all paths and bytes and retained the shelf. The implementation uses in-memory serialized changelist metadata and validates it before selecting entries. Unknown or inconsistent layouts block the operation.
+- Three consecutive synthetic terminal commands produced separate blocks. The harness declined one output preview for each and approved the next one. Each reviewed result contained its own marker without the command or a previous marker. Native selection was requested. Five more commands passed with a simulated UI delay. Three real terminal buffers passed an offset recovery replay. The first of those three commands also reproduced the empty IDE output range naturally and passed through the adapter. A project DDL source supplied a table and a column for inspection, denial and navigation checks. No database server was contacted by the fixture.
+- A test Maven project in the IDE project tree supplied explicit enabled and disabled profiles. Changing the selection during approval withheld the stale result. The harness verified the offline command text without running Maven. The Build request used one IDE call and one model request. The final answer rendered the reviewed summary, including both explicit profiles, without relying on the model to transcribe it.
 - The debugger installed and removed a non-suspending location logpoint without an expression and paused at a reviewed breakpoint. Evaluation returned 42. Mute, unmute, run to line, step over, resume and cleanup completed. No project breakpoints remained visible.
 - Both themes covered 354, 834 and 1314 pixel floating content widths, a 456 pixel dock and the task center. The focus traversal check used the window focus policy. Screenshots show idle views. The harness drove Agent service events separately.
 
 ### Regression and integration boundaries
 
-Both headless suites passed 658 of 658 tests with none skipped on the minimum 252 SDK, two active processors and a 16-second delayed file and approval fixture. The Mac desktop checks ran separately on 263. Intermediate runs caught stale XML after a disk edit, a missing reverse lookup and an unrelated stale resource suppressing a valid trace.
+Both headless suites passed 661 of 661 tests with none skipped on the minimum 252 SDK, two active processors and a 16-second delayed file and approval fixture. The Mac desktop checks ran separately on 263. Intermediate runs caught stale XML after a disk edit, a missing reverse lookup and an unrelated stale resource suppressing a valid trace.
 
-- Terminal commands and project source navigation use the existing approved operations. No automatic worktree trust or settings transfer, native terminal block navigation, live SQL object browser or implicit delegated Maven settings are enabled. The core descriptor has no required dependency on these optional modules. Separate adapters would require compatible SDK and runtime checks.
+- Each optional adapter is a project service loaded through the corresponding plugin dependency. Terminal inspection uses the selected regular output model, completed command boundaries and checked local working directories. Database navigation targets project-scoped IDE metadata. The Maven selector carries only explicit profile switches into the reviewed command. These adapters do not grant worktree trust, copy IDE credentials or run SQL.
+- The Git conflict dialog changed its public three-argument signature in 262. Resolve the matching public method by platform baseline. Verify the current Git status after closing the dialog. A signature check alone does not exercise conflict resolution.
+- The agent persists checkpoints through a write-only graph adapter. The existing session service restores sanitized messages and does not resume execution at an old tool node. Only the configured model client is registered.
 - Keep the full live branch switching and indexing matrix, equivalent external-agent comparison, manual keyboard walkthrough and Windows VDI acceptance open. Separate synthetic tests cover cancellation, revocation, restart and edit conflicts.
 - This package is for local validation. Distribution, runtime network and process attribution remain unverified. Both release and startup gates remain in place.
 

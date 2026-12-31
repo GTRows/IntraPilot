@@ -38,6 +38,9 @@ Target IntelliJ IDEA Ultimate 2026.3.2 (IU-263.9005.84) on Windows VDI. Retain t
 
 ### Incremental acceptance
 
+- [x] Provide optional terminal block inspection and selection, project database object and column browsing, and explicit IDE Maven profile propagation into reviewed verification. Do not execute SQL or reuse a terminal approval.
+- [x] Replace deprecated calls and override-only registration. Exercise the minimum SDK and check the five supported IDE lines for binary compatibility.
+
 The following list tracks behavior in the local test candidate. The checklists that follow also include licensed IDE and deployment acceptance. A checked implementation item does not close those checks.
 
 - [x] P0. Invalidate suggestions when a known Git revision changes. Only follow one visible same-query source hit after a repeated lookup, with opt-in, live access checks and a registered Read tool. Keep mutation barriers.
@@ -47,6 +50,14 @@ The following list tracks behavior in the local test candidate. The checklists t
 - [x] P1. Check explicit Maven POM selection and profile arguments before command review. Expose safe run type and module hints, logpoints, mute status and selected frame availability.
 - [x] P2. Group plan, child and command activity in Task center. Show review state and controls. Support partial text rollback with fresh snapshots, retained hunks and redo checks.
 - [x] P2. Capture the Mac IDE tool window at narrow, medium, wide and docked sizes in both themes. Keep Windows foreground tests pending.
+
+### Repeatable optional-module checks
+
+1. Use a trusted synthetic project on licensed Ultimate. Confirm all three optional services resolve. Enable the IDE workflow and the three integration switches in that project only.
+2. Register a synthetic Maven module in the IDE test project tree. Set distinct explicit enabled and disabled profiles. Inspect the preview, change the profile selection during review and check that no stale result is returned. Restore the selection. Verify the offline command text without executing it.
+3. Register a project-scoped DDL source containing a single fictional table. Find its identifier, inspect its columns, decline a second request and select the object. Use no server credentials.
+4. Open a shell-integrated terminal tab in the synthetic project. Print a fixed marker and wait for the completed block. List the ID, reject one output preview, allow the next, verify the marker and select the block. Close the fixture tab.
+5. Submit a profile inspection in Build. Require one IntelliJ invocation, a fresh approval and the two correct explicit selections in the final answer. Record the model request separately from the IDE checks.
 
 ### Baseline and verification
 
@@ -80,7 +91,7 @@ Run cold, warm, during indexing and after switching branches. Repeat each case w
 
 - [ ] Extend existing web impact and Java reference searches across roots to configuration and SQL. Track evidence per edge, distinguish static hints from runtime proof and invalidate affected entries on edits, branch switches or changes to scope.
 - [ ] Reuse verified findings within the authorized scope after restart. Compact duplicate observations while keeping unresolved dependencies and references. Test revocation, exclusions and stale source evidence.
-- [ ] Audit Ultimate run and test configurations, delegated Maven profiles and multi-POM module selection. Add reviewed logpoints and bounded runtime diagnostics. Verify step, evaluation and cleanup on a synthetic debugger session.
+- [x] Audit Ultimate run and test configurations, delegated Maven profiles and multi-POM module selection. Add reviewed logpoints and bounded runtime diagnostics. Verify step, evaluation and cleanup on a synthetic debugger session.
 - [x] Evaluate native worktree settings, terminal blocks and SQL navigation. Record the optional-module boundary in STATUS.md. Avoid automatic copying of credentials or trust and keep query execution separate from source navigation.
 
 ### P2. Supervision and review
