@@ -947,6 +947,11 @@ class AgentToolWindowTabPanel(
 
     internal fun hasDraft() = userInputPanel.hasDraftOrRun() || userInputPanel.getSelectedTags().isNotEmpty()
 
+    internal fun taskProgress() = listOfNotNull(eventHandler.runSummary(), eventHandler.activity.modelSummary(),
+        agentSession.searchContinuation.timings?.report()?.takeUnless { it.isEmpty() }).joinToString("\n")
+    internal fun taskItems() = todoListPanel.snapshot()
+    internal fun childTasks() = eventHandler.childTasks
+    internal fun awaitingReview() = eventHandler.awaitingReview
     fun getSessionId(): String = sessionId
 
     fun getAgentSession(): AgentSession = agentSession
@@ -1949,7 +1954,35 @@ class AgentToolWindowTabPanel(
             OverlayUtil.showNotification(if (redo) "No recent undo to reapply for this prompt." else "No recorded file changes to undo for this prompt.", NotificationType.INFORMATION)
             return
         }
+        val known = rollbackService.getRunSnapshot(runId)?.changes.orEmpty().associateBy { it.path }
+        backgroundScope.launch {
+            var remaining = 2_000_000
+            val hunks = changes.associate { change ->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val file = known[change.path]
+                val size = change.beforeText.length + change.afterText.length
+                val pieces = if (!redo && file?.kind == ee.carlrobert.codegpt.agent.rollback.ChangeKind.MODIFIED &&
+                    !file.interrupted && !file.localChanges && size <= remaining) {
+                    remaining -= size
+                    ChangeExcerpt.fragments(change)
+                } else emptyList()
+                change.path to pieces
+            }
+            withContext(Dispatchers.EDT) {
+                if (project.isDisposed || undoInProgress || compactJob != null || !backgroundScope.isActive ||
+                    project.service<AgentService>().isSessionRunning(sessionId)) return@withContext
+                previewUndo(runId, redo, changes, hunks)
+            }
+        }
+    }
+
+    private fun previewUndo(runId: String, redo: Boolean,
+                            changes: List<ee.carlrobert.codegpt.agent.rollback.RollbackDiffData>,
+                            hunks: Map<String, List<com.intellij.diff.fragments.LineFragment>>) {
         val selected = changes.toMutableSet()
+        val parts = mutableMapOf<String, MutableSet<Int>>()
+        val repositories = com.intellij.openapi.vcs.ProjectLevelVcsManager.getInstance(project).allVcsRoots
+            .map { it.path.path.trimEnd('/') + "/" }.sortedByDescending { it.length }
         val preview = object : DialogWrapper(project) {
             init {
                 title = if (redo) "Preview Redo" else CodeGPTBundle.get("ui.agent.undoPromptChanges")
@@ -1959,13 +1992,34 @@ class AgentToolWindowTabPanel(
 
             override fun createCenterPanel(): JComponent = JTabbedPane().apply {
                 val tabs = this
+                var refreshPreview: (() -> Unit)? = null
                 changes.forEach { change ->
-                    addTab(change.path.substringAfterLast('/'), JPanel(java.awt.BorderLayout()).apply {
-                        add(javax.swing.JCheckBox((if (redo) "Redo this file: " else "Undo this file: ") + change.path, true).apply {
-                            addActionListener {
-                                if (isSelected) selected.add(change) else selected.remove(change)
-                                isOKActionEnabled = selected.isNotEmpty()
-                            }
+                    val root = repositories.firstOrNull { change.path.startsWith(it) }
+                    val label = (root?.trimEnd('/')?.substringAfterLast('/') ?: "Project") + " / " + change.path.substringAfterLast('/')
+                    val excerpts = hunks.getValue(change.path)
+                    addTab(label, JPanel(java.awt.BorderLayout()).apply {
+                        val group = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEADING))
+                        val check = javax.swing.JCheckBox((if (redo) "Redo " else "Undo ") + change.path, true)
+                        group.add(check)
+                        val items = if (excerpts.size < 2) emptyList() else excerpts.map {
+                            javax.swing.JCheckBox("Lines " + (it.startLine2 + 1) + " to " +
+                                maxOf(it.endLine2, it.startLine2 + 1), true).also(group::add)
+                        }
+                        fun update() {
+                            val chosen = items.indices.filter { items[it].isSelected }.toMutableSet()
+                            if (items.isNotEmpty()) check.isSelected = chosen.size == items.size
+                            if (chosen.isNotEmpty() && !check.isSelected) parts[change.path] = chosen else parts.remove(change.path)
+                            if (check.isSelected || chosen.isNotEmpty()) selected.add(change) else selected.remove(change)
+                            isOKActionEnabled = selected.isNotEmpty()
+                        }
+                        items.forEach { it.addActionListener { update(); refreshPreview?.invoke() } }
+                        check.addActionListener {
+                            items.forEach { it.isSelected = check.isSelected }
+                            update()
+                            refreshPreview?.invoke()
+                        }
+                        add(javax.swing.JScrollPane(group).apply {
+                            preferredSize = JBUI.size(480, 62)
                         }, java.awt.BorderLayout.NORTH)
                     })
                 }
@@ -1977,11 +2031,15 @@ class AgentToolWindowTabPanel(
                     target.add(diff.component, java.awt.BorderLayout.CENTER)
                     diff.setRequest(DiffViewAction.snapshotRequest(
                         project, change.path, if (redo) change.beforeText else change.afterText,
-                        if (redo) change.afterText else change.beforeText, change.path,
+                        if (change !in selected) { if (redo) change.beforeText else change.afterText }
+                        else if (redo) change.afterText else parts[change.path]?.let {
+                            ChangeExcerpt.restore(change, it, hunks.getValue(change.path))
+                        } ?: change.beforeText, change.path,
                         if (redo) "After Undo" else "Applied by Agent", if (redo) "After Redo" else "After Undo"
                     ))
                     target.revalidate()
                 }
+                refreshPreview = ::showSelectedFile
                 addChangeListener { showSelectedFile() }
                 showSelectedFile()
                 preferredSize = JBUI.size(800, 480)
@@ -1994,7 +2052,7 @@ class AgentToolWindowTabPanel(
         backgroundScope.launch {
             try {
                 val result = if (redo) rollbackService.redoSelection(sessionId, runId, selection)
-                    else rollbackService.rollbackSelection(runId, selection)
+                    else rollbackService.undoHunks(runId, selection, parts)
                 when (result) {
                     is RollbackResult.Success -> withContext(Dispatchers.EDT) { refreshViewAfterRollback() }
                     is RollbackResult.Failure -> withContext(Dispatchers.EDT) {

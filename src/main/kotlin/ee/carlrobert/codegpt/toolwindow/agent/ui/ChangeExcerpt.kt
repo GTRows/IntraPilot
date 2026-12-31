@@ -19,20 +19,45 @@ internal data class ChangeExcerpt(val heading: String, val patch: String) {
     companion object {
         private const val MAX_DRAFT = 24_000
 
-        fun split(diff: RollbackDiffData): List<ChangeExcerpt> {
+        internal fun fragments(diff: RollbackDiffData): List<com.intellij.diff.fragments.LineFragment> {
             val before = diff.beforeText
             val after = diff.afterText
-            if (before.length + after.length > 512_000 || before == after) return emptyList()
+            if (before.length + after.length > 512_000 || before == after ||
+                '\u0000' in before || '\u0000' in after) return emptyList()
             // Compare real lines, keeping a missing final newline distinct from an empty line.
             fun comparable(text: String): String {
                 if (text.isEmpty()) return text
                 val marked = text.replace("\n", "\u0001\n")
                 return if (text.endsWith('\n')) marked else "$marked\u0002\n"
             }
-            val fragments = ComparisonManager.getInstance().compareLines(
-                comparable(before), comparable(after), ComparisonPolicy.DEFAULT, EmptyProgressIndicator()
-            )
-            if (fragments.size > 200) return emptyList()
+            val fragments = try {
+                ComparisonManager.getInstance().compareLines(
+                    comparable(before), comparable(after), ComparisonPolicy.DEFAULT, EmptyProgressIndicator()
+                )
+            } catch (_: com.intellij.diff.comparison.DiffTooBigException) {
+                return emptyList()
+            }
+            return fragments.takeIf { it.size <= 200 }.orEmpty()
+        }
+
+        fun restore(diff: RollbackDiffData, selected: Set<Int>,
+                    parts: List<com.intellij.diff.fragments.LineFragment> = fragments(diff)): String? {
+            if (selected.isEmpty() || selected.any { it !in parts.indices }) return null
+            val text = StringBuilder(diff.afterText)
+            for (index in selected.sortedDescending()) {
+                val part = parts[index]
+                val old = diff.beforeText.substring(part.startOffset1 - part.startLine1,
+                    (part.endOffset1 - part.endLine1).coerceAtMost(diff.beforeText.length))
+                text.replace(part.startOffset2 - part.startLine2,
+                    (part.endOffset2 - part.endLine2).coerceAtMost(text.length), old)
+            }
+            return text.toString()
+        }
+
+        fun split(diff: RollbackDiffData): List<ChangeExcerpt> {
+            val fragments = fragments(diff)
+            val before = diff.beforeText
+            val after = diff.afterText
             fun StringBuilder.linesOf(text: String, start: Int, end: Int, sign: Char) {
                 if (start == end) return
                 val section = text.substring(start, end.coerceAtMost(text.length))

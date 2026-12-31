@@ -5867,6 +5867,56 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(messages.subList(6, 9), plan!!.withSummary("Earlier work")!!.drop(1))
     }
 
+    fun testPartialUndoKeepsOriginalSnapshotAndRejectsEdits() {
+        val root = useSearchContentRoot()
+        val rollback = RollbackService.getInstance(project)
+        fun <T> background(block: suspend () -> T): T = PlatformTestUtil.waitForFuture(
+            CompletableFuture.supplyAsync { runBlocking { block() } })
+        val initial = "one\nmiddle\nthree\n"
+        val updated = "ONE\nmiddle\nTHREE\n"
+        for (action in listOf("remaining", "redo", "stale")) {
+            val path = root.resolve("$action.txt")
+            Files.writeString(path, initial)
+            val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+            val writer = WriteTool(project, action, HookManager(project))
+            val args = WriteTool.Args(file.path, updated)
+            val run = rollback.startSession(action)
+            val result = background { writer.executeApproved(args, writer.prepareApproval(args)) }
+            assertTrue(result is WriteTool.Result.Success)
+            rollback.finishRun(run)
+            val original = rollback.getRunDiffs(run)
+            val parts = mapOf(original.single().path to setOf(0))
+            if (action == "stale") {
+                Files.writeString(path, "external")
+                assertTrue(background { rollback.undoHunks(run, original, parts) } is RollbackResult.Failure)
+                assertEquals("external", Files.readString(path))
+                continue
+            }
+            assertTrue(background { rollback.undoHunks(run, original, parts) } is RollbackResult.Success)
+            assertEquals("one\nmiddle\nTHREE\n", Files.readString(path))
+            assertEquals(initial, rollback.getRunDiffs(run).single().beforeText)
+            if (action == "redo") {
+                val redo = rollback.redoDiffs(action, run)
+                assertTrue(background { rollback.redoSelection(action, run, redo) } is RollbackResult.Success)
+                assertEquals(original, rollback.getRunDiffs(run))
+            }
+            assertTrue(background { rollback.rollbackSelection(run, rollback.getRunDiffs(run)) } is RollbackResult.Success)
+            assertEquals(initial, Files.readString(path))
+        }
+    }
+
+    fun testReviewedHunksPreserveUnselectedTextAndFinalNewline() {
+        val diff = RollbackDiffData("File", "a\nmiddle\nz", "b\nmiddle\ny\n")
+        val chunks = ChangeExcerpt.split(diff)
+        assertEquals(2, chunks.size)
+        assertEquals("a\nmiddle\ny\n", ChangeExcerpt.restore(diff, setOf(0)))
+        assertEquals("b\nmiddle\nz", ChangeExcerpt.restore(diff, setOf(1)))
+        assertEquals(diff.beforeText, ChangeExcerpt.restore(diff, setOf(0, 1)))
+        assertNull(ChangeExcerpt.restore(diff, setOf(3)))
+        assertNull(ChangeExcerpt.restore(diff.copy(afterText = "x\u0000x"), setOf(0)))
+        assertEquals("a\nz\n", ChangeExcerpt.restore(RollbackDiffData("File", "a\nz\n", "a\nb\nz\n"), setOf(0)))
+    }
+
     fun testSelectedChangeExcerptsStayLocalUntilSubmit() {
         val diff = RollbackDiffData("src/Sample.txt",
             "first\nbefore\nprivate-neighbor\nmore\nold\nlast\n",

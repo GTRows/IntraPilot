@@ -22,6 +22,9 @@ import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.nio.file.Path
 import javax.swing.*
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
+import ee.carlrobert.codegpt.toolwindow.agent.ui.RunEntry
 
 internal class TaskCenter(private val owner: Project, private val scope: CoroutineScope) : DialogWrapper(owner) {
     internal data class Assignment(val root: String, val name: String, val goal: String)
@@ -66,6 +69,57 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
         font = UIManager.getFont("Label.font")
         border = JBUI.Borders.empty(12)
     }
+    private data class Node(val label: String, val id: String = "", val job: Boolean = false) {
+        override fun toString() = label
+    }
+
+    private val tree = JTree(DefaultTreeModel(DefaultMutableTreeNode())).apply {
+        isRootVisible = false
+        showsRootHandles = true
+        accessibleContext.accessibleName = "Task progress"
+    }
+    private val treePane = JBScrollPane(tree)
+    private var shown = emptyList<Node>()
+    private var shownPanel: AgentToolWindowTabPanel? = null
+
+    private fun updateTree(row: Row?) {
+        val panel = row?.panel
+        val nodes = buildList {
+            if (panel == null) return@buildList
+            if (panel.awaitingReview()) add(Node("Waiting for review. Open this chat to respond."))
+            panel.taskItems().forEach { add(Node(it.status.name.lowercase() + "  " + it.content.take(180))) }
+            val model = panel.childTasks()
+            model?.items?.filterIsInstance<RunEntry.TaskEntry>()?.forEach {
+                add(Node("Agent / " + it.status.label + "  " + it.args?.description.orEmpty().take(120), it.id))
+            }
+            row.project.getServiceIfCreated(TerminalJobs::class.java)?.list(panel.getSessionId())?.forEach {
+                add(Node("Command / $it", it.id, true))
+            }
+        }
+        tree.isVisible = nodes.isNotEmpty()
+        treePane.isVisible = tree.isVisible
+        if (nodes == shown && panel === shownPanel) return
+        val selected = selectedNode().takeIf { panel === shownPanel }
+        shown = nodes
+        shownPanel = panel
+        val root = DefaultMutableTreeNode("Tasks")
+        for ((group, children) in nodes.groupBy { if (it.job) "Commands" else if (it.id.isNotEmpty()) "Agents" else "Plan" }) {
+            val branch = DefaultMutableTreeNode(group)
+            root.add(branch)
+            children.forEach { branch.add(DefaultMutableTreeNode(it)) }
+        }
+        tree.model = DefaultTreeModel(root)
+        var index = 0
+        while (index < tree.rowCount) {
+            tree.expandRow(index)
+            if (selected != null && (tree.getPathForRow(index).lastPathComponent as DefaultMutableTreeNode).userObject == selected)
+                tree.setSelectionRow(index)
+            index++
+        }
+    }
+
+    private fun selectedNode() = (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? Node
+
     private val draft = JBTextArea(4, 30).apply { lineWrap = true; wrapStyleWord = true }
     private val status = JLabel("Select an open chat to review progress or send a follow-up.")
     private val launch = JButton("New worktree tasks", PilotIcon.NEW)
@@ -85,7 +139,9 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
     private fun trusted(project: Project) = !project.isDisposed && TrustedProjects.isProjectTrusted(project)
     private fun details() {
         heading.text = list.selectedValue?.panel?.getAgentSession()?.displayName?.ifBlank { "New task" } ?: "Select a task"
-        val body = list.selectedValue?.details ?: "No open tasks"
+        val row = list.selectedValue
+        updateTree(row)
+        val body = if (row == null) "No open tasks" else row.panel.taskProgress() + "\n" + row.details
         if (body != summary.text) { summary.text = body; summary.caretPosition = 0 }
     }
     private fun projects(): List<Project> {
@@ -131,7 +187,10 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
     override fun createCenterPanel(): JComponent {
         val right = JPanel(BorderLayout(0, 8))
         right.add(heading, BorderLayout.NORTH)
-        right.add(JBScrollPane(summary))
+        right.add(JSplitPane(JSplitPane.VERTICAL_SPLIT, JBScrollPane(summary), treePane).apply {
+            resizeWeight = 0.45
+            dividerLocation = JBUI.scale(125)
+        })
         right.add(JPanel(BorderLayout()).apply {
             add(JLabel("Follow-up for the selected chat"), BorderLayout.NORTH)
             add(JBScrollPane(draft))
@@ -142,7 +201,15 @@ internal class TaskCenter(private val owner: Project, private val scope: Corouti
                 add(JButton("Commands", PilotIcon.RUN).apply { addActionListener { active {
                     TerminalMonitor(it.project, it.panel.getSessionId()).show()
                 } } })
-                add(JButton("Stop", PilotIcon.STOP).apply { addActionListener { active {
+                add(JButton("Stop selected").apply { addActionListener { active { row ->
+                    val node = selectedNode()
+                    if (row.panel === shownPanel && node != null && node.id.isNotEmpty()) {
+                        if (node.job) row.project.getServiceIfCreated(TerminalJobs::class.java)
+                            ?.find(row.panel.getSessionId(), node.id)?.worker?.cancel()
+                        else row.panel.childTasks()?.stop(node.id)
+                    } else status.text = "Select a running agent or command first."
+                } } })
+                add(JButton("Stop run", PilotIcon.STOP).apply { addActionListener { active {
                     if (it.running) it.project.service<AgentService>().cancelCurrentRun(it.panel.getSessionId())
                 } } })
                 add(JButton("Send", PilotIcon.SEND).apply { addActionListener { active {

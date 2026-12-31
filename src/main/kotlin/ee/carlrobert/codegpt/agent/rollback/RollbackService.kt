@@ -163,6 +163,13 @@ class RollbackService(private val project: Project) {
         return rollback(run, expected.keys.toList(), expected)
     }
 
+    internal suspend fun undoHunks(runId: String, selection: List<RollbackDiffData>, parts: Map<String, Set<Int>>): RollbackResult {
+        val run = snapshotsByRunId[runId] ?: return noSnapshot()
+        val expected = selection.associateBy { it.path }
+        if (selection.size != expected.size || !expected.keys.containsAll(parts.keys)) return noSnapshot()
+        return rollback(run, expected.keys.toList(), expected, parts)
+    }
+
     internal fun redoDiffs(sessionId: String, runId: String): List<RollbackDiffData> =
         redoBySession[sessionId]?.takeIf { it.run.id == runId }?.files?.map { (path, file) -> file.diff(path) }.orEmpty()
 
@@ -207,7 +214,10 @@ class RollbackService(private val project: Project) {
                           redo.copy(files = redo.files - paths.toSet(), baseline = redo.baseline - paths.toSet())))) {
                     return@withContext RollbackResult.Failure("Redo interrupted. Check the selected files before retrying.")
                 }
-                redo.run.changes.putAll(applied)
+                for ((path, change) in applied) {
+                    val retained = redo.run.changes[path]
+                    redo.run.changes[path] = if (retained == null) change else change.copy(beforeText = retained.beforeText)
+                }
                 snapshotsByRunId[runId] = redo.run
                 latestSnapshotRunIdBySession.putIfAbsent(sessionId, runId)
                 complete = true
@@ -225,7 +235,8 @@ class RollbackService(private val project: Project) {
     private suspend fun rollback(
         run: Run,
         paths: List<String>,
-        expected: Map<String, RollbackDiffData>? = null
+        expected: Map<String, RollbackDiffData>? = null,
+        parts: Map<String, Set<Int>> = emptyMap()
     ): RollbackResult = withContext(Dispatchers.IO) {
         fun permitted(value: String): Boolean = runCatching {
             if (!com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) return@runCatching false
@@ -246,6 +257,13 @@ class RollbackService(private val project: Project) {
         if (changes.isEmpty()) return@withContext noSnapshot()
         if (expected != null && changes.any { (path, change) -> change.diff(path) != expected[path] }) {
             return@withContext RollbackResult.Failure("The selection changed. Open the preview again.")
+        }
+        val restores = changes.mapValues { (path, change) ->
+            val indexes = parts[path] ?: return@mapValues change
+            if (change.beforeText == null || change.interrupted || change.localChanges) return@withContext conflict(path)
+            val target = ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerpt.restore(change.diff(path), indexes)
+                ?: return@withContext conflict(path)
+            change.copy(beforeText = target)
         }
         val access = ProjectFileAccess(project.basePath)
         val files = paths.associateWith { value ->
@@ -275,12 +293,13 @@ class RollbackService(private val project: Project) {
                         break
                     }
                     val restored = runCatching {
-                        if (change.beforeText == null) {
+                        val target = restores.getValue(path).beforeText
+                        if (target == null) {
                             file.delete(this)
                         } else {
                             val manager = FileDocumentManager.getInstance()
                             val document = requireNotNull(manager.getDocument(file))
-                            document.setText(change.beforeText)
+                            document.setText(target)
                             manager.saveDocument(document)
                         }
                     }.isSuccess
@@ -288,7 +307,20 @@ class RollbackService(private val project: Project) {
                         result = RollbackResult.Failure("Could not undo changes to $path")
                         break
                     }
-                    run.changes.remove(path, change)
+                    val restoredText = restores.getValue(path).beforeText
+                    if (restoredText != null && restoredText != change.beforeText) {
+                        val current = runCatching {
+                            access.revision(file.toNioPath(), requireNotNull(change.applied).charset).also {
+                                check(FileDocumentManager.getInstance().getDocument(file)?.text == restoredText)
+                            }
+                        }.getOrNull()
+                        run.changes.replace(path, change, change.copy(afterText = restoredText, applied = current,
+                            interrupted = current == null))
+                        if (current == null) {
+                            result = conflict(path)
+                            break
+                        }
+                    } else run.changes.remove(path, change)
                 }
             }
             redoBySession.remove(run.sessionId)
@@ -298,7 +330,7 @@ class RollbackService(private val project: Project) {
                         access.revision(files.getValue(path).toNioPath(), requireNotNull(change.applied).charset)
                     }
                 }.getOrNull()
-                if (revisions != null) redoBySession[run.sessionId] = Redo(run, changes, revisions)
+                if (revisions != null) redoBySession[run.sessionId] = Redo(run, restores, revisions)
             }
             if (run.changes.isEmpty()) {
                 snapshotsByRunId.remove(run.id, run)

@@ -148,11 +148,14 @@ class AgentEventHandler(
     internal val unfinishedReviews: List<String> get() = unfinished.toList()
     internal val unfinishedReview: String? get() = unfinished.lastOrNull()
 
+    internal val childTasks get() = subagentRunView?.model()
+    internal val awaitingReview get() = currentQuestion != null || currentApproval != null
+    private var lastCoverage: String? = null
     internal fun runSummary() = activity.summary(when {
         currentQuestion != null -> "Question"
         currentApproval != null -> "Approval"
         else -> null
-    }, lastReportedPromptTokens)
+    }, lastReportedPromptTokens) + (lastCoverage?.let { "  |  $it" } ?: "")
 
     private var closed = false
 
@@ -171,6 +174,7 @@ class AgentEventHandler(
     }
 
     fun resetForNewSubmission() {
+        lastCoverage = null
         activity.begin()
         unfinished.clear()
         finishThinking()
@@ -212,7 +216,8 @@ class AgentEventHandler(
         if (loadingTextBeforeRetry != null) {
             loadingTextBeforeRetry = text
         }
-        onShowLoading(text, restart)
+        val coverage = lastCoverage?.takeIf { text == CodeGPTBundle.get("toolwindow.agent.waitingForModel") }
+        onShowLoading(if (coverage == null) text else "$text  |  $coverage", restart)
     }
 
     private fun showRetryLoading(text: String) {
@@ -673,6 +678,9 @@ class AgentEventHandler(
         activity.result(id)
         val uiResult = ToolSpecs.coerceResultForUi(toolName, result)
         runInEdt {
+            if (uiResult is ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Result) {
+                lastCoverage = "Scan " + uiResult.coverage.name.lowercase() + " / " + uiResult.matches.size + " returned"
+            }
             if (id != null && (toolName == "Task" || uiResult is TaskTool.Result)) {
                 if (uiResult is TaskTool.Result && uiResult.incomplete && !uiResult.stopped) {
                     if (unfinished.size >= 8) unfinished.removeFirst()
@@ -1097,6 +1105,8 @@ class AgentEventHandler(
         private val vm: AgentRunViewModel,
         private val view: AgentRunDslPanel,
     ) {
+        internal fun model() = vm
+
         fun addEntry(entry: RunEntry) {
             vm.addEntry(entry)
             view.refresh()
