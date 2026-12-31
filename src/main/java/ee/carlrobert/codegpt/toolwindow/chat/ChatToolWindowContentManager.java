@@ -66,6 +66,8 @@ public final class ChatToolWindowContentManager {
   }
 
   public void displayConversation(@NotNull Conversation conversation) {
+    if (project.getBasePath() == null || !project.getBasePath().equals(conversation.getProjectPath())
+        || conversation.isArchived() || conversation.isTemporary()) return;
     displayChatTab();
     tryFindChatToolWindowPanel().ifPresent(chatPanel -> chatPanel.getChatTabbedPane()
         .tryFindTabTitle(conversation.getId())

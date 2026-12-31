@@ -9,31 +9,41 @@ import java.awt.BorderLayout
 import com.intellij.util.ui.JBUI
 import javax.swing.*
 
-object HistoryFolders {
-    private const val CATALOG = "intrapilot.history.categories"
+@com.intellij.openapi.components.Service(com.intellij.openapi.components.Service.Level.PROJECT)
+class HistoryFolders(project: com.intellij.openapi.project.Project) {
+    private val properties = PropertiesComponent.getInstance()
+    private val prefix = "intrapilot.history." + ee.carlrobert.codegpt.agent.context.contextDigest(
+        project.basePath ?: project.locationHash)
+    private val catalog = "$prefix.categories"
+    private val drafts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    companion object {
+        @JvmStatic fun forProject(project: com.intellij.openapi.project.Project): HistoryFolders =
+            project.getService(HistoryFolders::class.java)
+    }
 
     private fun valid(value: String) = value.length <= 40 &&
         value.none { it.isISOControl() || it == '<' || it == '>' }
 
-    private fun names() = PropertiesComponent.getInstance().getValue(CATALOG).orEmpty()
+    private fun names() = properties.getValue(catalog).orEmpty()
         .lines().filter { it.isNotBlank() && valid(it) }
 
     @Synchronized
     internal fun remember(values: Iterable<String>) {
         val before = names()
         val after = (before + values.filter { it.isNotBlank() && valid(it) }).distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
-        if (before != after) PropertiesComponent.getInstance().setValue(CATALOG, after.joinToString("\n"))
+        if (before != after) properties.setValue(catalog, after.joinToString("\n"))
     }
 
-    internal class Picker(private val reload: () -> Unit, newTab: (String) -> Unit) : JPanel(BorderLayout(4, 0)) {
-        private class Choice(val value: String?) {
-            override fun toString() = when (value) {
-                null -> CodeGPTBundle.get("ui.category.all")
-                "" -> CodeGPTBundle.get("ui.category.recent")
-                else -> value
-            }
+    private class Choice(val value: String?) {
+        override fun toString() = when (value) {
+            null -> CodeGPTBundle.get("ui.category.all")
+            "" -> CodeGPTBundle.get("ui.category.recent")
+            else -> value
         }
+    }
 
+    internal inner class Picker(private val reload: () -> Unit, newTab: (String) -> Unit) : JPanel(BorderLayout(4, 0)) {
         private val combo = JComboBox<Choice>().apply {
             accessibleContext.accessibleName = CodeGPTBundle.get("ui.category.title")
             minimumSize = java.awt.Dimension(50, preferredSize.height)
@@ -88,20 +98,42 @@ object HistoryFolders {
         }
     }
 
-    private fun key(id: String) = "intrapilot.history.folder.$id"
+    private fun key(id: String) = "$prefix.folder.$id"
 
-    fun label(id: String): String = PropertiesComponent.getInstance().getValue(key(id)).orEmpty()
+    internal fun rememberOwned(ids: Iterable<String>) {
+        val labels = ids.mapNotNull { id ->
+            val stored = properties.getValue(key(id))
+            if (stored != null) return@mapNotNull stored
+            val legacy = properties.getValue("intrapilot.history.folder.$id")
+                ?.takeIf { it.isNotBlank() && valid(it) } ?: return@mapNotNull null
+            synchronized(this) {
+                if (properties.getValue(key(id)) == null) properties.setValue(key(id), legacy)
+            }
+            label(id)
+        }
+        remember(labels)
+    }
+
+    fun label(id: String): String = if (id.startsWith("draft:")) drafts[id].orEmpty()
+        else properties.getValue(key(id)).orEmpty()
 
     fun title(id: String, text: String): String = label(id).let { if (it.isBlank()) text else "[$it] $text" }
 
-    @JvmStatic
-    fun clear(id: String) = PropertiesComponent.getInstance().unsetValue(key(id))
+    @Synchronized
+    fun clear(id: String) {
+        if (id.startsWith("draft:")) drafts.remove(id)
+        else if (properties.isValueSet("intrapilot.history.folder.$id")) properties.setValue(key(id), "")
+        else properties.unsetValue(key(id))
+    }
 
+    @Synchronized
     internal fun assign(id: String, input: String): Boolean {
         val value = input.trim()
         if (!valid(value)) return false
         if (value.isNotEmpty()) remember(listOf(value))
-        if (value.isEmpty()) clear(id) else PropertiesComponent.getInstance().setValue(key(id), value)
+        if (value.isEmpty()) clear(id)
+        else if (id.startsWith("draft:")) drafts[id] = value
+        else properties.setValue(key(id), value)
         return true
     }
 

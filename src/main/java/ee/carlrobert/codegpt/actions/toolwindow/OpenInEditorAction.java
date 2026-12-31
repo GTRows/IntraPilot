@@ -29,7 +29,7 @@ public class OpenInEditorAction extends AnAction {
   @Override
   public void update(@NotNull AnActionEvent event) {
     super.update(event);
-    var currentConversation = ConversationsState.getCurrentConversation();
+    var currentConversation = ConversationsState.getCurrentConversation(event.getProject());
     var isEnabled = currentConversation != null && !currentConversation.getMessages().isEmpty();
     event.getPresentation().setEnabled(isEnabled);
   }
@@ -38,7 +38,7 @@ public class OpenInEditorAction extends AnAction {
   public void actionPerformed(@NotNull AnActionEvent e) {
     try {
       var project = e.getProject();
-      var currentConversation = ConversationsState.getCurrentConversation();
+      var currentConversation = ConversationsState.getCurrentConversation(project);
       if (project != null && currentConversation != null) {
         var dateTimeStamp = currentConversation.getUpdatedOn()
             .format(DateTimeFormatter.ofPattern("yyyyMMddHHmm"));

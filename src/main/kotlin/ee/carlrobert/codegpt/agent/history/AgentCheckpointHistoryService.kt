@@ -37,6 +37,8 @@ import ai.koog.prompt.message.Message as PromptMessage
 @State(name = "IntraPilotAgentTabTitles", storages = [Storage(StoragePathMacros.CACHE_FILE)])
 class AgentCheckpointHistoryService(private val project: Project) : PersistentStateComponent<AgentCheckpointHistoryService.TabTitles> {
 
+    private val folders = HistoryFolders.forProject(project)
+
     class TabTitles {
         var automatic = linkedMapOf<String, String>()
         var manual = linkedMapOf<String, String>()
@@ -316,7 +318,7 @@ class AgentCheckpointHistoryService(private val project: Project) : PersistentSt
             setMarker(archivedRoot, agentId, false)
             setMarker(pinnedRoot, agentId, false)
             forgetTitle(agentId)
-            HistoryFolders.clear(agentId)
+            folders.clear(agentId)
         } finally {
             summaries.remove(agentId)
             deleting.remove(agentId)
@@ -475,7 +477,7 @@ class AgentCheckpointHistoryService(private val project: Project) : PersistentSt
             item.title.contains(normalized, ignoreCase = true) ||
                     item.preview.contains(normalized, ignoreCase = true) ||
                     item.searchText.contains(normalized, ignoreCase = true) ||
-                    HistoryFolders.label(item.agentId).contains(normalized, ignoreCase = true) ||
+                    folders.label(item.agentId).contains(normalized, ignoreCase = true) ||
                     item.agentId.contains(normalized, ignoreCase = true)
         }
     }

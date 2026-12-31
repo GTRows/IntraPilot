@@ -170,11 +170,11 @@ internal class OpenTitleSearch(private val project: Project, private val scope: 
             job = scope.launch(Dispatchers.IO) {
                 val result = try {
                     if (!stillOpen(project) || !selected.all(::stillOpen)) return@launch
-                    val chats = ConversationService.getInstance().sortedConversations
                     val rows = mutableListOf<Hit>()
                     for (owner in selected) {
                         ensureActive()
                         if (!stillOpen(project) || !stillOpen(owner)) return@launch
+                        val chats = ConversationService.getInstance().listForProject(owner, false)
                         OpenTitles.chat(requireNotNull(owner.basePath), fragment, chats).forEach { rows += Hit(owner, it) }
                         val history = owner.service<AgentCheckpointHistoryService>()
                         OpenTitles.agent(fragment, history.getState()) { id ->

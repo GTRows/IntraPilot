@@ -29,6 +29,7 @@ import javax.swing.*
 import javax.swing.event.DocumentEvent
 
 class AgentHistoryListPanel(
+    private val folders: HistoryFolders,
     private val defaultLimit: Int? = null
 ) : BorderLayoutPanel() {
 
@@ -45,7 +46,7 @@ class AgentHistoryListPanel(
         null
 
     internal var onNew: ((String) -> Unit)? = null
-    internal val categories = HistoryFolders.Picker(::reload) { onNew?.invoke(it) }
+    internal val categories = folders.Picker(::reload) { onNew?.invoke(it) }
     private val searchField = SearchTextField()
     private val statusLabel = JBLabel().apply {
         font = JBFont.small()
@@ -88,6 +89,30 @@ class AgentHistoryListPanel(
         setupUI()
         setupListeners()
         updateStatus()
+    }
+
+    internal fun reveal(row: AgentHistoryThreadSummary) {
+        val category = folders.label(row.agentId)
+        requestId++
+        isLoading = true
+        resetRequested = false
+        if (currentQuery.isNotEmpty() || categories.selected != category) {
+            listModel.clear()
+            currentTotal = 0
+        }
+        currentQuery = ""
+        searchField.text = ""
+        categories.refresh(category)
+        if ((0 until listModel.size()).none { listModel[it].agentId == row.agentId }) {
+            listModel.add(0, row)
+            currentTotal++
+        }
+        updateCenterView(false)
+        updateListViewportSize(listModel.size())
+        historyList.selectedIndex = 0
+        historyList.ensureIndexIsVisible(0)
+        isLoading = false
+        reload()
     }
 
     internal fun showInitialRows(rows: List<AgentHistoryThreadSummary>) {
@@ -223,20 +248,23 @@ class AgentHistoryListPanel(
     private fun showActions(anchor: JComponent, x: Int, y: Int, thread: AgentHistoryThreadSummary) {
         val menu = JPopupMenu()
         menu.add(JMenuItem(if (thread.pinned) "Unpin" else "Pin").apply {
+            isEnabled = thread.latest.checkpointId.isNotEmpty()
             addActionListener { onPin?.invoke(thread) }
         })
         menu.add(JMenuItem(CodeGPTBundle.get("ui.category.move"), PilotIcon.FOLDER).apply {
             addActionListener {
-                if (HistoryFolders.choose(anchor, thread.agentId)) {
+                if (folders.choose(anchor, thread.agentId)) {
                     categories.refresh()
                     reload()
                 }
             }
         })
         menu.add(JMenuItem("Archive").apply {
+            isEnabled = thread.latest.checkpointId.isNotEmpty()
             addActionListener { onArchive?.invoke(thread) }
         })
         menu.add(JMenuItem("Delete Permanently").apply {
+            isEnabled = thread.latest.checkpointId.isNotEmpty()
             addActionListener { onDelete?.invoke(thread) }
         })
         menu.show(anchor, x, y)
@@ -321,7 +349,7 @@ class AgentHistoryListPanel(
         if (selected != null) {
             val idx = (0 until listModel.size()).firstOrNull {
                 val item = listModel.getElementAt(it)
-                item.latest.agentId == selected.agentId && item.latest.checkpointId == selected.checkpointId
+                item.latest.agentId == selected.agentId
             }
             if (idx != null) {
                 historyList.selectedIndex = idx
@@ -394,7 +422,7 @@ class AgentHistoryListPanel(
         return if (bounds.contains(e.point)) index else -1
     }
 
-    private class AgentHistoryCellRenderer : JPanel(BorderLayout()),
+    private inner class AgentHistoryCellRenderer : JPanel(BorderLayout()),
         ListCellRenderer<AgentHistoryThreadSummary> {
 
         private val titleLabel = JBLabel().apply {
@@ -440,9 +468,9 @@ class AgentHistoryListPanel(
             cellHasFocus: Boolean
         ): Component {
             titleLabel.text =
-                ellipsize(HistoryFolders.title(value.agentId, value.title.ifBlank { "Recovered ${value.agentId.take(8)}" }), 44)
+                ellipsize(folders.title(value.agentId, value.title.ifBlank { "Recovered ${value.agentId.take(8)}" }), 44)
             previewLabel.text = ellipsize(
-                value.preview.ifBlank { "No assistant response in checkpoint" },
+                if (value.latest.checkpointId.isEmpty()) "" else value.preview.ifBlank { "No assistant response in checkpoint" },
                 56
             )
             metaLabel.text = formatTimestamp(value.latestCreatedAt.toString())

@@ -813,7 +813,7 @@ class InlineEditInlay(private var editor: Editor) : Disposable {
         return tags
             .filter { it.selected && it is HistoryTagDetails }
             .map { (it as HistoryTagDetails).conversationId }
-            .mapNotNull { ConversationTagProcessor.getConversation(it) }
+            .mapNotNull { ConversationTagProcessor.getConversation(project, it) }
             .distinct()
     }
 

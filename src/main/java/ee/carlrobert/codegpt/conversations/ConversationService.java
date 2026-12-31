@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 @Service
 public final class ConversationService {
@@ -45,6 +46,38 @@ public final class ConversationService {
         .sorted(Comparator.comparing(Conversation::isPinned).reversed()
             .thenComparing(Conversation::getUpdatedOn, Comparator.reverseOrder()))
         .toList();
+  }
+
+  public synchronized List<Conversation> listForProject(@NotNull Project project, boolean archived) {
+    var path = project.getBasePath();
+    if (path == null) return List.of();
+    return conversationState.conversations.reversed().stream()
+        .filter(item -> path.equals(item.getProjectPath()) && !item.isTemporary() && item.isArchived() == archived)
+        .sorted(Comparator.comparing(Conversation::isPinned).reversed()
+            .thenComparing(Conversation::getUpdatedOn, Comparator.reverseOrder()))
+        .toList();
+  }
+
+  public synchronized @Nullable Conversation findForProject(@NotNull Project project, @NotNull UUID id) {
+    var path = project.getBasePath();
+    if (path == null) return null;
+    return conversationState.conversations.stream()
+        .filter(item -> id.equals(item.getId()) && path.equals(item.getProjectPath())
+            && !item.isArchived() && !item.isTemporary())
+        .findFirst().orElse(null);
+  }
+
+  public synchronized void clearProject(@NotNull Project project) {
+    var path = project.getBasePath();
+    if (path == null) return;
+    var folders = ee.carlrobert.codegpt.toolwindow.history.HistoryFolders.forProject(project);
+    conversationState.conversations.removeIf(item -> {
+      if (!path.equals(item.getProjectPath())) return false;
+      conversationState.rememberDeletion(item.getId());
+      folders.clear(item.getId().toString());
+      clearCurrentIfMatches(item.getId());
+      return true;
+    });
   }
 
   public Conversation createConversation() {
@@ -194,7 +227,6 @@ public final class ConversationService {
   public synchronized void deleteConversation(Conversation conversation) {
     var id = conversation.getId();
     conversationState.rememberDeletion(id);
-    ee.carlrobert.codegpt.toolwindow.history.HistoryFolders.clear(id.toString());
     conversationState.conversations.removeIf(item -> item.getId().equals(id));
     clearCurrentIfMatches(id);
   }
@@ -235,9 +267,16 @@ public final class ConversationService {
   }
 
   private Optional<Conversation> tryGetNextOrPreviousConversation(boolean isPrevious) {
-    var currentConversation = ConversationsState.getCurrentConversation();
+    return adjacent(ConversationsState.getCurrentConversation(), getSortedConversations(), isPrevious);
+  }
+
+  public Optional<Conversation> adjacent(Project project, boolean previous) {
+    return adjacent(ConversationsState.getCurrentConversation(project), listForProject(project, false), previous);
+  }
+
+  private Optional<Conversation> adjacent(Conversation currentConversation,
+      List<Conversation> sortedConversations, boolean isPrevious) {
     if (currentConversation != null) {
-      var sortedConversations = getSortedConversations();
       for (int i = 0; i < sortedConversations.size(); i++) {
         var conversation = sortedConversations.get(i);
         if (conversation != null && conversation.getId().equals(currentConversation.getId())) {

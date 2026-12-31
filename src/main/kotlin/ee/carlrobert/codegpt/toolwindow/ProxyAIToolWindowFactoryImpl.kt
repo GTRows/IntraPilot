@@ -44,7 +44,7 @@ internal object ProxyAIToolWindowFactoryImpl {
             Disposer.register(toolWindow.disposable, it)
         }
         val chatToolWindowPanel = ChatToolWindowPanel(project, toolWindow.disposable)
-        val chatHistoryToolWindow = ChatHistoryToolWindow(project)
+        val chatHistoryToolWindow = ChatHistoryToolWindow(project, chatToolWindowPanel.chatTabbedPane)
         val chatHistoryPanel = chatHistoryToolWindow.getContent()
 
         addContent(toolWindow, agentToolWindowPanel, CodeGPTBundle.get("settings.navigation.agent"), PilotIcon.AGENT)

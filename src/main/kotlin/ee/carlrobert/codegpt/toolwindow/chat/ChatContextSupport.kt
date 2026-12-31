@@ -12,7 +12,6 @@ import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor
 import ee.carlrobert.codegpt.ui.textarea.header.tag.*
-import java.util.*
 
 object ChatContextSupport {
 
@@ -23,11 +22,6 @@ object ChatContextSupport {
         val referencedFiles = getReferencedFiles(project, appliedTags)
         if (referencedFiles.isNotEmpty()) {
             messageBuilder.withReferencedFiles(referencedFiles)
-        }
-
-        val conversationHistoryIds = getConversationHistoryIds(appliedTags)
-        if (conversationHistoryIds.isNotEmpty()) {
-            messageBuilder.withConversationHistoryIds(conversationHistoryIds)
         }
 
         CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project)?.let(messageBuilder::withImage)
@@ -56,17 +50,10 @@ object ChatContextSupport {
     }
 
     @JvmStatic
-    fun getHistory(tags: List<TagDetails>): List<Conversation> {
-        return tags.mapNotNull { tag ->
-            (tag as? HistoryTagDetails)?.conversationId?.let(ConversationTagProcessor.Companion::getConversation)
-        }.distinct()
-    }
-
-    private fun getConversationHistoryIds(tags: List<TagDetails>): List<UUID> {
-        return tags.mapNotNull { tag ->
-            (tag as? HistoryTagDetails)?.conversationId
-        }
-    }
+    fun getHistory(project: Project, tags: List<TagDetails>): List<Conversation> =
+        tags.filterIsInstance<HistoryTagDetails>().filter { it.selected }
+            .mapNotNull { ConversationTagProcessor.getConversation(project, it.conversationId) }
+            .distinctBy { it.id }
 
     private fun appendVisibleFiles(
         project: Project,

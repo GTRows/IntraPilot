@@ -45,7 +45,7 @@ class ArchivedConversationsConfigurable(private val project: Project) : Configur
         var loadJob: Job? = null
 
         fun load() {
-            val chatEntries = chats.archivedConversations.map { chat ->
+            val chatEntries = chats.listForProject(project, true).map { chat ->
                 val title = chat.title?.takeIf(String::isNotBlank)
                     ?: chat.messages.firstOrNull()?.prompt?.take(80)
                     ?: CodeGPTBundle.get("ui.history.untitled")
@@ -53,6 +53,7 @@ class ArchivedConversationsConfigurable(private val project: Project) : Configur
                     CodeGPTBundle.get("ui.history.chatEntry", title),
                     restore = { chats.setArchived(chat, false) },
                     delete = {
+                        HistoryFolders.forProject(project).clear(chat.id.toString())
                         chats.deleteConversation(chat)
                         ChatToolWindowContentManager.closeConversationInOpenProjects(chat.id)
                     }

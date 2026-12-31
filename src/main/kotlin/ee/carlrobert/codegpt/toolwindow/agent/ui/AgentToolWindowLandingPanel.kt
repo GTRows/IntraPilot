@@ -37,6 +37,7 @@ import ee.carlrobert.codegpt.settings.service.ServiceType
 import ee.carlrobert.codegpt.settings.skills.SkillDescriptor
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.tokens.TokenComputationService
+import ee.carlrobert.codegpt.toolwindow.agent.AgentHistoryListener
 import ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager
 import ee.carlrobert.codegpt.toolwindow.agent.AgentTabTitleNotifier
 import ee.carlrobert.codegpt.toolwindow.agent.history.AgentHistoryListPanel
@@ -58,7 +59,8 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
     internal var onNavigate: () -> Unit = {}
     private val historyService = project.service<AgentCheckpointHistoryService>()
-    private val historyListPanel = AgentHistoryListPanel(defaultLimit = 5)
+    private val folders = HistoryFolders.forProject(project)
+    private val historyListPanel = AgentHistoryListPanel(folders, defaultLimit = 5)
     private val backgroundScope = DisposableCoroutineScope(Dispatchers.IO)
     private var historySnapshot: List<AgentHistoryThreadSummary>? = null
     private val pendingHistoryUpdates = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -80,9 +82,20 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         isOpaque = false
         historyListPanel.onNew = { category ->
             onNavigate()
-            project.service<AgentToolWindowContentManager>().createNewAgentTab().getAgentSession().initialCategory = category
+            project.service<AgentToolWindowContentManager>().createNewAgentTab(category = category)
         }
-        historyListPanel.onOpen = { thread -> openCheckpointThread(thread); onNavigate() }
+        project.messageBus.connect(this).subscribe(AgentHistoryListener.TOPIC, AgentHistoryListener { created ->
+            if (!disposed) {
+                historyRevision++
+                if (created == null) loadHistory()
+                else historyListPanel.reveal(created)
+            }
+        })
+        historyListPanel.onOpen = { thread ->
+            if (thread.latest.checkpointId.isEmpty()) project.service<AgentToolWindowContentManager>().focusPending(thread.agentId)
+            else openCheckpointThread(thread)
+            onNavigate()
+        }
         historyListPanel.onPin = { thread ->
             updateHistory(thread.agentId) { historyService.setPinned(thread.agentId, !thread.pinned) }
         }
@@ -299,12 +312,23 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
         val snapshot = historySnapshot
         val category = historyListPanel.categories.selected
         val revision = historyRevision
+        val pending = project.service<AgentToolWindowContentManager>().pendingHistory()
+        fun visible(saved: List<AgentHistoryThreadSummary>): List<AgentHistoryThreadSummary> {
+            val combined = if (pending.isEmpty()) saved else {
+                val ids = saved.mapTo(hashSetOf()) { it.agentId }
+                pending.filterNot { it.agentId in ids } + saved
+            }
+            return if (category == null) combined else combined.filter { folders.label(it.agentId) == category }
+        }
+        if (offset == 0 && query.isEmpty() && pending.isNotEmpty()) {
+            historyListPanel.showInitialRows(visible(emptyList()).take(limit))
+        }
         backgroundScope.launch {
             val rows = try {
                 snapshot ?: historyService.listThreads(onFirstRows = if (query.isEmpty() && offset == 0) { initial ->
                     runInEdt {
                         if (!disposed && !project.isDisposed && revision == historyRevision) {
-                            historyListPanel.showInitialRows(initial.filter { category == null || HistoryFolders.label(it.agentId) == category })
+                            historyListPanel.showInitialRows(visible(initial).take(limit))
                         }
                     }
                 } else null)
@@ -315,9 +339,8 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
                 null
             }
             val page = rows?.let { threads ->
-                if (snapshot == null) HistoryFolders.remember(threads.map { HistoryFolders.label(it.agentId) })
-                val matching = if (category == null) threads else threads.filter { HistoryFolders.label(it.agentId) == category }
-                historyService.page(matching, query, offset, limit)
+                if (snapshot == null) folders.rememberOwned(threads.map { it.agentId })
+                historyService.page(visible(threads), query, offset, limit)
             }
             runInEdt {
                 if (disposed || project.isDisposed) return@runInEdt

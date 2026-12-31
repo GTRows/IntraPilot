@@ -22,6 +22,7 @@ import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.ConversationService
 import ee.carlrobert.codegpt.conversations.ConversationsState
 import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowContentManager
+import ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabbedPane
 import ee.carlrobert.codegpt.util.ProjectPathUtils
 import javax.swing.JOptionPane
 import javax.swing.JPanel
@@ -30,7 +31,10 @@ import javax.swing.Timer
 import javax.swing.event.DocumentEvent
 import com.intellij.util.concurrency.AppExecutorUtil
 
-class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() {
+class ChatHistoryToolWindow(
+    private val project: Project,
+    private val tabs: ChatToolWindowTabbedPane
+) : BorderLayoutPanel() {
 
     companion object {
         private val KEY: Key<Boolean> = Key.create("SELECTED_STATE")
@@ -39,16 +43,16 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     private val conversationService = ConversationService.getInstance()
-    private val chatHistoryListPanel = ChatHistoryListPanel()
-    private val categories = HistoryFolders.Picker(::sortAndFilterConversations) { category ->
+    private val folders = HistoryFolders.forProject(project)
+    private val chatHistoryListPanel = ChatHistoryListPanel(folders)
+    private val categories = folders.Picker(::sortAndFilterConversations) { category ->
         val tab = project.getService(ChatToolWindowContentManager::class.java).createNewTabPanel()
-        if (category.isNotEmpty()) HistoryFolders.assign(tab.conversation.id.toString(), category)
+        if (category.isNotEmpty()) folders.assign(tab.conversation.id.toString(), category)
     }
     private val searchField = SearchTextField()
     private var allConversations = listOf<Conversation>()
     private var displayed = listOf<Conversation>()
     private var sortOption = SortOption.UPDATED_DATE_DESC
-    private var projectFilter: ProjectFilterState = ProjectFilterState.AllProjects
     private val statusLabel = JBLabel().apply {
         font = JBFont.small()
         foreground = UIUtil.getContextHelpForeground()
@@ -58,14 +62,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     private var revision = 0L
     private var needsLoad = true
     private var filtering = false
-    private var projectInfoCache: Map<String, ProjectInfo> = emptyMap()
-
-    data class ProjectInfo(
-        val path: String,
-        val name: String,
-        val conversationCount: Int
-    )
-
     enum class SortOption(val propertyKey: String) {
         UPDATED_DATE_DESC("conversation.sortOption.recentlyUpdated"),
         UPDATED_DATE_ASC("conversation.sortOption.oldestFirst"),
@@ -76,32 +72,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
         val displayName: String
             get() = CodeGPTBundle.get(propertyKey)
-    }
-
-    sealed class ProjectFilterState {
-        object AllProjects : ProjectFilterState()
-        object CurrentProjectOnly : ProjectFilterState()
-        data class SelectedProjects(val projectPaths: Set<String>) : ProjectFilterState()
-
-        fun matches(conversationProjectPath: String?, currentProjectPath: String?): Boolean {
-            return when (this) {
-                is AllProjects -> true
-                is CurrentProjectOnly -> conversationProjectPath == currentProjectPath
-                is SelectedProjects -> projectPaths.contains(conversationProjectPath)
-            }
-        }
-
-        fun getDisplayText(): String {
-            return when (this) {
-                is AllProjects -> CodeGPTBundle.get("ui.history.allProjects")
-                is CurrentProjectOnly -> CodeGPTBundle.get("ui.history.currentProjectOnly")
-                is SelectedProjects -> when (projectPaths.size) {
-                    0 -> CodeGPTBundle.get("ui.history.noProjects")
-                    1 -> "1 Project Selected"
-                    else -> "${projectPaths.size} Projects Selected"
-                }
-            }
-        }
     }
 
     init {
@@ -116,7 +86,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                 sortAndFilterConversations()
             }
             setOnConversationSelected { conversation ->
-                ConversationsState.getInstance().setCurrentConversation(conversation)
+                if (conversation != null) ConversationsState.getInstance().setCurrentConversation(conversation)
             }
 
             setOnConversationDoubleClicked { conversation ->
@@ -240,105 +210,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         return sortAction
     }
 
-    private fun createProjectFilterAction(): AnAction {
-        return object : AnAction(
-            projectFilter.getDisplayText(),
-            CodeGPTBundle.get("ui.history.filterConversationsByProject"),
-            AllIcons.General.Filter
-        ) {
-            override fun actionPerformed(e: AnActionEvent) {
-                val actionGroup = DefaultActionGroup().apply {
-                    add(object : BaseFilterAction(CodeGPTBundle.get("ui.history.allProjects"), null, AllIcons.General.Filter) {
-                        override fun actionPerformed(e: AnActionEvent) {
-                            projectFilter = ProjectFilterState.AllProjects
-                            sortAndFilterConversations()
-                        }
-
-                        override fun isSelected(): Boolean {
-                            return projectFilter is ProjectFilterState.AllProjects
-                        }
-                    })
-
-                    add(object : BaseFilterAction(CodeGPTBundle.get("ui.history.currentProjectOnly"), null, null) {
-                        override fun actionPerformed(e: AnActionEvent) {
-                            projectFilter = ProjectFilterState.CurrentProjectOnly
-                            sortAndFilterConversations()
-                        }
-
-                        override fun isSelected(): Boolean {
-                            return projectFilter is ProjectFilterState.CurrentProjectOnly
-                        }
-                    })
-
-                    addSeparator(CodeGPTBundle.get("ui.history.availableProjects"))
-
-                    val projects = getProjectsWithConversations()
-                    if (projects.isNotEmpty()) {
-                        projects.forEach { projectInfo ->
-                            val displayName =
-                                "${projectInfo.name} (${projectInfo.conversationCount})"
-                            val isCurrentProject = projectInfo.path == project.basePath
-                            val icon = if (isCurrentProject) AllIcons.Nodes.HomeFolder else null
-
-                            add(object : BaseFilterAction(displayName, projectInfo.path, icon) {
-                                override fun actionPerformed(e: AnActionEvent) {
-                                    projectFilter =
-                                        ProjectFilterState.SelectedProjects(setOf(projectInfo.path))
-                                    sortAndFilterConversations()
-                                }
-
-                                override fun isSelected(): Boolean {
-                                    return when (val filter = projectFilter) {
-                                        is ProjectFilterState.SelectedProjects -> filter.projectPaths.contains(
-                                            projectInfo.path
-                                        )
-                                        is ProjectFilterState.CurrentProjectOnly -> isCurrentProject
-                                        else -> false
-                                    }
-                                }
-                            })
-                        }
-                    } else {
-                        add(object : AnAction(CodeGPTBundle.get("ui.history.noProjectsWithConversations"), null, null) {
-                            override fun actionPerformed(e: AnActionEvent) {}
-                            override fun update(e: AnActionEvent) {
-                                e.presentation.isEnabled = false
-                            }
-
-                            override fun getActionUpdateThread(): ActionUpdateThread {
-                                return ActionUpdateThread.BGT
-                            }
-                        })
-                    }
-                }
-
-                val popup = JBPopupFactory.getInstance()
-                    .createActionGroupPopup(
-                        CodeGPTBundle.get("ui.history.filterByProject"),
-                        actionGroup,
-                        e.dataContext,
-                        JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
-                        true
-                    )
-
-                val component = e.inputEvent?.component
-                if (component != null) {
-                    popup.showUnderneathOf(component)
-                } else {
-                    popup.showInBestPositionFor(e.dataContext)
-                }
-            }
-
-            override fun update(e: AnActionEvent) {
-                e.presentation.text = projectFilter.getDisplayText()
-            }
-
-            override fun getActionUpdateThread(): ActionUpdateThread {
-                return ActionUpdateThread.BGT
-            }
-        }
-    }
-
     private fun setupListeners() {
         var searchTimer: Timer? = null
         searchField.addDocumentListener(object : DocumentAdapter() {
@@ -374,8 +245,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                 }
             })
             add(createSortAction())
-            add(createProjectFilterAction())
-            addSeparator()
         }
 
         val toolbar = ActionManager.getInstance()
@@ -386,7 +255,18 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         return panel
     }
 
+    private var lastDraft: java.util.UUID? = null
+
     fun refresh() {
+        val draft = tabs.tryFindActiveTabPanel().orElse(null)?.conversation?.takeIf {
+            !it.isTemporary && !it.isArchived && it.messages.isEmpty() && project.basePath != null &&
+                it.projectPath == project.basePath
+        }
+        if (draft != null && draft.id != lastDraft) {
+            categories.refresh(folders.label(draft.id.toString()))
+            searchField.text = ""
+        }
+        lastDraft = draft?.id
         needsLoad = true
         sortAndFilterConversations()
     }
@@ -396,27 +276,31 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         val request = ++revision
         val search = searchField.text.trim()
         val category = categories.selected
-        val filter = projectFilter
         val order = sortOption
-        val path = project.basePath
         val load = needsLoad
         val snapshot = allConversations
+        val openIds = if (load) tabs.activeTabMapping.values.map { it.conversation.id }.toSet() else emptySet()
+        val reveal = lastDraft
         AppExecutorUtil.getAppExecutorService().execute {
             if (project.isDisposed || request != revision) return@execute
-            val rows = if (load) conversationService.sortedConversations.filter {
-                it.messages.isNotEmpty() && !(it.messages.size == 1 && it.messages[0].response.isNullOrBlank())
+            val rows = if (load) conversationService.listForProject(project, false).filter {
+                it.messages.isNotEmpty() || it.id in openIds
             } else snapshot
-            val projects = if (load) discoverProjects(rows) else null
-            if (load) HistoryFolders.remember(rows.map { HistoryFolders.label(it.id.toString()) })
+            if (load) folders.rememberOwned(rows.map { it.id.toString() })
             val matching = rows.filter {
                 if (project.isDisposed || request != revision) return@execute
-                (category == null || HistoryFolders.label(it.id.toString()) == category) &&
-                    filter.matches(it.projectPath, path) && (search.isEmpty() || matchesSearchText(it, search))
+                (category == null || folders.label(it.id.toString()) == category) &&
+                    (search.isEmpty() || matchesSearchText(it, search))
             }
-            val result = applySorting(matching, order).sortedByDescending { it.isPinned }
+            val result = applySorting(matching, order).sortedByDescending {
+                when {
+                    it.id == reveal && it.messages.isEmpty() -> 2
+                    it.isPinned -> 1
+                    else -> 0
+                }
+            }
             SwingUtilities.invokeLater {
                 if (project.isDisposed || request != revision) return@invokeLater
-                if (projects != null) projectInfoCache = projects
                 if (load) categories.refresh()
                 allConversations = rows
                 needsLoad = false
@@ -425,6 +309,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
                 chatHistoryListPanel.setConversations(result)
                 statusLabel.text = createStatusMessage(result)
                 updateSelectedConversation(result)
+                if (load && reveal != null) chatHistoryListPanel.scrollToSelected()
             }
         }
     }
@@ -452,7 +337,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     private fun matchesSearchText(conversation: Conversation, searchText: String): Boolean {
-        if (HistoryFolders.label(conversation.id.toString()).contains(searchText, ignoreCase = true)) return true
+        if (folders.label(conversation.id.toString()).contains(searchText, ignoreCase = true)) return true
         if (conversation.title?.contains(searchText, ignoreCase = true) == true) return true
         val name = conversation.projectPath?.let { ProjectPathUtils.extractProjectName(it) }
         if (name?.contains(searchText, ignoreCase = true) == true) return true
@@ -462,25 +347,10 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
         }
     }
 
-    private fun discoverProjects(conversations: List<Conversation>): Map<String, ProjectInfo> =
-        conversations.mapNotNull { it.projectPath }.groupingBy { it }.eachCount().mapValues { (path, count) ->
-            ProjectInfo(path, ProjectPathUtils.extractProjectName(path) ?: path, count)
-        }
-
-    private fun getProjectsWithConversations(): List<ProjectInfo> {
-        return projectInfoCache.values.sortedByDescending { it.conversationCount }
-    }
-
     private fun removeConversation(conversation: Conversation) {
         revision++
         allConversations = allConversations.filterNot { it.id == conversation.id }
         displayed = displayed.filterNot { it.id == conversation.id }
-        conversation.projectPath?.let { path ->
-            projectInfoCache[path]?.let { info ->
-                projectInfoCache = if (info.conversationCount <= 1) projectInfoCache - path
-                else projectInfoCache + (path to info.copy(conversationCount = info.conversationCount - 1))
-            }
-        }
         chatHistoryListPanel.removeConversation(conversation.id)
         statusLabel.text = createStatusMessage(displayed)
         if (filtering) sortAndFilterConversations()
@@ -492,20 +362,6 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
             append(getConversationCountMessage(conversations, searchText))
             append(" • ")
             append(CodeGPTBundle.get("conversation.status.sortedBy", sortOption.displayName))
-
-            when (projectFilter) {
-                is ProjectFilterState.CurrentProjectOnly -> {
-                    append(" • ")
-                    append(CodeGPTBundle.get("ui.history.currentProjectStatus"))
-                }
-
-                is ProjectFilterState.SelectedProjects -> {
-                    append(" • ")
-                    append(projectFilter.getDisplayText())
-                }
-
-                else -> {}
-            }
         }
     }
 
@@ -529,7 +385,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
     }
 
     private fun updateSelectedConversation(conversations: List<Conversation>) {
-        ConversationsState.getCurrentConversation()?.let { current ->
+        ConversationsState.getCurrentConversation(project)?.let { current ->
             conversations.find { it.id == current.id }?.let { conversation ->
                 chatHistoryListPanel.setSelectedConversation(conversation)
             }
@@ -547,6 +403,7 @@ class ChatHistoryToolWindow(private val project: Project) : BorderLayoutPanel() 
 
         if (result == JOptionPane.YES_OPTION) {
             conversationService.deleteConversation(conversation)
+            folders.clear(conversation.id.toString())
             ChatToolWindowContentManager.closeConversationInOpenProjects(conversation.id)
             removeConversation(conversation)
         }

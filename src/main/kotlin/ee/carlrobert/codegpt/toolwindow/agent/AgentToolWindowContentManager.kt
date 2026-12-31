@@ -15,14 +15,27 @@ import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
+import ee.carlrobert.codegpt.agent.history.ThreadStatus
+import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
+import com.intellij.util.messages.Topic
+import kotlin.time.Instant
 import ee.carlrobert.codegpt.conversations.Conversation
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import ai.koog.prompt.message.Message as PromptMessage
 
+internal fun interface AgentHistoryListener {
+    fun changed(created: AgentHistoryThreadSummary?)
+
+    companion object {
+        val TOPIC = Topic.create("Agent history", AgentHistoryListener::class.java)
+    }
+}
+
 @Service(Service.Level.PROJECT)
 class AgentToolWindowContentManager(private val project: Project) : Disposable {
 
+    private val folders = HistoryFolders.forProject(project)
     private val activeSessions = ConcurrentHashMap<String, AgentSession>()
     private val tabPanels = mutableMapOf<String, AgentToolWindowTabPanel>()
     private val autoApprovedSessions = mutableSetOf<String>()
@@ -45,7 +58,11 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     @JvmOverloads
     fun createNewAgentTab(select: Boolean = true, temporary: Boolean = false): AgentToolWindowTabPanel {
         val conversation = Conversation().apply { isTemporary = temporary }
-        val session = AgentSession(UUID.randomUUID().toString(), conversation)
+        return createNewAgentTab(AgentSession(UUID.randomUUID().toString(), conversation), select)
+    }
+
+    internal fun createNewAgentTab(category: String, select: Boolean = true): AgentToolWindowTabPanel {
+        val session = AgentSession(UUID.randomUUID().toString(), Conversation()).apply { initialCategory = category }
         return createNewAgentTab(session, select)
     }
 
@@ -58,6 +75,7 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         activeSessions[session.sessionId] = session
         tabPanels[session.sessionId] = next
         tabbedPane.replaceEditedTab(old, next)
+        historyChanged()
         return next
     }
 
@@ -74,7 +92,36 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         activeSessions[session.sessionId] = session
         tabPanels[session.sessionId] = tabPanel
         tabbedPane.addNewTab(tabPanel, select)
+        if (!session.conversation.isTemporary && session.agentId == null) {
+            folders.assign("draft:" + session.sessionId, session.initialCategory)
+            historyChanged(session.takeIf { select })
+        }
         return tabPanel
+    }
+
+    private fun pendingRow(session: AgentSession): AgentHistoryThreadSummary? {
+        if (session.conversation.isTemporary || session.resumeCheckpointRef != null) return null
+        val id = session.agentId ?: "draft:" + session.sessionId
+        return AgentHistoryThreadSummary(
+            id, CheckpointRef(id, ""), Instant.fromEpochMilliseconds(session.createdAt),
+            ThreadStatus.UNKNOWN, 0, session.displayName.ifBlank { CodeGPTBundle.get("conversation.defaultTitle") }, ""
+        )
+    }
+
+    internal fun pendingHistory() = tabPanels.values.toList().asReversed()
+        .mapNotNull { pendingRow(it.getAgentSession()) }
+
+    internal fun focusPending(id: String) {
+        val panel = if (id.startsWith("draft:")) tabPanels[id.removePrefix("draft:")] else findOpenTabByAgentId(id)
+        panel?.let(::focusTask)
+    }
+
+    private fun historyChanged(created: AgentSession? = null) {
+        runInEdt {
+            if (!project.isDisposed && (created == null || activeSessions[created.sessionId] === created)) {
+                project.messageBus.syncPublisher(AgentHistoryListener.TOPIC).changed(created?.let(::pendingRow))
+            }
+        }
     }
 
     fun openCheckpointConversation(
@@ -159,10 +206,12 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     }
 
     fun removeSession(sessionId: String) {
-        activeSessions.remove(sessionId)
+        val session = activeSessions.remove(sessionId)
+        folders.clear("draft:" + sessionId)
         tabPanels.remove(sessionId)
         autoApprovedSessions.remove(sessionId)
         project.service<AgentService>().removeSession(sessionId)
+        if (session != null && pendingRow(session) != null) historyChanged()
     }
 
     @Synchronized
@@ -182,11 +231,12 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         val firstRun = session.agentId == null
         session.agentId = agentId
         if (firstRun && agentId != null && !session.conversation.isTemporary) {
-            if (session.initialCategory.isNotEmpty()) {
-                ee.carlrobert.codegpt.toolwindow.history.HistoryFolders.assign(agentId, session.initialCategory)
-            }
+            val draft = "draft:" + sessionId
+            folders.assign(agentId, folders.label(draft))
+            folders.clear(draft)
             project.service<AgentCheckpointHistoryService>()
                 .rememberTitle(agentId, session.displayName, session.manuallyNamed)
+            historyChanged()
         }
     }
 
@@ -195,13 +245,16 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         session.displayName = title
         session.manuallyNamed = manual
         if (session.conversation.isTemporary) return
-        val id = session.agentId ?: return
-        project.service<AgentCheckpointHistoryService>().rememberTitle(id, title, manual)
+        session.agentId?.let { project.service<AgentCheckpointHistoryService>().rememberTitle(it, title, manual) }
+        historyChanged()
     }
 
     @Synchronized
     fun setResumeCheckpointRef(sessionId: String, ref: CheckpointRef?) {
-        activeSessions[sessionId]?.resumeCheckpointRef = ref
+        val session = activeSessions[sessionId] ?: return
+        val wasPending = session.resumeCheckpointRef == null
+        session.resumeCheckpointRef = ref
+        if (!session.conversation.isTemporary && wasPending != (ref == null)) historyChanged()
     }
 
     @Synchronized

@@ -28,6 +28,7 @@ import javax.swing.SwingUtilities
 import kotlin.math.max
 
 class ChatHistoryItemPanel(
+    private val folders: HistoryFolders,
     private val conversation: Conversation,
     private val onClicked: () -> Unit,
     private val onDoubleClicked: () -> Unit,
@@ -59,8 +60,8 @@ class ChatHistoryItemPanel(
                 add(JMenuItem(CodeGPTBundle.get("ui.category.move"), AllIcons.Nodes.Folder).apply {
                     addActionListener {
                         val id = conversation.id.toString()
-                        if (HistoryFolders.choose(this@ChatHistoryItemPanel, id)) {
-                            titleLabel.text = HistoryFolders.title(id, getConversationDisplayTitle())
+                        if (folders.choose(this@ChatHistoryItemPanel, id)) {
+                            titleLabel.text = folders.title(id, getConversationDisplayTitle())
                             titleLabel.toolTipText = titleLabel.text
                             onCategoryChanged()
                         }
@@ -264,7 +265,7 @@ class ChatHistoryItemPanel(
     }
 
     private fun createTitleLabel(): JBLabel {
-        return JBLabel(HistoryFolders.title(conversation.id.toString(), getConversationDisplayTitle())).apply {
+        return JBLabel(folders.title(conversation.id.toString(), getConversationDisplayTitle())).apply {
             font = JBFont.label().deriveFont(14f).asBold()
             foreground = UIUtil.getLabelForeground()
             minimumSize = Dimension(0, preferredSize.height)

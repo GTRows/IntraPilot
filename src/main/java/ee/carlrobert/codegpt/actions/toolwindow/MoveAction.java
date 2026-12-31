@@ -23,7 +23,7 @@ public abstract class MoveAction extends AnAction {
 
   @Override
   public void update(@NotNull AnActionEvent event) {
-    event.getPresentation().setEnabled(ConversationsState.getCurrentConversation() != null);
+    event.getPresentation().setEnabled(ConversationsState.getCurrentConversation(event.getProject()) != null);
   }
 
   @Override

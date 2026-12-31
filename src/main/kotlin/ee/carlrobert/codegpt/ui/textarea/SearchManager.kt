@@ -50,7 +50,7 @@ class SearchManager(
     private fun getInlineEditGroups() = listOfNotNull(
         filesGroupItem,
         if (GitFeatureAvailability.isAvailable) GitGroupItem(project) else null,
-        HistoryGroupItem(),
+        HistoryGroupItem(project),
         DiagnosticsGroupItem(tagManager)
     ).filter { it.enabled }
 
@@ -67,7 +67,7 @@ class SearchManager(
         filesGroupItem,
         symbolsGroup,
         if (GitFeatureAvailability.isAvailable) GitGroupItem(project) else null,
-        HistoryGroupItem(),
+        HistoryGroupItem(project),
         PersonasGroupItem(tagManager),
         DiagnosticsGroupItem(tagManager),
         ImageActionItem(project, tagManager),

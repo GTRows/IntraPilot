@@ -46,7 +46,7 @@ object TagProcessorFactory {
             is ComposerSymbolTagDetails -> TagProcessor { _, builder ->
                 if (tagDetails.selected) builder.append(renderComposerSymbol(project, tagDetails))
             }
-            is HistoryTagDetails -> ConversationTagProcessor(tagDetails)
+            is HistoryTagDetails -> ConversationTagProcessor(project, tagDetails)
             is PersonaTagDetails -> PersonaTagProcessor(tagDetails)
             is FolderTagDetails -> FolderTagProcessor(project, tagDetails)
             is WebTagDetails -> WebTagProcessor()
@@ -212,16 +212,15 @@ class ImageTagProcessor(
 }
 
 class ConversationTagProcessor(
+    private val project: Project,
     private val tagDetails: HistoryTagDetails
 ) : TagProcessor {
 
     companion object {
-        fun getConversation(conversationId: UUID) =
-            ConversationsState.getCurrentConversation()?.takeIf {
-                it.id.equals(conversationId)
-            } ?: ConversationsState.getInstance().conversations.find {
-                it.id.equals(conversationId)
-            }
+        fun getConversation(project: Project, conversationId: UUID): Conversation? =
+            ConversationsState.getCurrentConversation(project)?.takeIf { it.id == conversationId }
+                ?: ee.carlrobert.codegpt.conversations.ConversationService.getInstance()
+                    .findForProject(project, conversationId)
 
         fun formatConversation(conversation: Conversation): String {
             val stringBuilder = StringBuilder()
@@ -242,6 +241,7 @@ class ConversationTagProcessor(
     }
 
     override fun process(message: Message, stringBuilder: StringBuilder) {
+        if (!tagDetails.selected || getConversation(project, tagDetails.conversationId) == null) return
         if (message.conversationsHistoryIds == null) {
             message.conversationsHistoryIds = mutableListOf()
         }

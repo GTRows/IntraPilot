@@ -278,9 +278,8 @@ internal class PromptScheduler(private val project: Project, private val scope: 
                 val host = window?.contentManager?.contents?.map { it.component }
                     ?.filterIsInstance<ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowPanel>()?.firstOrNull()
                 check(host != null)
-                val panel = manager.createNewAgentTab(select = manual)
+                val panel = manager.createNewAgentTab(select = manual, category = task.category)
                 val session = panel.getAgentSession()
-                session.initialCategory = task.category
                 session.scheduled = true
                 manager.updateTitle(session, task.name, true)
                 active[task.name] = session.sessionId

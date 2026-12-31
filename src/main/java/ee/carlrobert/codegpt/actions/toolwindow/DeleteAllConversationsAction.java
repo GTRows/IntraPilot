@@ -20,7 +20,7 @@ public class DeleteAllConversationsAction extends AnAction {
   private final Runnable onRefresh;
 
   public DeleteAllConversationsAction(Runnable onRefresh) {
-    super("Delete All", "Delete all conversations", AllIcons.Actions.GC);
+    super("Delete All", "Delete all Chat conversations in this project", AllIcons.Actions.GC);
     this.onRefresh = onRefresh;
     EditorActionsUtil.registerAction(this);
   }
@@ -29,7 +29,7 @@ public class DeleteAllConversationsAction extends AnAction {
   public void update(@NotNull AnActionEvent event) {
     var project = event.getProject();
     if (project != null) {
-      var sortedConversations = ConversationService.getInstance().getSortedConversations();
+      var sortedConversations = ConversationService.getInstance().listForProject(project, false);
       event.getPresentation().setEnabled(!sortedConversations.isEmpty());
     }
   }
@@ -37,18 +37,14 @@ public class DeleteAllConversationsAction extends AnAction {
   @Override
   public void actionPerformed(@NotNull AnActionEvent event) {
     int answer = Messages.showYesNoDialog(
-        "Are you sure you want to delete all conversations?",
+        "Are you sure you want to delete all Chat conversations in this project, including archived chats?",
         "Clear History",
         Default);
     if (answer == Messages.YES) {
       var project = event.getProject();
       if (project != null) {
-        try {
-          ConversationService.getInstance().clearAll();
-          project.getService(ChatToolWindowContentManager.class).resetAll();
-        } finally {
-
-        }
+        ConversationService.getInstance().clearProject(project);
+        project.getService(ChatToolWindowContentManager.class).resetAll();
       }
       this.onRefresh.run();
     }

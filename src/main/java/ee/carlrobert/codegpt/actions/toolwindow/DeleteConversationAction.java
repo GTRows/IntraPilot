@@ -25,7 +25,7 @@ public class DeleteConversationAction extends AnAction {
 
   @Override
   public void update(@NotNull AnActionEvent event) {
-    event.getPresentation().setEnabled(ConversationsState.getCurrentConversation() != null);
+    event.getPresentation().setEnabled(ConversationsState.getCurrentConversation(event.getProject()) != null);
   }
 
   @Override
@@ -33,7 +33,6 @@ public class DeleteConversationAction extends AnAction {
     if (OverlayUtil.showDeleteConversationDialog() == Messages.YES) {
       var project = event.getProject();
       if (project != null) {
-
         onDelete.run();
       }
     }

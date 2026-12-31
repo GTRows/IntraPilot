@@ -296,7 +296,7 @@ public class ChatToolWindowTabPanel implements Disposable {
 
     builder.imageDetailsFromPath(CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project))
         .referencedFiles(ChatContextSupport.getReferencedFiles(project, selectedTags))
-        .history(ChatContextSupport.getHistory(getSelectedTags()))
+        .history(ChatContextSupport.getHistory(project, selectedTags))
         .psiStructure(psiStructure)
         .chatMode(userInputPanel.getChatMode());
 

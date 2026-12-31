@@ -3,6 +3,7 @@
 package ee.carlrobert.codegpt.conversations;
 
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.components.PersistentStateComponent;
 import com.intellij.openapi.components.RoamingType;
 import com.intellij.openapi.components.State;
@@ -39,6 +40,7 @@ public class ConversationsState implements PersistentStateComponent<Conversation
 
   public boolean discardAllTokenLimits;
 
+  private final ConcurrentHashMap<String, Conversation> activeByProject = new ConcurrentHashMap<>();
   private final Set<UUID> deletedConversationIds = ConcurrentHashMap.newKeySet();
 
   public static ConversationsState getInstance() {
@@ -54,6 +56,7 @@ public class ConversationsState implements PersistentStateComponent<Conversation
   @Override
   public void loadState(@NotNull ConversationsState state) {
     XmlSerializerUtil.copyBean(state, this);
+    activeByProject.clear();
 
     if (this.conversations == null) {
       this.conversations = new ArrayList<>();
@@ -82,6 +85,11 @@ public class ConversationsState implements PersistentStateComponent<Conversation
   public void setCurrentConversation(@Nullable Conversation conversation) {
     if (conversation == null || (!conversation.isTemporary() && !conversation.isArchived()
         && !wasDeleted(conversation.getId()))) {
+      if (conversation != null && conversation.getProjectPath() != null) {
+        activeByProject.put(conversation.getProjectPath(), conversation);
+      } else if (conversation == null && currentConversation != null && currentConversation.getProjectPath() != null) {
+        activeByProject.remove(currentConversation.getProjectPath(), currentConversation);
+      }
       this.currentConversation = conversation;
     }
   }
@@ -92,6 +100,16 @@ public class ConversationsState implements PersistentStateComponent<Conversation
 
   void rememberDeletion(UUID id) {
     deletedConversationIds.add(id);
+    activeByProject.values().removeIf(item -> id.equals(item.getId()));
+  }
+
+  public static @Nullable Conversation getCurrentConversation(@Nullable Project project) {
+    var path = project == null ? null : project.getBasePath();
+    if (path == null) return null;
+    var state = getInstance();
+    var active = state.activeByProject.getOrDefault(path, state.currentConversation);
+    return active != null && path.equals(active.getProjectPath()) && !active.isTemporary()
+        && !active.isArchived() && !state.wasDeleted(active.getId()) ? active : null;
   }
 
   public static @Nullable Conversation getCurrentConversation() {

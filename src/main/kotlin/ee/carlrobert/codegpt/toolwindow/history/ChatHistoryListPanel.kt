@@ -18,7 +18,7 @@ import javax.swing.BoxLayout
 import javax.swing.JPanel
 import javax.swing.ScrollPaneConstants
 
-class ChatHistoryListPanel : BorderLayoutPanel() {
+class ChatHistoryListPanel(private val folders: HistoryFolders) : BorderLayoutPanel() {
 
     internal var onCategoryChanged: () -> Unit = {}
     private val pageSize = 20
@@ -165,7 +165,7 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
         }
     }
 
-    private fun scrollToSelected() {
+    internal fun scrollToSelected() {
         selectedConversation?.let { selected ->
             val index = conversations.indexOf(selected)
             if (index >= conversationPanels.size) addConversationItems(index + 1)
@@ -210,6 +210,7 @@ class ChatHistoryListPanel : BorderLayoutPanel() {
             val conversation = conversations[index]
             val isCurrentlySelected = selectedConversation?.id == conversation.id
             val itemPanel = ChatHistoryItemPanel(
+                folders = folders,
                 conversation = conversation,
                 onClicked = {
                     setSelectedConversation(conversation)
