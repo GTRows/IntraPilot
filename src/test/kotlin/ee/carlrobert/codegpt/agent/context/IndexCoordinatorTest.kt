@@ -62,6 +62,13 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             com.intellij.openapi.roots.ModuleRootModificationUtil.updateModel(myFixture.module) { model ->
                 roots.forEach { model.addContentEntry(it) }
             }
+            val module = myFixture.module
+            val urls = roots.map { it.url }.toSet()
+            com.intellij.openapi.util.Disposer.register(testRootDisposable) {
+                com.intellij.openapi.roots.ModuleRootModificationUtil.updateModel(module) { model ->
+                    model.contentEntries.filter { it.url in urls }.forEach(model::removeContentEntry)
+                }
+            }
         }
         register(names)
         // Light projects share services across tests. This scenario starts with no observed roots.
@@ -228,23 +235,30 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
     private fun <T> outside(action: () -> T): T =
         PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync { action() })
 
-    private suspend fun checkReadTurn(maxSteps: Int) {
-        val session = AgentSession("fixture", Conversation())
-        val input = MessageWithContext("Inspect the contents of Probe.java")
+    private suspend fun checkReadTurn(maxSteps: Int, build: AgentSession? = null, recalled: Boolean = false) {
+        val session = build ?: AgentSession("fixture", Conversation())
+        val path = if (build == null) "Probe.java" else "Advice.java"
+        val input = MessageWithContext(if (build == null) "Inspect the contents of Probe.java" else "Investigate DemoException")
         val lessons = project.service<LearningCoordinator>()
         val turn = requireNotNull(lessons.begin(session, input, lessons.submitted(session, input)))
-        assertEquals(".", project.service<IndexCoordinator>().currentOwner("Probe.java"))
+        assertEquals(".", project.service<IndexCoordinator>().currentOwner(path))
         var requests = 0
         var readDelivered = false
         var afterRead = "pending"
         val executor = object : PromptExecutor() {
             override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): List<Message.Response> {
                 assertSame(turn, currentCoroutineContext()[TurnEvidence])
-                if (++requests == 1)
-                    return listOf(Message.Tool.Call("first", "Read", """{"file_path":"Probe.java"}""", ResponseMetaInfo.Empty))
+                if (++requests == 1) {
+                    if (build != null) {
+                        val context = prompt.messages.filterIsInstance<Message.User>().joinToString { it.content }
+                        assertEquals(recalled, "SOURCE_VERIFIED" in context && "HTTP 417" in context)
+                        assertFalse("@ExceptionHandler" in context)
+                    }
+                    return listOf(Message.Tool.Call("first", "Read", """{"file_path":"$path"}""", ResponseMetaInfo.Empty))
+                }
                 afterRead = turn.status()
                 readDelivered = prompt.messages.filterIsInstance<Message.Tool.Result>().singleOrNull()
-                    ?.content?.contains("class Probe") == true
+                    ?.content?.contains("class " + path.removeSuffix(".java")) == true
                 return listOf(Message.Assistant("Done.", ResponseMetaInfo.Empty).copy(finishReason = "stop"))
             }
             override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> =
@@ -287,6 +301,7 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
                 val info = "Delivered=$readDelivered. After read: $afterRead. After publish: ${turn.status()}"
                 assertTrue(info, readDelivered)
                 assertTrue(info, turn.fresh())
+                if (build != null) return
                 val item = lessons.review(session.sessionId)
                 assertEquals(info + " After review: " + turn.status(), listOf("Probe.java"), item?.reads)
                 val index = project.service<IndexCoordinator>()
@@ -398,6 +413,165 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
         assertTrue(ranking().isEmpty())
         pair("NextService", "BController", 1)
         assertEquals(listOf("BController.java"), ranking())
+    }
+
+    fun testEvidenceMemoryFromApprovedBuildAndReopenedScope() {
+        val root = Files.createDirectories(Path.of(requireNotNull(project.basePath)))
+        val fs = LocalFileSystem.getInstance()
+        val base = requireNotNull(fs.refreshAndFindFileByNioFile(root))
+        if (!ProjectFileIndex.getInstance(project).isInContent(base)) PsiTestUtil.addContentRoot(myFixture.module, base)
+        val index = project.service<IndexCoordinator>()
+        val memory = service<ee.carlrobert.codegpt.agent.learning.ContinuousMemory>()
+        val prefs = com.intellij.ide.util.PropertiesComponent.getInstance()
+        val projectKey = contextDigest(requireNotNull(project.basePath).replace('\\', '/').trimEnd('/'))
+        val keys = listOf("intrapilot.context.declined.", "intrapilot.context.evidence.declined.").map { it + projectKey }
+        val originals = mutableMapOf<Path, ByteArray?>()
+        fun write(path: String, text: String) {
+            val file = root.resolve(path)
+            Files.createDirectories(file.parent)
+            if (file !in originals) originals[file] = if (Files.exists(file)) Files.readAllBytes(file) else null
+            Files.writeString(file, text)
+            requireNotNull(fs.refreshAndFindFileByNioFile(file))
+        }
+        val title = "Sample workflow v3 · context 06"
+        val features = "Context 06 features | evidence memory | scoped recall | change detection"
+        fun handler(name: String, status: String) = """
+            import org.springframework.web.bind.annotation.ExceptionHandler;
+            import org.springframework.web.bind.annotation.ResponseStatus;
+            import org.springframework.http.HttpStatus;
+            class $name {
+                @ExceptionHandler(DemoException.class)
+                @ResponseStatus(HttpStatus.$status)
+                void handleDemo(DemoException error) {}
+            }
+        """.trimIndent()
+        val session = AgentSession("source", Conversation())
+        val tabs = project.service<ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager>()
+        tabs.createNewAgentTab(session)
+        val message = MessageWithContext("Inspect DemoException")
+        val coordinator = project.service<LearningCoordinator>()
+        fun capture(path: String, count: Int) = outside {
+            runBlocking {
+                val ticket = coordinator.submitted(session, message)
+                val turn = requireNotNull(coordinator.begin(session, message, ticket))
+                val value = ReadTool(project, session.sessionId, HookManager(project)).execute(ReadTool.Args(path))
+                val read = value as ReadTool.Result.Success
+                val result = ReceivedToolResult(path, "Read", JSONObject(emptyMap()), "Read", read.content,
+                    ToolResultKind.Success, koogJsonSerializer.encodeToJSONElement(value, typeToken<ReadTool.Result>()))
+                turn.observe(listOf(Message.Tool.Call(path, "Read", "{}", ResponseMetaInfo.Empty)), listOf(result))
+                turn.finish(TerminalOutcome.ANSWER)
+                coordinator.publish(turn)
+                coordinator.finished(session.sessionId, ticket)
+                val grant = requireNotNull(index.savedGrant())
+                withTimeout(20000) { while (memory.sources(grant).size < count) delay(100) }
+            }
+        }
+        fun hints(task: String = "What HTTP status handles DemoException?") = outside {
+            runBlocking { AutomaticContext.prepare(project, session, MessageWithContext(task)).orEmpty() }
+        }
+        try {
+            index.disableLearning(true)
+            index.resumeAutomatic()
+            keys.forEach { prefs.unsetValue(it) }
+            write("AGENTS.md", "Repository guidance")
+            write("demo-local/PROFILE.md", "$title\nIntraPilot Context 06 | demo-local\n$features")
+            ContextProfile.commands.forEach {
+                write(".intrapilot/commands/$it.md", "$title demo-local/PROFILE.md\n{{arguments}}")
+            }
+            val original = handler("Advice", "EXPECTATION_FAILED")
+            write("Advice.java", original)
+            write("Second.java", handler("Second", "BAD_REQUEST"))
+            write("Client.js", "const status = 417;")
+            write("sub/Client.java", "class Client {}")
+            PsiTestUtil.addContentRoot(myFixture.module, requireNotNull(fs.refreshAndFindFileByNioFile(root.resolve("sub"))))
+            assertTrue(outside { ContextProfile.discover(project) }?.second?.startsWith("06:") == true)
+            assertFalse(hints().contains("SOURCE_VERIFIED"))
+            assertNull(coordinator.submitted(session, message))
+            assertNull(index.savedGrant())
+            var prompts = 0
+            val probe = IndexCoordinator(project, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+            try {
+                assertFalse(outside { runBlocking { probe.offerEvidence { _, _ -> prompts++; false } } })
+                assertTrue(prefs.getBoolean(keys.last(), false))
+                assertFalse(outside { runBlocking { probe.offerEvidence { _, _ -> prompts++; true } } })
+                assertEquals(1, prompts)
+                assertNull(index.savedGrant())
+                assertTrue(memory.getState().evidence.values.none { it.startsWith("$projectKey|") })
+                assertFalse(hints().contains("SOURCE_VERIFIED"))
+            } finally {
+                com.intellij.openapi.util.Disposer.dispose(probe)
+                prefs.unsetValue(keys.last())
+            }
+            prompts = 0
+            assertTrue(outside { runBlocking { index.offerEvidence { folder, roots ->
+                prompts++
+                folder == "demo-local" && "." in roots
+            } } })
+            assertFalse(outside { runBlocking { index.offerEvidence { _, _ -> prompts++; true } } })
+            assertEquals(1, prompts)
+            assertEquals("-", index.savedGrant()?.model)
+            outside {
+                runBlocking {
+                    checkReadTurn(20, session)
+                    withTimeout(20000) { while (memory.sources(requireNotNull(index.savedGrant())).isEmpty()) delay(100) }
+                }
+            }
+            val report = hints()
+            assertTrue(index.continuousStatus() + " " + index.selection() + " " + report, "SOURCE_VERIFIED" in report && "Advice#handleDemo" in report && "HTTP 417" in report)
+            assertFalse(report.contains("mode=") || report.contains("contract=") || report.contains("Reviewed decision"))
+            assertTrue(hints("Why HTTP 417?").contains("Advice#handleDemo"))
+            assertFalse(hints("OtherException").contains("SOURCE_VERIFIED"))
+            assertTrue(outside { index.evidenceHints(requireNotNull(index.epoch()), "DemoException", "Client.js") }.isEmpty())
+            assertTrue(outside { index.evidenceHints(requireNotNull(index.epoch()), "DemoException", "sub/Client.java") }.isEmpty())
+            assertFalse(hints("Inspect sub/Client.java for DemoException").contains("SOURCE_VERIFIED"))
+            assertTrue(index.continuousStatus().contains("OBSERVED files: 1"))
+            capture("Advice.java", 1)
+            val state = memory.getState()
+            assertEquals(1, state.evidence.values.count { it.startsWith("$projectKey|") })
+            assertFalse(state.evidence.values.any { it.contains("DemoException") })
+            index.stop()
+            val xml = com.intellij.util.xmlb.XmlSerializer.serialize(state)
+            memory.loadState(com.intellij.util.xmlb.XmlSerializer.deserialize(xml,
+                ee.carlrobert.codegpt.agent.learning.ContinuousMemory.Records::class.java))
+            outside { runBlocking { checkReadTurn(20, session, recalled = true) } }
+            assertTrue(hints().contains("HTTP 417"))
+            assertFalse(hints("What HTTP status handles NotDemoException?").contains("HTTP 417"))
+            assertFalse(hints("Show the JavaScript client").contains("HTTP 417"))
+            assertFalse(hints("Inspect Client.js for DemoException").contains("HTTP 417"))
+            assertFalse(hints("Check unrelated/Other.java for DemoException").contains("HTTP 417"))
+            assertTrue(hints("Inspect handleDemo").contains("HTTP 417"))
+            capture("Second.java", 2)
+            assertFalse(hints().contains("SOURCE_VERIFIED"))
+            Files.delete(root.resolve("Second.java"))
+            assertFalse(hints().contains("HTTP 400"))
+            write("Advice.java", handler("Advice", "NOT_FOUND"))
+            assertFalse(hints().contains("HTTP 417"))
+            assertFalse(hints().contains("HTTP 404"))
+            capture("Advice.java", 1)
+            assertTrue(hints().contains("HTTP 404"))
+            Files.delete(root.resolve("Advice.java"))
+            assertFalse(hints().contains("SOURCE_VERIFIED"))
+            write("Advice.java", original)
+            capture("Advice.java", 1)
+            assertTrue(hints().contains("HTTP 417"))
+            write(".intrapilot/settings.json", """{"permissions":{"deny":["Read(Advice.java)"]}}""")
+            assertFalse(hints().contains("SOURCE_VERIFIED"))
+            assertNull(index.selection())
+            assertFalse(Files.exists(root.resolve("demo-local/knowledge/INDEX.md")))
+            index.disableLearning(true)
+            assertTrue(memory.getState().evidence.values.none { it.startsWith("$projectKey|") })
+            assertFalse(outside { runBlocking { index.offerEvidence { _, _ -> prompts++; true } } })
+            assertEquals(1, prompts)
+        } finally {
+            coordinator.clear()
+            tabs.getTabbedPane().closeSession(session.sessionId)
+            index.disableLearning(true)
+            index.resumeAutomatic()
+            keys.forEach { prefs.unsetValue(it) }
+            for ((path, bytes) in originals) {
+                if (bytes == null) Files.deleteIfExists(path) else Files.write(path, bytes)
+            }
+        }
     }
 
     fun testCompatibleProfileStillNeedsActivationAndAliasChangesRevokeIt() {
@@ -644,6 +818,7 @@ class IndexCoordinatorTest : BasePlatformTestCase() {
             write("Wide.java", "class Wide { boolean enabled() { return true; } }", Charsets.UTF_16LE)
             val utf32 = java.nio.charset.Charset.forName("UTF-32BE")
             write("Wide32.java", "class Wide32 { boolean enabled() { return false; } }", utf32)
+            assertFalse(outside { index.activate(semantic.copy(evidence = true)) })
             assertTrue(outside { index.activate(semantic) })
             outside {
                 checkHeldDirectMatches(index)

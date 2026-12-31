@@ -36,6 +36,28 @@ class TurnEvidenceTest : BasePlatformTestCase() {
 
     private fun observation(id: String, value: ReadTool.Result = read) = result(id, "Read", value)
 
+    fun testTechnicalReceiptsAreBoundedAndSeparateFromLessons() {
+        val page = read.copy(content = "1\tclass Example {}", lineCount = 1)
+        fun collect(proof: ReadTool.Result.Success, enabled: Boolean = true, outcome: TerminalOutcome = TerminalOutcome.ANSWER,
+                    interrupt: Boolean = false): Map<SourceRevision, String> {
+            val turn = TurnEvidence("main", messageId, 7L, { true }, evidence = enabled) { revision }
+            turn.observe(listOf(call("1")), listOf(observation("1", proof)))
+            if (interrupt) turn.reject()
+            turn.finish(outcome)
+            val sources = turn.takeSources()
+            assertTrue(turn.takeSources().isEmpty())
+            return sources
+        }
+        assertEquals(JavaEvidence.sourceDigest("class Example {}"), collect(page)[revision])
+        assertTrue(collect(page, enabled = false).isEmpty())
+        assertTrue(collect(page, interrupt = true).isEmpty())
+        assertTrue(collect(page, outcome = TerminalOutcome.INCOMPLETE).isEmpty())
+        for (invalid in listOf(page.copy(unsaved = true), page.copy(truncated = true),
+            page.copy(clipped = true), page.copy(startLine = 2), page.copy(endLine = 1))) {
+            assertTrue(collect(invalid).isEmpty())
+        }
+    }
+
     fun testOnlyCleanProviderTerminationCanSupplyEvidence() {
         val text = Message.Assistant("reply", ResponseMetaInfo.Empty)
         val delta = StreamFrame.TextDelta("reply")

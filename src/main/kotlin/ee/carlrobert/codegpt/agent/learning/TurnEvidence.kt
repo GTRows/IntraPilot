@@ -33,6 +33,7 @@ internal class TurnEvidence(
     private val current: () -> Boolean,
     private val changes: () -> Long = { 0L },
     private val semantic: Boolean = false,
+    private val evidence: Boolean = false,
     private val resolve: (String) -> SourceRevision?
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<TurnEvidence> {
@@ -55,9 +56,47 @@ internal class TurnEvidence(
     private var outcome: TerminalOutcome? = null
     private var sealed = false
 
+
+    // Independent of manual lesson eligibility. Only typed Read results can supply a receipt.
+    private var sourceOutcome: TerminalOutcome? = null
+    private val sources = linkedMapOf<SourceRevision, String>()
+    private val seenReads = mutableSetOf<String>()
+    private var sourcesTaken = false
+
+    private fun observeSources(batch: List<Message.Tool.Call>, results: List<ReceivedToolResult>) {
+        if (!evidence || sourceOutcome != null || !current() || sourcesTaken) return
+        if (batch.size != results.size || batch.size > 32 || results.distinctBy { it.id }.size != results.size ||
+            batch.distinctBy { it.id }.size != batch.size) {
+            sourceOutcome = TerminalOutcome.INCOMPLETE
+            return
+        }
+        for (call in batch) {
+            if (call.tool != ReadTool.NAME || seenReads.size == 64) continue
+            val id = call.id?.takeIf { it.length in 1..256 } ?: continue
+            if (!seenReads.add(id)) {
+                sourceOutcome = TerminalOutcome.INCOMPLETE
+                return
+            }
+            val result = results.singleOrNull { it.id == id && it.tool == call.tool } ?: continue
+            if (result.resultKind !is ToolResultKind.Success) continue
+            val page = result.result?.let { ToolSpecs.decodeResultOrNull(result.tool, it) } as? ReadTool.Result.Success ?: continue
+            if (!page.filePath.endsWith(".java")) continue
+            val digest = JavaEvidence.pageDigest(page) ?: continue
+            val path = resolve(page.filePath) ?: continue
+            if (sources.size < 6 || path in sources) sources[path] = digest
+        }
+    }
+
+    fun takeSources(): Map<SourceRevision, String> {
+        if (sourcesTaken || sourceOutcome !in setOf(TerminalOutcome.ANSWER, TerminalOutcome.EXIT) || !current()) return emptyMap()
+        sourcesTaken = true
+        return sources.toMap()
+    }
+
     fun active() = !sealed && outcome == null && current()
 
     fun finish(result: TerminalOutcome) {
+        sourceOutcome = if (sourceOutcome == null && current()) result else TerminalOutcome.INCOMPLETE
         outcome = if (active()) result else TerminalOutcome.INCOMPLETE
     }
 
@@ -67,6 +106,7 @@ internal class TurnEvidence(
         "complete=${receipts.count { it.complete }}, rejected=$rejection"
 
     fun reject(reason: String = "interrupted") {
+        if (reason == "interrupted") sourceOutcome = TerminalOutcome.INCOMPLETE
         if (rejection == null) rejection = reason
         outcome = TerminalOutcome.INCOMPLETE
         receipts.clear()
@@ -76,6 +116,7 @@ internal class TurnEvidence(
 
     fun observe(batch: List<Message.Tool.Call>, results: List<ReceivedToolResult>, before: Long = changes()) {
         val after = changes()
+        if (before == after) observeSources(batch, results)
         if (before != after && batch.any { it.tool == ReadTool.NAME || it.tool == IntelliJSearchTool.NAME })
             return reject("source changed")
         if (!active() || batch.size != results.size || batch.isEmpty() || calls.size + batch.size > 32) return reject("inactive or invalid batch")

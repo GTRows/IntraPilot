@@ -1,5 +1,13 @@
 # Project status
 
+## Workflow v3 and Context 06 development
+
+Context 06 validates the profile and nine command headers, adds separate approval for local source evidence and rechecks scoped declarations on later Builds. Older context versions keep their existing permissions. Evidence can describe supported Java and Spring declarations. It supplies no runtime or user attestation and cannot promote a catalog decision.
+
+On macOS, 633 headless IntelliJ tests passed with changed classes and tests loaded ahead of the dev6 fixture. A synthetic Build used the Read tool and a capturing executor. After an XML round trip, another Build received the declared HTTP 417 mapping without the source body. Cases covered denial, exclusions, old grants, invalid headers, conflicting status declarations, changed permissions, stale and missing files, record limits and revocation. Two separate JVMs also serialized and reloaded a synthetic record. A separate comparison run initially lacked the screenshot output directory. Both affected UI tests passed after creating the directory.
+
+These are incremental checks with synthetic data. No desktop IDE restart, live model test, distribution build or publication was performed for this change.
+
 ## 0.6.0 local context
 
 Ordinary eligible Builds can select bounded local leads without a setup command. The picker supports bulk and subtree actions, saved exclusions and review of new roots. Explicitly approved feature selections restore after policy, profile, membership and model checks. Local task context grants no standing learning or model ranking permission.

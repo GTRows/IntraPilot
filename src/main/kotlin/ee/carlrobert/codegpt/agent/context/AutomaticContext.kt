@@ -47,6 +47,39 @@ internal object AutomaticContext {
     private val identifier = Regex("[A-Za-z_$][A-Za-z0-9_$]{2,79}")
     private val focus = Regex("(?i)\\b(this|current|open|active|here|bu|burada|a\u00e7\u0131k|dosyada|se\u00e7ili)\\b")
 
+    const val evidenceNotice = "Remember Java source evidence from normal Builds on this device for up to 90 days. " +
+        "Save relative paths, relationships and fingerprints. Check Java sources again before adding relevant " +
+        "symbol and status hints to future Build prompts for the approved model. No separate model requests, " +
+        "project edits or business decisions. Disable or forget via Local context."
+
+    suspend fun requestEvidence(project: Project, session: AgentSession, message: MessageWithContext): Boolean {
+        if (!TurnEvidence.eligible(session, message) || message.text.isBlank() ||
+            message.uiText != message.text || message.submittedLinks.isNotEmpty() || project.isDisposed) return false
+        return checkContext {
+            project.service<IndexCoordinator>().offerEvidence { folder, roots ->
+                withContext(Dispatchers.EDT) {
+                    if (project.isDisposed) return@withContext false
+                    object : DialogWrapper(project) {
+                        init {
+                            title = "Remember Source Evidence for This Project?"
+                            setOKButtonText("Enable for these roots")
+                            setCancelButtonText("No thanks")
+                            init()
+                        }
+                        override fun createCenterPanel() = JScrollPane(JTextArea(
+                            evidenceNotice + "\n\n$folder on the current branch\n" + roots.sorted().joinToString("\n"), 14, 58
+                        ).apply {
+                            isEditable = false
+                            lineWrap = true
+                            wrapStyleWord = true
+                            caretPosition = 0
+                        })
+                    }.showAndGet()
+                }
+            }
+        } == true
+    }
+
     suspend fun prepare(project: Project, session: AgentSession, message: MessageWithContext): String? {
         if (!TurnEvidence.eligible(session, message) || message.text.isBlank() ||
             message.uiText != message.text || message.submittedLinks.isNotEmpty() || project.isDisposed) return null
@@ -121,6 +154,11 @@ internal object AutomaticContext {
                 break
             }
             reviewed(project, index, scope, primary, task)?.let(hints::add)
+        }
+        if (scope.selection.evidence && scope.epoch != null) {
+            index.awaitEvidence(scope.epoch)
+            val evidence = checkContext { index.evidenceHints(scope.epoch, task, primary) }.orEmpty()
+            if (evidence.isNotEmpty() && evidence.sumOf { it.length + 1 } <= 1100) hints.addAll(0, evidence)
         }
         if (hints.isEmpty() || !TurnEvidence.eligible(session, message) || !scope.current()) return null
         return "Local task leads. Verify current files before acting.\n" + hints.joinToString("\n").take(2400)

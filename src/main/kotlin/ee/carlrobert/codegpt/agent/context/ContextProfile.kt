@@ -21,7 +21,9 @@ internal object ContextProfile {
     private const val CAPABILITIES = "Context 03 features | reviewed recall | one-shot background lesson"
     private const val CONTINUOUS = "Context 04 features | continuous learning | local file relationships"
     private const val SEMANTIC = "Context 05 features | semantic facts | conflict detection | confidence"
+    private const val EVIDENCE = "Context 06 features | evidence memory | scoped recall | change detection"
     private fun version(profile: String) = when {
+        EVIDENCE in profile.lines() -> "06"
         SEMANTIC in profile.lines() -> "05"
         CONTINUOUS in profile.lines() -> "04"
         CAPABILITIES in profile.lines() -> "03"
@@ -29,19 +31,20 @@ internal object ContextProfile {
     }
 
     private val profileReference = Regex("""(?<!\S)(\S+/PROFILE\.md)(?=\s|$|[.,;:](?:\s|$))""")
-    private val commandVersion = Regex("""(?<!\S)workflow v2 · context [0-9]+(?=\s|$|[.,;:](?:\s|$))""")
+    private val commandVersion = Regex("""(?<!\S)workflow v[0-9]+ · context [0-9]+(?=\s|$|[.,;:](?:\s|$))""")
 
     fun compatible(folder: String, root: String?, fallback: String?, headers: List<String>): Boolean {
         if (!folderName.matches(folder) || headers.size != commands.size) return false
         val active = fallback ?: root ?: return false
         val revision = version(active)
-        val label = "workflow v2 · context $revision"
+        val label = if (revision == "06") "workflow v3 · context 06" else "workflow v2 · context $revision"
         val flags = listOfNotNull(root, fallback).flatMap { it.lines() }
             .filter { it.trim().matches(Regex("Context [0-9]+ features.*", RegexOption.IGNORE_CASE)) }
         val expected = when (revision) {
             "03" -> listOf(CAPABILITIES)
             "04" -> listOf(CONTINUOUS)
             "05" -> listOf(SEMANTIC)
+            "06" -> listOf(EVIDENCE)
             else -> emptyList()
         }
         if (flags != expected) return false
@@ -50,7 +53,8 @@ internal object ContextProfile {
         val markers = profiles.flatMap { it.lines() }.filter { it.trim().startsWith("IntraPilot Context ", true) }
         if (markers != listOf(marker)) return false
         if (marker !in active.lines() || !active.lineSequence().first().endsWith(label)) return false
-        if (fallback != null && root?.contains("workflow v2", true) == true) return false
+        if (fallback != null && root?.contains(Regex("workflow v[0-9]+", RegexOption.IGNORE_CASE)) == true) return false
+        if (revision == "06" && commandVersion.findAll(active.lineSequence().first()).count() != 1) return false
         return headers.all { header ->
             commandVersion.findAll(header).singleOrNull()?.value == label &&
                 profileReference.findAll(header).singleOrNull()?.groupValues?.get(1) == "$folder/PROFILE.md"

@@ -15,26 +15,26 @@ import java.time.ZoneOffset
 internal data class LearningGrant(
     val project: String, val folder: String, val roots: Set<String>, val boundary: String, val model: String,
     val semantic: Boolean = false, val warm: Boolean = false, val serve: Boolean = false,
-    val recall: Boolean = false
+    val recall: Boolean = false, val evidence: Boolean = false
 ) {
-    val storedFolder = if (semantic) "~$folder" else folder
+    val storedFolder = if (evidence) "06:$folder" else if (semantic) "~$folder" else folder
     val id = ReviewMemory.key(listOf(project, storedFolder, boundary, model) + roots.sorted())
     fun selection() = ContextScope(folder, roots, warm = warm, catalog = true, serve = serve, learn = true, recall = recall,
-        continuous = true, modelRank = model != "-", semantic = semantic)
+        continuous = true, modelRank = model != "-", semantic = semantic, evidence = evidence)
 }
 
 internal data class ContextApproval(
     val project: String, val scope: ContextScope, val known: Set<String>, val boundary: String, val model: String
 ) {
     val learning = if (scope.continuous) LearningGrant(project, scope.folder, scope.roots, boundary, model,
-        scope.semantic, scope.warm, scope.serve, scope.recall) else null
+        scope.semantic, scope.warm, scope.serve, scope.recall, scope.evidence) else null
 
     fun encode(): String {
         val flags = with(scope) {
             listOf(warm, catalog, serve, learn, recall, background, continuous, modelRank, semantic)
                 .joinToString("") { if (it) "1" else "0" }
         }
-        val fields = mutableListOf("v2", scope.folder, boundary, model, flags)
+        val fields = mutableListOf(if (scope.evidence) "v3" else "v2", scope.folder, boundary, model, flags)
         for (root in known.sorted()) fields += (if (root in scope.roots) "+" else "-") + root
         fields += ReviewMemory.key(listOf(project) + fields)
         return fields.joinToString("|")
@@ -55,10 +55,12 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         var invalidScopes = mutableListOf<String>()
         var pairs = linkedMapOf<String, String>()
         var facts = linkedMapOf<String, String>()
+        var evidence = linkedMapOf<String, String>()
         var attempts = linkedMapOf<String, String>()
     }
 
     private val data = Records()
+    private val evidence = EvidenceMemory(::day)
     private val semantic = SemanticLedger(data.facts, ::day)
     private val hash = Regex("[a-f0-9]{64}")
     private fun day() = LocalDate.now(ZoneOffset.UTC).toEpochDay()
@@ -68,7 +70,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
     private fun grant(project: String, text: String): ContextApproval? {
         if (!hash.matches(project)) return null
         val fields = text.split('|')
-        if (fields.first() != "v2") {
+        if (fields.first() !in setOf("v2", "v3")) {
             if (fields.size < 4 || !hash.matches(fields[1]) || fields[2] != "-" && !hash.matches(fields[2])) return null
             val roots = fields.drop(3).toSet()
             if (roots.size != fields.size - 3 || !roots.all(::safeRoot)) return null
@@ -95,7 +97,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         val scope = ContextScope(fields[1], roots, warm = flags[0] == '1', catalog = flags[1] == '1',
             serve = flags[2] == '1', learn = flags[3] == '1', recall = flags[4] == '1',
             background = flags[5] == '1', continuous = flags[6] == '1', modelRank = flags[7] == '1',
-            semantic = flags[8] == '1')
+            semantic = flags[8] == '1', evidence = fields.first() == "v3")
         if (!scope.valid(known) || scope.modelRank != (fields[3] != "-")) return null
         return ContextApproval(project, scope, known, fields[2], fields[3])
     }
@@ -133,9 +135,24 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
 
     @Synchronized fun forget(project: String) {
         disable(project)
+        evidence.forget(project)
         data.facts.entries.removeIf { it.value.startsWith("$project|") }
         data.pairs.entries.removeIf { it.value.startsWith("$project|") }
     }
+
+    @Synchronized fun remember(grant: LearningGrant, root: String, file: ObservedFile, bindings: List<SourceBinding>): Boolean {
+        val saved = saved(grant.project) ?: return false
+        if (!grant.evidence || saved.learning != grant || !safePath(file.path) || !file.path.endsWith(".java") ||
+            !hash.matches(file.stamp) || saved.scope.owner(file.path, saved.known) != root || bindings.size > 32) return false
+        evidence.record(grant, root, file, bindings)
+        return true
+    }
+
+    @Synchronized fun sources(grant: LearningGrant): List<EvidenceRow> =
+        if (grant.evidence && current(grant.project) == grant) evidence.entries(grant) else emptyList()
+
+    @Synchronized fun discard(row: EvidenceRow) = evidence.remove(row)
+    @Synchronized fun evidenceStatus(project: String) = evidence.status(project)
 
     @Synchronized fun count(project: String): Int {
         prune()
@@ -273,6 +290,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         prune()
         semantic.prune()
         return Records().also {
+            it.evidence.putAll(evidence.snapshot())
             it.facts.putAll(data.facts)
             it.grants.putAll(data.grants)
             it.localScopes.putAll(data.localScopes)
@@ -284,6 +302,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
 
     @Synchronized override fun loadState(state: Records) {
         data.facts.clear()
+        evidence.restore(emptyMap())
         approvals.clear()
         data.invalidScopes = (state.invalidScopes + state.grants.keys + state.localScopes.keys)
             .filter(hash::matches).distinct().toMutableList()
@@ -292,6 +311,7 @@ internal class ContinuousMemory : PersistentStateComponent<ContinuousMemory.Reco
         data.pairs.clear()
         data.attempts.clear()
         if (state.version != 1 || state.grants.size > 32 || state.pairs.size > 2048 || state.attempts.size > 512) return
+        evidence.restore(state.evidence)
         if (state.facts.size <= 4096) {
             data.facts.putAll(state.facts)
             semantic.prune()

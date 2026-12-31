@@ -29,13 +29,14 @@ internal data class ContextScope(
     val background: Boolean = false,
     val continuous: Boolean = false,
     val modelRank: Boolean = false,
-    val semantic: Boolean = false
+    val semantic: Boolean = false,
+    val evidence: Boolean = false
 ) {
     val index get() = "$folder/knowledge/INDEX.md"
 
     fun valid(available: Set<String>): Boolean =
         folder.matches(Regex("[a-z][a-z0-9-]{0,47}-local")) &&
-            (!(modelRank || semantic) || continuous) && (!continuous || learn && !background && roots.isNotEmpty()) &&
+            (!evidence || semantic) && (!(modelRank || semantic) || continuous) && (!continuous || learn && !background && roots.isNotEmpty()) &&
             (!recall || serve) && (!background || learn) && (warm || catalog) && (!serve && !learn || catalog) &&
             (!warm && !learn && !serve || roots.isNotEmpty()) && available.containsAll(roots)
 

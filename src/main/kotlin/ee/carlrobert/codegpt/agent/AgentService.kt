@@ -326,7 +326,7 @@ class AgentService(private val project: Project) {
         val session = contentManager.getSession(sessionId) ?: return
         session.contextBudget.nextTurn()
         promotion.submitted(sessionId)
-        val ticket = learning.submitted(session, message)
+        val submittedTicket = learning.submitted(session, message)
 
         val agentId = session.agentId ?: session.temporaryAgentId
         val runtime = runCatching {
@@ -338,7 +338,12 @@ class AgentService(private val project: Project) {
         }.getOrNull() ?: return
 
         launchSessionRun(sessionId, events) {
+            var ticket = submittedTicket
             try {
+                if (!promotion.active(sessionId) && ee.carlrobert.codegpt.agent.context.AutomaticContext
+                        .requestEvidence(project, session, message) && ticket == null) {
+                    ticket = learning.submitted(session, message)
+                }
                 val evidence = if (promotion.active(sessionId)) null else learning.begin(session, message, ticket)
                 val agent = runtime.service.createAgent(id = agentId)
                 var completed = false

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Support workflow v3 Context 06 with separate consent for persistent local Java evidence, scoped Build hints, change detection and cleanup.
+
 - Leave slash command parameters blank to skip them in Agent and Chat. Cancel still preserves the original draft.
 
 - Reduce repeated project settings reads on slow disks, check saved files off the UI thread and allow more time for directory listings and file scans.

@@ -89,6 +89,97 @@ class ContextInferenceTest : BasePlatformTestCase() {
         assertTrue(JavaEvidence.read(project, "class Other { @NotNull String ignored; }").orEmpty().isEmpty())
     }
 
+    fun testSpringSourceBindingsRequireExplicitUnambiguousDeclarations() {
+        val code = """
+            import org.springframework.web.bind.annotation.ExceptionHandler;
+            import org.springframework.web.bind.annotation.ResponseStatus;
+            import org.springframework.http.HttpStatus;
+            import sample.DemoException;
+            class Advice {
+              @ExceptionHandler(exception = {DemoException.class})
+              @ResponseStatus(code = HttpStatus.EXPECTATION_FAILED)
+              void handleDemo(DemoException failure) {}
+            }
+        """.trimIndent()
+        fun bindings(text: String) = JavaEvidence.read(project, text)?.let {
+            JavaEvidence.bindings(project, text, it)
+        }.orEmpty()
+        val binding = bindings(code).single()
+        assertEquals("Advice#handleDemo | sample.DemoException declares HTTP 417 (EXPECTATION_FAILED)", binding.render())
+        assertEquals(setOf("DemoException", "Advice", "handleDemo", "417", "EXPECTATION_FAILED"), binding.terms)
+        val moved = code.replace("void handleDemo", "void other() {}\n void handleDemo")
+        assertEquals("Advice#other", bindings(moved).single().symbol)
+        for (bad in listOf(
+            code.replace("org.springframework.web", "other"),
+            code.replace("import sample.", "import other.DemoException;\nimport sample."),
+            code.replace("HttpStatus.EXPECTATION_FAILED", "other.HttpStatus.EXPECTATION_FAILED"),
+            code.replace("import org.springframework.http.HttpStatus;", ""),
+            code.replace("class Advice {", "class Advice { Object HttpStatus;"),
+            code.replace("DemoException.class", "DemoException.class, Another.class"),
+            code.replace("@ResponseStatus", "// @ResponseStatus"),
+            code.replace("@ResponseStatus", "void other() {}\n @ResponseStatus"),
+            code.replace("EXPECTATION_FAILED", "UNVERIFIED"),
+            code.replace("class Advice {", "class Advice { void handleDemo() {}")
+        )) assertTrue(bad, bindings(bad).isEmpty())
+    }
+
+    fun testV3ContractDoesNotUpgradeEarlierGrants() {
+        val title = "Sample workflow v3 · context 06"
+        val features = "Context 06 features | evidence memory | scoped recall | change detection"
+        val text = "$title\nIntraPilot Context 06 | demo-local\n$features"
+        val headers = ContextProfile.commands.map { "$title demo-local/PROFILE.md" }
+        assertEquals(9, headers.size)
+        assertTrue(ContextProfile.compatible("demo-local", "Repository guidance", text, headers))
+        assertTrue(ContextProfile.compatible("demo-local", text, null, headers))
+        for (bad in listOf(text.replace("v3", "v2"), "$text\n$features", text.replace("06 |", "05 |"),
+            text.replace("change detection", "other"), "$text\nIntraPilot Context 06 | other-local")) {
+            assertFalse(ContextProfile.compatible("demo-local", bad, null, headers))
+        }
+        assertFalse(ContextProfile.compatible("demo-local", text, null, headers.dropLast(1)))
+        for (bad in listOf(headers.first().replace("v3", "v2"), "$title other-local/PROFILE.md", headers.first() + " other-local/PROFILE.md")) {
+            assertFalse(ContextProfile.compatible("demo-local", text, null, headers.dropLast(1) + bad))
+        }
+        val old = grant(false).copy(semantic = true)
+        val grant = old.copy(evidence = true)
+        val memory = ContinuousMemory()
+        assertTrue(memory.authorize(old))
+        val source = file("web/Api.java")
+        assertFalse(memory.remember(grant, "web", source, emptyList()))
+        assertTrue(memory.authorize(grant))
+        assertFalse(memory.remember(old, "web", source, emptyList()))
+        assertFalse(memory.remember(grant, "other", source, emptyList()))
+        assertFalse(memory.remember(grant, "web", file("web/Api.js"), emptyList()))
+        assertTrue(memory.remember(grant, "web", source, emptyList()))
+        assertTrue(memory.evidenceStatus(grant.project).contains("OBSERVED files: 1. SOURCE_VERIFIED bindings at capture: 0"))
+        repeat(134) { assertTrue(memory.remember(grant, "web", file("web/C$it.java"), emptyList())) }
+        assertEquals(128, memory.sources(grant).size)
+        val copy = ContinuousMemory()
+        copy.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(memory.getState()), ContinuousMemory.Records::class.java))
+        assertEquals(memory.sources(grant), copy.sources(grant))
+        for (other in listOf(grant.copy(boundary = contextDigest("new branch")), grant.copy(roots = setOf("other")),
+            grant.copy(project = contextDigest("unrelated")))) {
+            assertTrue(copy.authorize(other))
+            assertTrue(copy.sources(other).isEmpty())
+        }
+        copy.authorize(grant)
+        copy.disable(grant.project)
+        assertTrue(copy.sources(grant).isEmpty())
+        copy.forget(grant.project)
+        assertTrue(copy.getState().evidence.isEmpty())
+        var day = 500L
+        val storage = EvidenceMemory { day }
+        storage.record(grant, "web", source, emptyList())
+        val raw = storage.snapshot()
+        val corrupted = raw.mapValues { it.value.replace("Api.java", "Other.java") }
+        storage.restore(corrupted)
+        assertTrue(storage.entries(grant).isEmpty())
+        storage.restore(raw)
+        day += 89
+        assertEquals(1, storage.entries(grant).size)
+        day++
+        assertTrue(storage.entries(grant).isEmpty())
+    }
+
     fun testSemanticGrantAndProfileAreDistinctFromRelationshipApproval() {
         val title = "Synthetic workflow v2 · context 05"
         val line = "Context 05 features | semantic facts | conflict detection | confidence"

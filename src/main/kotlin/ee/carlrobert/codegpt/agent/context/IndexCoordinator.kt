@@ -36,6 +36,8 @@ import ee.carlrobert.codegpt.agent.learning.ContextApproval
 import ee.carlrobert.codegpt.agent.learning.ContinuousMemory
 import ee.carlrobert.codegpt.agent.learning.LearningGrant
 import ee.carlrobert.codegpt.agent.learning.ObservedFile
+import ee.carlrobert.codegpt.agent.learning.SourceBinding
+import ee.carlrobert.codegpt.agent.learning.SourceRevision
 import ee.carlrobert.codegpt.agent.tools.ProjectCodeMap
 import ee.carlrobert.codegpt.agent.tools.ProjectFileAccess
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
@@ -112,6 +114,9 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val queue = WorkingSet()
         val wake = Channel<Unit>(Channel.CONFLATED)
         var worker: Job? = null
+        @Volatile var capture: Job? = null
+        var sweep = 0
+        var nextSweep = System.nanoTime()
         var warmed = 0L
         var stale = 0L
         var omitted = 0L
@@ -285,6 +290,8 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     private val declinedKey get() = "intrapilot.context.declined.$projectId"
     private var initialRoots: Set<String>? = null
     private var offered = false
+    private var evidenceOffered = false
+    private val evidenceDeclined get() = "intrapilot.context.evidence.declined.$projectId"
 
     fun disabled() = base == null || disposed || project.isDisposed || preferences.getBoolean(disabledKey, false)
 
@@ -328,6 +335,43 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         }
     }
 
+    suspend fun offerEvidence(confirm: suspend (String, Set<String>) -> Boolean): Boolean {
+        if (disabled() || active?.profile?.startsWith("06:") == false ||
+            storage.invalid(projectId) || preferences.getBoolean(declinedKey, false) ||
+            preferences.getBoolean(evidenceDeclined, false)) return false
+        val saved = savedContext()
+        if (saved != null && (!saved.scope.continuous || saved.scope.evidence || saved.scope.modelRank)) return false
+        val (folder, profile) = ContextProfile.discover(project) ?: return false
+        if (!profile.startsWith("06:") || saved != null && saved.scope.folder != folder) return false
+        val members = membership()
+        val eligible = eligibleRoots(members).toSet()
+        val roots = saved?.scope?.roots ?: eligible
+        if (roots.isEmpty() || !eligible.containsAll(roots) || saved != null && saved.known != eligible) return false
+        val rules = policy() ?: return false
+        val revision = AgentPreferences(project).revision
+        val access = ProjectFileAccess(base)
+        val identities = checkContext { members.roots.associateWith(access::directoryIdentity) } ?: return false
+        fun current() = !disabled() && savedContext() == saved && policy() == rules &&
+            AgentPreferences(project).revision == revision && membership() == members &&
+            identities.all { (name, key) -> access.directoryIdentity(name) == key } &&
+            ContextProfile.discover(project) == (folder to profile)
+        val choice = (saved?.scope ?: ContextScope(folder, roots, false, true, false, true))
+            .copy(continuous = true, semantic = true, evidence = true)
+        synchronized(lock) {
+            if (evidenceOffered || disposed || project.isDisposed) return false
+            evidenceOffered = true
+        }
+        if (!confirm(folder, roots)) {
+            if (!project.isDisposed) preferences.setValue(evidenceDeclined, true)
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (!current()) return false
+        stop()
+        return activateScope(choice, "-", null, eligible, ForegroundScope(choice, members.roots, null,
+            folder to profile, ::current), saved)
+    }
+
     fun enableLearning(reviewed: ForegroundScope) {
         val (folder, profile) = reviewed.profile ?: return
         scope.launch(Dispatchers.IO) {
@@ -368,7 +412,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
 
     private fun activateScope(
         scope: ContextScope, model: String, restoring: ContextApproval?, reviewedRoots: Set<String>?,
-        offeredScope: ForegroundScope? = null
+        offeredScope: ForegroundScope? = null, previous: ContextApproval? = null
     ): Boolean {
         val ticket = synchronized(lock) { if (active != null) return false else serial }
         return checkContext {
@@ -385,8 +429,10 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             val profile = ContextProfile.inspect(project, choice.folder) ?: return@checkContext false
             if (offeredScope != null && (profile != offeredScope.profile?.second || !offeredScope.current())) return@checkContext false
             if ((choice.recall || choice.background) && profile.startsWith("02:")) return@checkContext false
-            if (choice.continuous && !profile.startsWith("04:") && !profile.startsWith("05:") ||
-                choice.semantic && !profile.startsWith("05:") || choice.modelRank != (model != "-")) return@checkContext false
+            val version = profile.substringBefore(':')
+            if (choice.continuous && version !in setOf("04", "05", "06") ||
+                choice.semantic && version !in setOf("05", "06") || choice.evidence && version != "06" ||
+                choice.modelRank != (model != "-")) return@checkContext false
             if (choice.modelRank && ContextModelRequest.prepare(CompanionRanking.prepare(
                     listOf("DataService.java", "DataServiceTest.java", "CardController.java"), null)
                 ).approvalStamp != model) return@checkContext false
@@ -413,13 +459,16 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             if (!state.available.containsAll(choice.roots)) return@checkContext false
             synchronized(lock) {
                 if (disposed || serial != ticket || active != null || project.isDisposed) return@checkContext false
-                if (offeredScope != null && (disabled() || savedContext() != null)) return@checkContext false
+                if (offeredScope != null && (disabled() || savedContext() != previous)) return@checkContext false
                 if (restoring != null) {
                     if (savedContext() != restoring || disabled()) return@checkContext false
                     if (restoring.known == choice.roots && eligible != choice.roots &&
                         !storage.save(approval.copy(known = eligible))) return@checkContext false
                 } else if (!storage.save(approval)) return@checkContext false
-                if (restoring == null) this.preferences.unsetValue(disabledKey)
+                if (restoring == null) {
+                    this.preferences.unsetValue(disabledKey)
+                    if (version == "06") this.preferences.setValue(evidenceDeclined, !choice.evidence)
+                }
                 active = state
                 if (choice.catalog) enqueue(state, choice.index, true)
                 state.worker = this.scope.launch(Dispatchers.IO) { maintain(state) }
@@ -432,6 +481,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         serial++
         val state = active ?: return@synchronized
         active = null
+        state.capture?.cancel()
         state.worker?.cancel()
         state.wake.close()
         state.queue.reset()
@@ -552,7 +602,8 @@ internal class IndexCoordinator(private val project: Project, private val scope:
     fun continuousIdle(epoch: Long) = continuousGrant(epoch) != null && !busy()
 
     fun observation(
-        epoch: Long, relative: String, owner: String, expectedRead: String? = null, display: Boolean = false
+        epoch: Long, relative: String, owner: String, expectedRead: String? = null, display: Boolean = false,
+        bindings: MutableList<SourceBinding>? = null
     ): ObservedFile? = checkContext {
         val grant = continuousGrant(epoch) ?: return@checkContext null
         if (!directRelative(relative) || currentOwner(relative) != owner) return@checkContext null
@@ -569,6 +620,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             val text = access.decodeObservation(revision.bytes, charset).removePrefix("\uFEFF")
             if (expectedRead != null && JavaEvidence.sourceDigest(text) != expectedRead) return@checkContext null
             JavaEvidence.read(project, text).also {
+                if (grant.evidence && it != null && bindings != null) bindings.addAll(JavaEvidence.bindings(project, text, it))
                 require(access.matchesObservation(path, revision))
             }
         } else null
@@ -579,6 +631,107 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val fields = listOf(grant.id, owner, relative, identity.toString(), contents)
         val stamp = ReviewMemory.key(if (charset == Charsets.UTF_8) fields else fields + charset.name())
         ObservedFile(relative, stamp, facts)
+    }
+
+    fun rememberSources(epoch: Long, reads: Map<SourceRevision, String>) {
+        val grant = continuousGrant(epoch)?.takeIf { it.evidence } ?: return
+        val state = active?.takeIf { it.epoch == epoch } ?: return
+        synchronized(lock) {
+            if (active !== state) return
+            state.capture?.cancel()
+            state.capture = scope.launch(Dispatchers.IO) {
+                for ((source, digest) in reads.entries.take(6)) {
+                    ensureActive()
+                    if (continuousGrant(epoch) != grant) return@launch
+                    checkContext {
+                        val path = source.relative
+                        if (path.substringBefore('/').endsWith("-local", true) ||
+                            sourceStamps(project, listOf(path), epoch)?.get(path) != source.stamp) return@checkContext
+                        val facts = mutableListOf<SourceBinding>()
+                        val file = observation(epoch, path, source.root, expectedRead = digest, bindings = facts)
+                            ?: return@checkContext
+                        if (file.facts == null || !isActive || continuousGrant(epoch) != grant) return@checkContext
+                        synchronized(lock) {
+                            if (isActive && active === state) storage.remember(grant, source.root, file, facts)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sweepEvidence(state: Activation) {
+        val grant = state.grant?.takeIf { it.evidence } ?: return
+        if (System.nanoTime() - state.nextSweep < 0) return
+        state.nextSweep = System.nanoTime() + 60_000_000_000L
+        val rows = storage.sources(grant)
+        if (rows.isEmpty()) return
+        state.sweep %= rows.size
+        val row = rows[state.sweep++]
+        if (observation(state.epoch, row.path, row.root)?.stamp != row.stamp && active === state) storage.discard(row)
+    }
+
+    suspend fun awaitEvidence(epoch: Long) {
+        val capture = active?.takeIf { it.epoch == epoch }?.capture ?: return
+        withTimeoutOrNull(750) { capture.join() }
+    }
+
+    fun evidenceHints(epoch: Long, task: String, anchor: String?): List<String> {
+        val grant = continuousGrant(epoch)?.takeIf { it.evidence } ?: return emptyList()
+        if (anchor != null && !anchor.endsWith(".java")) return emptyList()
+        val all = storage.sources(grant)
+        if (all.isEmpty()) return emptyList()
+        val terms = Regex("[A-Za-z_][A-Za-z_0-9]{2,95}|\\b[1-5][0-9]{2}\\b")
+            .findAll(task.take(4096)).map { it.value }.take(64).toSet()
+        val status = terms.any { it.equals("http", true) || it.equals("status", true) || it == "HttpStatus" }
+        val keys = terms.filter { it.first().isLetter() || status }.mapTo(hashSetOf(), ::contextDigest)
+        if (keys.isEmpty()) return emptyList()
+        val candidates = all.filter { it.terms.any(keys::contains) }
+        val available = active?.takeIf { it.epoch == epoch }?.available ?: return emptyList()
+        val fileNames = Regex("""[\w./-]+\.(?:java|js|jsx|ts|tsx|properties|xml|ya?ml|sql|json)\b""", RegexOption.IGNORE_CASE)
+            .findAll(task.take(4096)).map { it.value }.toList()
+        if (fileNames.any { !it.endsWith(".java") }) return emptyList()
+        val referenced = fileNames.filter { '/' in it }.map {
+            grant.selection().owner(it.removePrefix("./"), available) ?: return emptyList()
+        }.distinct()
+        val root = when {
+            anchor != null -> currentOwner(anchor)
+            referenced.isNotEmpty() -> referenced.singleOrNull()
+            else -> candidates.map { it.root }.distinct().singleOrNull()
+        } ?: return emptyList()
+        if (referenced.isNotEmpty() && root !in referenced) return emptyList()
+        val rows = all.filter { it.root == root }
+        val hits = candidates.filter { it.root == root }
+        if (hits.isEmpty() || hits.size > 4) return emptyList()
+        val subjects = hits.flatMapTo(hashSetOf()) { it.subjects }
+        val linked = rows.filter { row -> row in hits || row.subjects.any(subjects::contains) }
+        if (linked.size > 4) return emptyList()
+        val verified = linked.flatMap { row ->
+            if (!unattended(project, row.path, true)) return emptyList()
+            val facts = mutableListOf<SourceBinding>()
+            val fresh = observation(epoch, row.path, root, display = true, bindings = facts)
+            if (fresh?.stamp != row.stamp || facts.map { it.fingerprint }.toSet() != row.bindings) {
+                if (continuousGrant(epoch) == grant) storage.discard(row)
+                return emptyList()
+            }
+            facts.map { row to it }
+        }
+        val distinct = verified.groupBy { it.second.key }
+        val chosen = verified.filter { (row, fact) ->
+            row in hits && fact.key !in row.conflicts &&
+                distinct.getValue(fact.key).map { it.second.value }.distinct().size == 1 &&
+                fact.terms.any { contextDigest(it) in keys } &&
+                fileNames.all { name ->
+                    val path = name.removePrefix("./")
+                    path == row.path || '/' !in path && path == row.path.substringAfterLast('/')
+                } && (anchor == null || anchor == row.path ||
+                    anchor.substringAfterLast('/') == fact.subject.substringAfterLast('.') + ".java")
+        }.distinctBy { it.second.fingerprint }.take(3)
+        if (chosen.isEmpty() || linked.any { row ->
+                observation(epoch, row.path, root)?.stamp != row.stamp
+            } || continuousGrant(epoch) != grant || storage.sources(grant).filter { it.root == root } != rows) return emptyList()
+        return listOf("SOURCE_VERIFIED Java declarations only. No runtime, client, configuration, database or business decision inferred.") +
+            chosen.map { (row, fact) -> fact.render() + " in " + row.path }
     }
 
     private fun lookupEpoch(): Long? {
@@ -684,7 +837,8 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             savedGrant() != null -> "Saved selection. Revalidation required on the next eligible Build or learned-file lookup"
             else -> "Continuous learning off"
         }
-        return "$mode. Stored relationships: " + storage.count(projectId) + ". Stored facts: " + storage.factCount(projectId)
+        return "$mode. Stored relationships: " + storage.count(projectId) + ". Stored facts: " + storage.factCount(projectId) +
+            "\nEvidence memory " + (if (active?.grant?.evidence == true) "active. " else "off. ") + storage.evidenceStatus(projectId)
     }
 
     fun backgroundReady(epoch: Long): Boolean {
@@ -721,7 +875,10 @@ internal class IndexCoordinator(private val project: Project, private val scope:
             }
             while (currentCoroutineContext().isActive && compatible(state)) {
                 if (synchronized(lock) { state.queue.size == 0 }) {
-                    if (withTimeoutOrNull(5000) { state.wake.receiveCatching() } == null && !valid(state)) return
+                    if (withTimeoutOrNull(5000) { state.wake.receiveCatching() } == null) {
+                        if (!valid(state)) return
+                        if (!busy()) checkContext { sweepEvidence(state) }
+                    }
                     continue
                 }
                 val revision = synchronized(lock) { state.queue.revision }

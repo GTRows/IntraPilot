@@ -183,7 +183,7 @@ internal class LocalContextActions(
         }
         item("Forget all learned file relationships and facts...") {
             if (form("Stop Learning and Forget Relationships", "Forget", plain(
-                    "Stop automatic learning, revoke its project selection and clear stored relationships and semantic facts. " +
+                    "Stop automatic learning, revoke its project selection and clear relationships, semantic facts and source evidence. " +
                         "Existing notes and reviewed lookup fingerprints remain unchanged."))) index.disableLearning(true)
         }
         item("Refresh decision index") { index.refreshCatalog() }
@@ -251,7 +251,12 @@ internal class LocalContextActions(
         val continuous = JCheckBox("Context 04: remember related files across Builds and restarts", old?.continuous == true)
         val rank = JCheckBox("Context 04: automatically rank observed files with an approved model", old?.modelRank == true)
         val semantic = JCheckBox("Context 05: extract local Java facts and detect conflicts", old?.semantic == true)
+        val evidence = JCheckBox("Context 06: remember source evidence and add verified hints to Builds", old?.evidence == true)
+        evidence.addActionListener {
+            if (evidence.isSelected && !semantic.isSelected) semantic.doClick(0)
+        }
         semantic.addActionListener {
+            if (!semantic.isSelected) evidence.isSelected = false
             if (semantic.isSelected && !continuous.isSelected) continuous.doClick(0)
         }
         continuous.addActionListener {
@@ -262,6 +267,7 @@ internal class LocalContextActions(
             } else {
                 rank.isSelected = false
                 semantic.isSelected = false
+                evidence.isSelected = false
             }
         }
         val agree = JCheckBox("I checked project instructions and authorize this selection until revoked.")
@@ -272,13 +278,13 @@ internal class LocalContextActions(
             add(choices, BorderLayout.NORTH)
             add(JPanel(GridLayout(0, 1)).apply {
                 add(JLabel("Personal folder (name ending in -local)"))
-                add(folder); add(warm); add(catalog); add(serve); add(learn); add(recall); add(background); add(continuous); add(rank); add(semantic); add(agree)
+                add(folder); add(warm); add(catalog); add(serve); add(learn); add(recall); add(background); add(continuous); add(rank); add(semantic); add(evidence); add(agree)
             }, BorderLayout.SOUTH)
         }
         if (!form("Local Context for This Project", "Apply", body) || !agree.isSelected) return
         val selection = ContextScope(folder.text.trim(), choices.selection(),
             warm.isSelected, catalog.isSelected, serve.isSelected, learn.isSelected, recall.isSelected, background.isSelected,
-            continuous.isSelected, rank.isSelected, semantic.isSelected)
+            continuous.isSelected, rank.isSelected, semantic.isSelected, evidence.isSelected)
         if (!selection.valid(roots.toSet())) return notice("Select a compatible folder, roots and features. Use Disable to stop.")
         val model = if (selection.modelRank) {
             withContext(Dispatchers.IO) {
@@ -294,13 +300,13 @@ internal class LocalContextActions(
             val facts = if (selection.semantic) "After a complete saved Java read, inspect local validation " +
                 "annotations and literal boolean declarations. Store hashed subjects, values, conflicts and up to " +
                 "eight recent Build fingerprints per fact for 90 days. Where facts exist, all must be stable for automatic " +
-                "ranking. Other files can still rank by association. No facts are sent to the model.\n\n" else ""
+                "ranking. Other files can still rank by association. No facts are sent for ranking.\n\n" else ""
             val preview = "For this project and these roots only: " + selection.roots.sorted().joinToString() +
                 "\nSave the folder and root selection in local IDE settings until revoked. Restore the selection on a " +
                 "Build or learned-file lookup if the profile, project, branch and permissions still match. " +
                 "Store relative filenames, fingerprints and counts locally for up to 90 days after last use. " +
                 "Use them for file suggestions. No automatic attachments or note writes. Stop or forget via Local context.\n\n" +
-                facts + destination
+                facts + (if (selection.evidence) ee.carlrobert.codegpt.agent.context.AutomaticContext.evidenceNotice + "\n\n" else "") + destination
             if (!form("Continuous Learning Across Sessions", "Enable until revoked", plain(preview, 16))) return
         }
         val ok = withContext(Dispatchers.IO) { index.activate(selection, model?.approvalStamp ?: "-", roots.toSet()) }

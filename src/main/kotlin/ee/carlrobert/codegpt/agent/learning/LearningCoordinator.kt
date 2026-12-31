@@ -104,7 +104,8 @@ internal class LearningCoordinator(private val project: Project, private val sco
         if (!matches(sessionId, ticket)) return null
         return TurnEvidence(sessionId, message.id, epoch, {
             !project.isDisposed && matches(sessionId, ticket) && index.learningEpoch() == epoch
-        }, { synchronized(this) { changes } }, index.continuousGrant(epoch)?.semantic == true) { path -> checkContext { revision(index, path, epoch) } }
+        }, { synchronized(this) { changes } }, index.continuousGrant(epoch)?.semantic == true,
+            index.continuousGrant(epoch)?.evidence == true) { path -> checkContext { revision(index, path, epoch) } }
     }
 
     private fun revision(index: IndexCoordinator, name: String, epoch: Long): SourceRevision? {
@@ -127,6 +128,11 @@ internal class LearningCoordinator(private val project: Project, private val sco
         val revision = synchronized(this) { changes }
         val index = project.getServiceIfCreated(IndexCoordinator::class.java)
         val grant = index?.continuousGrant(evidence.epoch)
+        currentCoroutineContext().ensureActive()
+        if (grant?.evidence == true) {
+            val reads = evidence.takeSources()
+            if (reads.isNotEmpty()) index.rememberSources(evidence.epoch, reads)
+        }
         val item = evidence.seal() ?: return
         val context = currentCoroutineContext()
         context.ensureActive()

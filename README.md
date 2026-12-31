@@ -98,6 +98,14 @@ In a trusted project, start with a task in a normal Agent Build tab. No setup co
 
 A compatible Context 04 or 05 profile can offer local learning in the IDE. Declining keeps task context available and suppresses further offers for this project. The offer grants no model ranking, semantic analysis or automatic writes. In Local Context, Context 04 remembers related files across Builds after separate standing approval. Context 05 adds local Java declaration analysis and tracks conflicting observations. Review the selected roots, managed permissions and data budget. Disable learning to revoke it or use Forget to remove stored relationships and facts. Recheck current source before editing.
 
+### Context 06 source evidence
+
+A workflow v3 profile and all nine matching project commands can offer one local approval in an ordinary Build. Review the folder and roots before enabling it. An earlier learning grant alone cannot enable evidence recall. If you declined or changed the scope, review **Workspace > Local context > Choose roots and features**. Context 06 includes local relationship learning and Java declaration analysis. Optional managed file ranking keeps its separate authorization.
+
+After a completed Build, up to six saved, complete Java reads can supply evidence. The IDE stores relative paths and fingerprints locally for up to 90 days, with up to 128 files per project and 1,024 overall. A file observation records that a source was read. A source-verified hint names a declaration found again in the current file. For example, a supported Spring exception handler and response status can establish a declared HTTP 417 mapping. Runtime behavior, client handling, configuration, database values and business decisions require independent evidence.
+
+For a relevant Build, the plugin checks the current permissions, project, branch, root, source revision and symbol binding. Ambiguous or conflicting results are withheld. Up to three matching declarations may enter the normal Build prompt as untrusted context. Recall requires no additional model call. Inspect status, disable or forget the evidence under **Local context**. Decision catalog v1 and manual `/learn` write approvals stay separate.
+
 ## IntelliJ workflows in 0.2.3
 
 - **Agent and Chat** show elapsed time for each prompt across stages and retries. The final time remains in the response header. Large pasted blocks stay editable when IntelliJ recreates the input editor.

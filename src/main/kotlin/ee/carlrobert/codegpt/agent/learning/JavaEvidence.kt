@@ -112,6 +112,72 @@ internal object JavaEvidence {
         }
     }
 
+
+    private val statuses = mapOf(
+        "OK" to 200, "CREATED" to 201, "ACCEPTED" to 202, "NO_CONTENT" to 204,
+        "BAD_REQUEST" to 400, "UNAUTHORIZED" to 401, "FORBIDDEN" to 403, "NOT_FOUND" to 404,
+        "METHOD_NOT_ALLOWED" to 405, "CONFLICT" to 409, "GONE" to 410, "PRECONDITION_FAILED" to 412,
+        "UNSUPPORTED_MEDIA_TYPE" to 415, "EXPECTATION_FAILED" to 417, "UNPROCESSABLE_ENTITY" to 422,
+        "TOO_MANY_REQUESTS" to 429, "INTERNAL_SERVER_ERROR" to 500, "BAD_GATEWAY" to 502,
+        "SERVICE_UNAVAILABLE" to 503, "GATEWAY_TIMEOUT" to 504
+    )
+
+    fun bindings(project: Project, text: String, facts: List<JavaFact>): List<SourceBinding> = runReadAction {
+        val file = PsiFileFactory.getInstance(project)
+            .createFileFromText("Evidence.java", JavaFileType.INSTANCE, text) as? PsiJavaFile
+            ?: return@runReadAction emptyList()
+        val imports = file.importList?.importStatements.orEmpty().filterNot { it.isOnDemand }
+            .mapNotNull { it.qualifiedName }.groupBy { it.substringAfterLast('.') }
+        val declared = PsiTreeUtil.findChildrenOfType(file, com.intellij.psi.PsiClass::class.java).mapNotNull { it.name }
+        fun qualified(ref: String): String? = when {
+            '.' in ref -> ref
+            ref in declared -> null
+            else -> imports[ref]?.singleOrNull()
+        }
+        val result = facts.filter { it.value != Finding.BOTH }.mapTo(mutableListOf()) {
+            SourceBinding(it.subject, it.facet.name, it.label, it.subject, setOf(
+                it.subject.substringBefore('#').substringAfterLast('.'), it.subject.substringAfter('#').removeSuffix("()")))
+        }
+        for (type in file.classes) {
+            val owner = type.qualifiedName ?: continue
+            if (owner.length > 200 || !owner.split('.').all(name::matches)) continue
+            val overloaded = type.methods.groupingBy { it.name }.eachCount()
+            for (method in type.methods) {
+                if (method.isConstructor || method.body == null || !name.matches(method.name) ||
+                    overloaded[method.name] != 1) continue
+                fun attribute(kind: String, alias: String): com.intellij.psi.PsiAnnotationMemberValue? {
+                    val annotation = method.modifierList.annotations.singleOrNull {
+                        qualified(it.nameReferenceElement?.text.orEmpty()) == "org.springframework.web.bind.annotation.$kind"
+                    } ?: return null
+                    val pair = annotation.parameterList.attributes.singleOrNull() ?: return null
+                    if (pair.name != null && pair.name != "value" && pair.name != alias) return null
+                    val value = pair.value
+                    return if (value is com.intellij.psi.PsiArrayInitializerMemberValue) value.initializers.singleOrNull() else value
+                }
+                val literal = attribute("ExceptionHandler", "exception") as? com.intellij.psi.PsiClassObjectAccessExpression
+                    ?: continue
+                val exception = literal.operand.text
+                if (exception.length > 200 || !exception.split('.').all(name::matches)) continue
+                val simple = exception.substringAfterLast('.')
+                val subject = when {
+                    '.' in exception -> exception
+                    imports[simple] != null -> imports[simple]?.singleOrNull() ?: continue
+                    else -> exception
+                }
+                if (subject.length > 200 || !subject.split('.').all(name::matches)) continue
+                val ref = attribute("ResponseStatus", "code") as? com.intellij.psi.PsiReferenceExpression ?: continue
+                if (ref.qualifierExpression?.text == "HttpStatus" && type.fields.any { it.name == "HttpStatus" }) continue
+                if (qualified(ref.qualifierExpression?.text ?: continue) != "org.springframework.http.HttpStatus") continue
+                val status = ref.referenceName ?: continue
+                val code = statuses[status] ?: continue
+                val symbol = "$owner#" + method.name
+                result += SourceBinding(subject, "declares HTTP", "$code ($status)", symbol,
+                    setOf(simple, owner.substringAfterLast('.'), method.name, status, code.toString()))
+            }
+        }
+        result.takeIf { it.size <= 32 }.orEmpty()
+    }
+
     private fun zeroBound(annotation: PsiAnnotation): Boolean? {
         val args = annotation.parameterList.attributes
         val values = args.associate { (it.name ?: "value") to (it.value as? PsiLiteralExpression)?.value }
