@@ -3,7 +3,7 @@ package ee.carlrobert.codegpt.toolwindow.agent
 import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerEx
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.lang.annotation.HighlightSeverity
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
@@ -79,7 +79,7 @@ internal class EditDiagnostics {
             try {
                 if (feedbackPath(project, path.toString(), AgentOperation.DIAGNOSTICS) != path ||
                     feedbackPath(project, path.toString()) != path) return
-                val entries = runReadAction { errors(project, document, before) }
+                val entries = readNow { errors(project, document, before) }
                 project.service<EditDiagnostics>().remember(path, before, entries)
             } catch (stop: ProcessCanceledException) {
                 throw stop
@@ -120,9 +120,9 @@ internal class EditDiagnostics {
                     continue
                 }
                 val before = project.service<EditDiagnostics>().prior(file, change.beforeText)
-                val after = runReadAction {
-                    val vf = LocalFileSystem.getInstance().findFileByNioFile(file) ?: return@runReadAction null
-                    val document = FileDocumentManager.getInstance().getCachedDocument(vf) ?: return@runReadAction null
+                val after = readNow {
+                    val vf = LocalFileSystem.getInstance().findFileByNioFile(file) ?: return@readNow null
+                    val document = FileDocumentManager.getInstance().getCachedDocument(vf) ?: return@readNow null
                     errors(project, document, change.afterText)
                 }
                 appendLine(Path.of(requireNotNull(project.basePath)).relativize(file))

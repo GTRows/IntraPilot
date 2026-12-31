@@ -9,7 +9,7 @@ public class CodeGPTBundle extends DynamicBundle {
   private static final CodeGPTBundle INSTANCE = new CodeGPTBundle();
 
   private CodeGPTBundle() {
-    super("messages.codegpt");
+    super(CodeGPTBundle.class, "messages.codegpt");
   }
 
   public static String get(

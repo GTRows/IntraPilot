@@ -274,7 +274,7 @@ internal fun explicitLines(project: Project, file: VirtualFile, range: IntRange)
     require(file.isValid && file.isInLocalFileSystem && !file.fileType.isBinary &&
         project.service<ProxyAISettingsService>().isVirtualFileVisible(file) &&
         ModelFileAccess.projectPath(project, file.path) != null)
-    return com.intellij.openapi.application.ReadAction.compute<SelectionTagDetails, RuntimeException> {
+    return ee.carlrobert.codegpt.util.readNow {
         val doc = requireNotNull(com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file))
         require(range.last <= doc.lineCount)
         val from = doc.getLineStartOffset(range.first - 1)

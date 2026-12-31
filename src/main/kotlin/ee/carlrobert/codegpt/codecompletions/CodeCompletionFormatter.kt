@@ -4,7 +4,7 @@ package ee.carlrobert.codegpt.codecompletions
 
 import com.intellij.lang.LanguageCommenters
 import com.intellij.lang.LanguageParserDefinitions
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.util.TextRange
@@ -25,7 +25,7 @@ class CodeCompletionFormatter(private val editor: Editor) {
     }
 
     private val languageId = editor.virtualFile?.fileType?.name
-    private val cursorPosition = runReadAction { editor.caretModel.offset }
+    private val cursorPosition = readNow { editor.caretModel.offset }
     private val document = editor.document
     private val lineNumber = document.getLineNumber(cursorPosition)
     private val lineStartOffset = document.getLineStartOffset(lineNumber)

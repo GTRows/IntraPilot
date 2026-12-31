@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.nextedit
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -100,7 +100,7 @@ object NextEditPromptUtil {
             for (vf in files) {
                 if (count >= maxSnippets) break
                 val path = vf.path
-                val content = runReadAction {
+                val content = readNow {
                     FileDocumentManager.getInstance().getDocument(vf)?.text
                         ?: runCatching { VfsUtilCore.loadText(vf) }.getOrNull()
                 } ?: ""

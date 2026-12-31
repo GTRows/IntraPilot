@@ -260,7 +260,7 @@ internal object IntegrationReader {
             require(depth < 48)
             if (node.isTextual) require(!node.asText().contains(secret))
             if (node.isObject) {
-                val fields = node.fields()
+                val fields = node.properties().iterator()
                 while (fields.hasNext()) {
                     val (key, value) = fields.next()
                     require(!key.contains(secret))

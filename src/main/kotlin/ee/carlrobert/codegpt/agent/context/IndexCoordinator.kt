@@ -4,7 +4,7 @@ import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.EditorFactory
@@ -252,7 +252,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
 
     private fun membership(): Membership {
         val roots = linkedSetOf(".")
-        runReadAction {
+        readNow {
             ProjectRootManager.getInstance(project).contentRoots.mapNotNullTo(roots) { relative(it.path)?.ifEmpty { null } }
         }
         val heads = GitUtil.roots(project).mapValues { (_, repo) -> repo.currentBranchName to repo.currentRevision }
@@ -555,8 +555,8 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         if (!unattended(project, relative, search)) return null
         val path = ProjectFileAccess(base).resolve(relative)
         if (path.toRealPath().toString() != path.toString()) return null
-        return runReadAction {
-            val file = LocalFileSystem.getInstance().findFileByNioFile(path) ?: return@runReadAction null
+        return readNow {
+            val file = LocalFileSystem.getInstance().findFileByNioFile(path) ?: return@readNow null
             val manager = FileDocumentManager.getInstance()
             val doc = manager.getCachedDocument(file)
             file.takeIf {
@@ -612,7 +612,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         val identity = access.fileIdentity(path)
         require(Files.size(path) in 1L..1048576L)
         val file = checkedFile(relative, false) ?: return@checkContext null
-        val charset = runReadAction { ProjectFileAccess.fileCharset(project, file) }
+        val charset = readNow { ProjectFileAccess.fileCharset(project, file) }
         val revision = access.observationRevision(path, charset)
         require(revision.exists && revision.bytes.size in 1..1048576 && access.matchesObservation(path, revision))
         val facts = if ((display || expectedRead != null) && grant.semantic &&
@@ -627,7 +627,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         require(access.fileIdentity(path) == identity && currentOwner(relative) == owner && continuousGrant(epoch) == grant)
         val contents = java.util.HexFormat.of().formatHex(
             java.security.MessageDigest.getInstance("SHA-256").digest(revision.bytes))
-        require(runReadAction { file.isValid && ProjectFileAccess.fileCharset(project, file) == charset })
+        require(readNow { file.isValid && ProjectFileAccess.fileCharset(project, file) == charset })
         val fields = listOf(grant.id, owner, relative, identity.toString(), contents)
         val stamp = ReviewMemory.key(if (charset == Charsets.UTF_8) fields else fields + charset.name())
         ObservedFile(relative, stamp, facts)
@@ -949,7 +949,7 @@ internal class IndexCoordinator(private val project: Project, private val scope:
         } ?: return false
         if (!current() || !valid(state) || owner(state, relative) != root ||
             checkedFile(relative, !index) != file || !access.matches(path, disk)) return false
-        return runReadAction {
+        return readNow {
             synchronized(lock) { stable() && publish() }
         }
     }

@@ -11,7 +11,6 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.highlighter.EditorHighlighterFactory
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
@@ -501,7 +500,7 @@ class SkillsForm(private val project: Project) {
             )
             return
         }
-        FileEditorManager.getInstance(project).openFile(file, true)
+        com.intellij.openapi.fileEditor.OpenFileDescriptor(project, file).navigate(true)
     }
 
     private fun resolveCreationDirectory(): Path? {

@@ -67,7 +67,7 @@ class PersonasDetailsPanel(onSelected: (PersonaPromptDetails) -> Unit) : PromptD
                         override fun documentChanged(event: DocumentEvent) {
                             listener(invoke())
                         }
-                    })
+                    }, this@PersonaEditorPanel)
                 }
 
                 override fun invoke(): Boolean {

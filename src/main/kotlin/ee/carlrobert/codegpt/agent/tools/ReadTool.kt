@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.agent.tools
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.JSONSerializer
 import com.google.common.io.ByteStreams
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -295,20 +295,20 @@ class ReadTool(
         val start = (args.offset ?: 1).coerceAtLeast(1) - 1
         val modified = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS)
         val manager = FileDocumentManager.getInstance()
-        val (document, stamp, charset) = runReadAction {
+        val (document, stamp, charset) = readNow {
             val doc = file?.let { manager.getCachedDocument(it) }
             Triple(doc, doc?.modificationStamp, ProjectFileAccess.fileCharset(project, file))
         }
-        val dirty = runReadAction { document != null && manager.isDocumentUnsaved(document) }
-        fun verify() = runReadAction {
+        val dirty = readNow { document != null && manager.isDocumentUnsaved(document) }
+        fun verify() = readNow {
             checkCancelled()
-            if (file == null) return@runReadAction true
+            if (file == null) return@readNow true
             require(file.isValid && file.toNioPath() == path && ProjectFileAccess.fileCharset(project, file) == charset) {
                 "File changed while reading"
             }
             val current = manager.getCachedDocument(file)
             // The editor can open an unchanged disk file while its first page is being tokenized.
-            if (document == null && current != null && !manager.isDocumentUnsaved(current)) return@runReadAction false
+            if (document == null && current != null && !manager.isDocumentUnsaved(current)) return@readNow false
             require(current === document && (document == null || document.modificationStamp == stamp &&
                 manager.isDocumentUnsaved(document) == dirty)) { "File changed while reading" }
             true
@@ -321,11 +321,11 @@ class ReadTool(
             }?.let { return@readPageChecked it }
         }
         // Take only a bounded immutable range under the IDEA read lock. Disk I/O and tokenization stay outside it.
-        val lines = runReadAction {
+        val lines = readNow {
             // A large clean IDEA document may be only a preview of the file.
             if (document == null || file == null || !dirty &&
                 (size > ProjectFileAccess.MAX_BYTES || file.timeStamp != modified.toMillis() || file.length != size))
-                return@runReadAction null
+                return@readNow null
             verify()
             require(document.textLength <= ProjectFileAccess.MAX_READ_BYTES) { "File is too large" }
             val count = (args.limit ?: budget.lines).coerceIn(1, budget.lines)

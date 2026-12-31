@@ -8,7 +8,7 @@ import com.intellij.codeInsight.inline.completion.elements.InlineCompletionEleme
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionGrayTextElement
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Editor
@@ -33,7 +33,7 @@ class CodeCompletionEventListener(
     private val targetPath = targetFile?.path
     private val cancelled = AtomicBoolean(false)
     private val documentStamp = editor.document.modificationStamp
-    private val cursorOffset = runReadAction { editor.caretModel.offset }
+    private val cursorOffset = readNow { editor.caretModel.offset }
     private val prefix = editor.document.getText(TextRange(0, cursorOffset))
     private val suffix =
         editor.document.getText(TextRange(cursorOffset, editor.document.textLength))
@@ -52,7 +52,7 @@ class CodeCompletionEventListener(
             return
         }
 
-        val finalResult = runReadAction {
+        val finalResult = readNow {
             if (isCurrentPosition()) CodeCompletionFormatter(editor).format(messageBuilder.toString()) else ""
         }
         if (finalResult.isEmpty()) {
@@ -61,7 +61,7 @@ class CodeCompletionEventListener(
         }
         runInEdt {
             try {
-                if (!runReadAction { isCurrentPosition() }) return@runInEdt
+                if (!readNow { isCurrentPosition() }) return@runInEdt
                 val file = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(editor.document)
                 if (file != targetFile || file?.path != targetPath || !ModelFileAccess.isAllowed(file)) {
                     cache?.clear()

@@ -2,14 +2,12 @@
 
 package ee.carlrobert.codegpt.inlineedit
 
-import com.intellij.ide.IdeEventQueue
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.project.Project
-import java.awt.AWTEvent
 import java.awt.event.KeyEvent
 import javax.swing.KeyStroke
 
@@ -18,10 +16,10 @@ class InlineEditKeyEventDispatcher(
     private val editor: EditorEx,
     private val onAccept: () -> Unit,
     private val onReject: () -> Unit,
-) : IdeEventQueue.EventDispatcher, Disposable {
+) : java.awt.KeyEventDispatcher, Disposable {
 
-    override fun dispatch(e: AWTEvent): Boolean {
-        if (e !is KeyEvent) return false
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.isConsumed || editor.isDisposed || !editor.contentComponent.isFocusOwner) return false
         if (e.id != KeyEvent.KEY_PRESSED) return false
 
         val selected = FileEditorManager.getInstance(project).selectedTextEditor
@@ -35,7 +33,9 @@ class InlineEditKeyEventDispatcher(
     }
 
     fun register(parent: Disposable) {
-        IdeEventQueue.Companion.getInstance().addDispatcher(this, parent)
+        val manager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        manager.addKeyEventDispatcher(this)
+        com.intellij.openapi.util.Disposer.register(parent) { manager.removeKeyEventDispatcher(this) }
     }
 
     override fun dispose() {

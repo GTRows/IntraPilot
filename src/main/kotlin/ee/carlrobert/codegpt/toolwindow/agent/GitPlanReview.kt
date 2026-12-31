@@ -2,7 +2,7 @@ package ee.carlrobert.codegpt.toolwindow.agent
 
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -119,7 +119,7 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
         val path = root.resolve(file.path)
         val access = ProjectFileAccess(project.basePath)
         val local = LocalFileSystem.getInstance().findFileByNioFile(path)
-        val content = runReadAction {
+        val content = readNow {
             local?.let { FileDocumentManager.getInstance().getCachedDocument(it) }?.let { document ->
                 require(document.textLength <= 250_000)
                 document.text
@@ -137,8 +137,7 @@ internal class GitPlanReview(private val project: Project, private val openPlan:
         if (choices.isEmpty()) {
             Messages.showInfoMessage(project, "No eligible entries.", heading)
             -1
-        } else Messages.showChooseDialog(project, heading, "Git review", null,
-            choices.toTypedArray(), choices.first())
+        } else reviewChoice(project, heading, "Git review", choices.toTypedArray())
     }
 
     suspend fun choose() {

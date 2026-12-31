@@ -227,8 +227,7 @@ class UserMessagePanel @JvmOverloads constructor(
                             val actionLink = ActionLink(
                                 Paths.get(it.path).fileName.toString(),
                                 ActionListener { _: ActionEvent ->
-                                    FileEditorManager.getInstance(project)
-                                        .openFile(Objects.requireNonNull(it), true)
+                                    com.intellij.openapi.fileEditor.OpenFileDescriptor(project, Objects.requireNonNull(it)).navigate(true)
                                 })
                             actionLink.icon =
                                 if (it.isDirectory) AllIcons.Nodes.Folder else it.fileType.icon

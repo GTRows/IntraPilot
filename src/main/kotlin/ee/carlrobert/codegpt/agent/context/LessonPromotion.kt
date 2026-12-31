@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.agent.context
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -81,7 +81,7 @@ internal fun pairRevision(project: Project, target: LessonTarget): PairRevision?
         if (sameName.isEmpty() && !required && Files.notExists(path)) return null
         require(sameName.single().fileName.toString() == path.fileName.toString())
         val vf = LocalFileSystem.getInstance().findFileByNioFile(path)
-        require(vf == null || runReadAction { !FileDocumentManager.getInstance().isFileModified(vf) })
+        require(vf == null || readNow { !FileDocumentManager.getInstance().isFileModified(vf) })
         val fileId = access.fileIdentity(path)
         val revision = access.revision(path)
         require(revision.exists && revision.bytes.size <= 65536)
@@ -106,7 +106,7 @@ internal fun sourceStamps(project: Project, names: Collection<String>, epoch: Lo
         val fileId = access.fileIdentity(path)
         val attrs = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java,
             java.nio.file.LinkOption.NOFOLLOW_LINKS)
-        val stamp = runReadAction {
+        val stamp = readNow {
             val file = requireNotNull(LocalFileSystem.getInstance().findFileByNioFile(path))
             require(file.isValid && !file.isDirectory && !FileDocumentManager.getInstance().isFileModified(file))
             file.modificationStamp

@@ -142,7 +142,7 @@ private class ToolCallHeaderPanel(
                             fileLink.line - 1,
                             fileLink.column ?: 0
                         )
-                        FileEditorManager.getInstance(project).openTextEditor(descriptor, true)
+                        descriptor.navigate(true)
                     } else {
                         OpenFileAction.openFile(vf, project)
                     }

@@ -10,7 +10,6 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.util.Processor
-import com.intellij.util.indexing.FindSymbolParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -53,21 +52,20 @@ class NativeFileSearchProvider(private val project: Project) : FileSearchProvide
 
         return withContext(Dispatchers.Default) {
             readAction {
-                val model = GotoFileModel(project)
-                val provider = model.getItemProvider(null)
+                val fileModel = GotoFileModel(project)
+                val provider = fileModel.getItemProvider(null)
                 val viewModel = object : ChooseByNameViewModel {
-                    override fun getProject(): Project = project
-                    override fun getModel() = model
+                    override fun getProject(): Project = this@NativeFileSearchProvider.project
+                    override fun getModel() = fileModel
                     override fun isSearchInAnyPlace(): Boolean = false
                     override fun transformPattern(pattern: String): String {
-                        return ChooseByNamePopup.getTransformedPattern(pattern, model)
+                        return ChooseByNamePopup.getTransformedPattern(pattern, fileModel)
                     }
 
                     override fun canShowListForEmptyPattern(): Boolean = false
                     override fun getMaximumListSizeLimit(): Int = limit
                 }
                 val searchScope = GlobalSearchScope.projectScope(project)
-                val parameters = FindSymbolParameters.wrap(normalizedSearchText, searchScope)
                 val progressIndicator = EmptyProgressIndicator()
                 val seenPaths = LinkedHashSet<String>()
                 val matches = mutableListOf<FileSearchCandidate>()
@@ -85,48 +83,11 @@ class NativeFileSearchProvider(private val project: Project) : FileSearchProvide
                     return matches.size < limit
                 }
 
-                when (provider) {
-                    is ChooseByNameInScopeItemProvider -> {
-                        provider.filterElementsWithWeights(
-                            viewModel,
-                            parameters,
-                            progressIndicator,
-                            Processor { descriptor ->
-                                ProgressManager.checkCanceled()
-                                val file = descriptor.item.toVirtualFile() ?: return@Processor true
-                                appendCandidate(file)
-                            }
-                        )
-                    }
-
-                    is ChooseByNameWeightedItemProvider -> {
-                        provider.filterElementsWithWeights(
-                            viewModel,
-                            normalizedSearchText,
-                            false,
-                            progressIndicator,
-                            Processor { descriptor ->
-                                ProgressManager.checkCanceled()
-                                val file = descriptor.item.toVirtualFile() ?: return@Processor true
-                                appendCandidate(file)
-                            }
-                        )
-                    }
-
-                    else -> {
-                        provider.filterElements(
-                            viewModel,
-                            normalizedSearchText,
-                            false,
-                            progressIndicator,
-                            Processor { item ->
-                                ProgressManager.checkCanceled()
-                                val file = item.toVirtualFile() ?: return@Processor true
-                                appendCandidate(file)
-                            }
-                        )
-                    }
-                }
+                provider.filterElements(viewModel, normalizedSearchText, false, progressIndicator, Processor { item ->
+                    ProgressManager.checkCanceled()
+                    val file = item.toVirtualFile() ?: return@Processor true
+                    !searchScope.contains(file) || appendCandidate(file)
+                })
 
                 matches
             }

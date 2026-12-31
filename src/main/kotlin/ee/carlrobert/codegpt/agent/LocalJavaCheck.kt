@@ -1,7 +1,7 @@
 package ee.carlrobert.codegpt.agent
 
 import com.intellij.ide.trustedProjects.TrustedProjects
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -45,7 +45,7 @@ internal class JavaCheckPlan(val paths: List<String>, val testClass: String, val
             val decision = settings.permissionFor("Read", full, file)
             require(decision != ToolPermissionPolicy.Decision.DENY &&
                 (!settings.hasAllowRulesForTool("Read") || decision == ToolPermissionPolicy.Decision.ALLOW))
-            runReadAction {
+            readNow {
                 require(!settings.isPathIgnored(file) && !settings.isPathIgnored(full))
                 val vFile = LocalFileSystem.getInstance().findFileByPath(full)
                 val manager = FileDocumentManager.getInstance()

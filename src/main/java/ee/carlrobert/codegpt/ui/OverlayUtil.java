@@ -10,7 +10,6 @@ import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 
 import com.intellij.notification.Notification;
-import com.intellij.notification.NotificationListener;
 import com.intellij.notification.NotificationType;
 import com.intellij.notification.Notifications;
 import com.intellij.openapi.actionSystem.AnAction;
@@ -51,7 +50,6 @@ public class OverlayUtil {
       @NotNull String content, @NotNull NotificationType type, @NotNull AnAction... actions) {
     var notification =
         new Notification(NOTIFICATION_GROUP_ID, CodeGPTBundle.get("project.label"), content, type);
-    notification.setListener(new NotificationListener.UrlOpeningListener(true));
     Arrays.asList(actions).forEach(notification::addAction);
     return notification;
   }

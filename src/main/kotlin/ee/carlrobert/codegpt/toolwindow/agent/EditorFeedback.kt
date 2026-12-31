@@ -119,8 +119,7 @@ internal class EditorFeedback(
                 addActionListener {
                     val choices = checks.mapIndexed { index, row -> (index + 1).toString() + ". " + row +
                         " | " + row.plan.paths.size + " files" }.toTypedArray()
-                    val choice = Messages.showChooseDialog(project, "Review files and image before running.",
-                        "Recent checks in this tab", null, choices, choices.first())
+                    val choice = reviewChoice(project, "Review files and image before running.", "Recent checks in this tab", choices)
                     val previous = checks.getOrNull(choice)?.plan ?: return@addActionListener
                     files.text = previous.paths.joinToString("\n")
                     image.text = previous.image

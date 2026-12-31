@@ -10,7 +10,6 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
-import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -106,91 +105,89 @@ class ProjectDiagnosticsService(
 
             ApplicationManager.getApplication().invokeAndWait {
                 result = ApplicationManager.getApplication().runWriteAction<DiagnosticsReport> {
-                    DumbService.getInstance(project).runReadActionInSmartMode<DiagnosticsReport> {
-                        if (scopedPath(virtualFile) == null) {
-                            return@runReadActionInSmartMode DiagnosticsReport(
-                                filePath = virtualFile.path,
-                                filter = filter,
-                                error = DIAGNOSTICS_ACCESS_DENIED
-                            )
-                        }
-                        val document = FileDocumentManager.getInstance().getDocument(virtualFile)
-                            ?: return@runReadActionInSmartMode DiagnosticsReport(
-                                filePath = virtualFile.path,
-                                filter = filter,
-                                error = "No document found for file."
-                            )
-
-                        PsiDocumentManager.getInstance(project).commitDocument(document)
-
-                        val psiFile = PsiManager.getInstance(project).findFile(virtualFile)
-                            ?: return@runReadActionInSmartMode DiagnosticsReport(
-                                filePath = virtualFile.path,
-                                filter = filter,
-                                error = "No PSI file found for: ${virtualFile.path}"
-                            )
-
-                        val highlights = collectHighlights(document, filter.minimumSeverity())
-                            .asSequence()
-                            .filter { filter.includes(it.severity) }
-                            .mapNotNull { highlight ->
-                                extractMessage(highlight)?.let { message ->
-                                    DiagnosticEntry(highlight, message)
-                                }
-                            }
-                            .distinctBy { Triple(it.message, it.highlight.startOffset, it.highlight.severity) }
-                            .sortedWith(
-                                compareBy<DiagnosticEntry>(
-                                    { severityOrder(it.highlight.severity) },
-                                    { it.highlight.startOffset.coerceAtLeast(0) }
-                                )
-                            )
-                            .toList()
-
-                        if (highlights.isEmpty()) {
-                            return@runReadActionInSmartMode DiagnosticsReport(
-                                filePath = virtualFile.path,
-                                filter = filter
-                            )
-                        }
-
-                        val maxItems = 200
-                        val overflow = (highlights.size - maxItems).coerceAtLeast(0)
-                        val shown = highlights.take(maxItems)
-
-                        val content = buildString {
-                            append("File: ${virtualFile.name}\n")
-                            append("Path: ${virtualFile.path}\n")
-                            append("Filter: ${filter.displayName}\n\n")
-
-                            shown.forEach { entry ->
-                                val info = entry.highlight
-                                val startOffset = info.startOffset.coerceIn(0, document.textLength)
-                                val lineColText =
-                                    if (info.startOffset >= 0 && document.textLength > 0) {
-                                        val line = document.getLineNumber(startOffset) + 1
-                                        val col =
-                                            startOffset - document.getLineStartOffset(line - 1) + 1
-                                        "line $line, col $col"
-                                    } else {
-                                        "file-level"
-                                    }
-
-                                append("- [${severityLabel(info.severity)}] $lineColText: ${entry.message}\n")
-                            }
-
-                            if (overflow > 0) {
-                                append("... ($overflow more not shown)\n")
-                            }
-                        }
-
-                        DiagnosticsReport(
+                    if (scopedPath(virtualFile) == null) {
+                        return@runWriteAction DiagnosticsReport(
                             filePath = virtualFile.path,
                             filter = filter,
-                            content = content,
-                            diagnosticCount = highlights.size
+                            error = DIAGNOSTICS_ACCESS_DENIED
                         )
                     }
+                    val document = FileDocumentManager.getInstance().getDocument(virtualFile)
+                        ?: return@runWriteAction DiagnosticsReport(
+                            filePath = virtualFile.path,
+                            filter = filter,
+                            error = "No document found for file."
+                        )
+
+                    PsiDocumentManager.getInstance(project).commitDocument(document)
+
+                    val psiFile = PsiManager.getInstance(project).findFile(virtualFile)
+                        ?: return@runWriteAction DiagnosticsReport(
+                            filePath = virtualFile.path,
+                            filter = filter,
+                            error = "No PSI file found for: ${virtualFile.path}"
+                        )
+
+                    val highlights = collectHighlights(document, filter.minimumSeverity())
+                        .asSequence()
+                        .filter { filter.includes(it.severity) }
+                        .mapNotNull { highlight ->
+                            extractMessage(highlight)?.let { message ->
+                                DiagnosticEntry(highlight, message)
+                            }
+                        }
+                        .distinctBy { Triple(it.message, it.highlight.startOffset, it.highlight.severity) }
+                        .sortedWith(
+                            compareBy<DiagnosticEntry>(
+                                { severityOrder(it.highlight.severity) },
+                                { it.highlight.startOffset.coerceAtLeast(0) }
+                            )
+                        )
+                        .toList()
+
+                    if (highlights.isEmpty()) {
+                        return@runWriteAction DiagnosticsReport(
+                            filePath = virtualFile.path,
+                            filter = filter
+                        )
+                    }
+
+                    val maxItems = 200
+                    val overflow = (highlights.size - maxItems).coerceAtLeast(0)
+                    val shown = highlights.take(maxItems)
+
+                    val content = buildString {
+                        append("File: ${virtualFile.name}\n")
+                        append("Path: ${virtualFile.path}\n")
+                        append("Filter: ${filter.displayName}\n\n")
+
+                        shown.forEach { entry ->
+                            val info = entry.highlight
+                            val startOffset = info.startOffset.coerceIn(0, document.textLength)
+                            val lineColText =
+                                if (info.startOffset >= 0 && document.textLength > 0) {
+                                    val line = document.getLineNumber(startOffset) + 1
+                                    val col =
+                                        startOffset - document.getLineStartOffset(line - 1) + 1
+                                    "line $line, col $col"
+                                } else {
+                                    "file-level"
+                                }
+
+                            append("- [${severityLabel(info.severity)}] $lineColText: ${entry.message}\n")
+                        }
+
+                        if (overflow > 0) {
+                            append("... ($overflow more not shown)\n")
+                        }
+                    }
+
+                    DiagnosticsReport(
+                        filePath = virtualFile.path,
+                        filter = filter,
+                        content = content,
+                        diagnosticCount = highlights.size
+                    )
                 }
             }
 

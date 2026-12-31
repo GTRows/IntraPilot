@@ -3,7 +3,7 @@ package ee.carlrobert.codegpt.agent.tools
 import ai.koog.agents.core.tools.Tool
 import ai.koog.serialization.JSONSerializer
 import ai.koog.serialization.typeToken
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiErrorElement
@@ -49,7 +49,7 @@ class EditSymbolTool(private val editor: ConfirmingEditTool) : Tool<EditSymbolTo
             val body = ProjectFileAccess.normalizeText(args.newBody).trim()
             require(args.shortDescription.isNotBlank() && args.symbol.count { it == '#' } == 1 &&
                 body.length <= ProjectFileAccess.MAX_BYTES && body.startsWith('{') && body.endsWith('}')) { hint }
-            val ext = runReadAction {
+            val ext = readNow {
                 com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(document)?.extension?.lowercase()
             }
             if (ext != null && ext != "java") {
@@ -59,7 +59,7 @@ class EditSymbolTool(private val editor: ConfirmingEditTool) : Tool<EditSymbolTo
                 requireNotNull(range) { hint }
                 return@structured EditTool.Match(range.first, before.substring(range), body, false)
             }
-            runReadAction {
+            readNow {
                 val manager = PsiDocumentManager.getInstance(project)
                 require(manager.isCommitted(document) && document.text == before) { EditTool.Issue.STALE.hint }
                 val file = requireNotNull(manager.getPsiFile(document) as? PsiJavaFile) { hint }

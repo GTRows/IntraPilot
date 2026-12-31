@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.codecompletions
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.editor.Editor
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,7 +46,7 @@ class CodeCompletionCacheService() {
             targetDocument = editor.document
             targetPath = path
         }
-        val caretOffset = runReadAction { editor.caretModel.offset }
+        val caretOffset = readNow { editor.caretModel.offset }
         val prefix = editor.document.text.substring(0, caretOffset)
         val suffix = editor.document.text.substring(caretOffset)
         return getCache(prefix, suffix)

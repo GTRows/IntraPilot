@@ -135,10 +135,12 @@ public final class ChatToolWindowContentManager {
       return toolWindow;
     }
 
-    var registeredToolWindow = toolWindowManager.registerToolWindow(
-        "ProxyAI",
-        true,
-        ToolWindowAnchor.RIGHT);
+    var registeredToolWindow = toolWindowManager.registerToolWindow("ProxyAI", builder -> {
+      builder.anchor = ToolWindowAnchor.RIGHT;
+      builder.canCloseContent = true;
+      builder.icon = Icons.DefaultSmall;
+      return kotlin.Unit.INSTANCE;
+    });
     registeredToolWindow.setIcon(Icons.DefaultSmall);
     registeredToolWindow.setStripeTitle(CodeGPTBundle.get("project.label"));
     new ProxyAIToolWindowFactory().createToolWindowContent(project, registeredToolWindow);

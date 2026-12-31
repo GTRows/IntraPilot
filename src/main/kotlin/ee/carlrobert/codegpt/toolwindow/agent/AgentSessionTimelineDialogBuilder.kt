@@ -264,7 +264,8 @@ internal object AgentSessionTimelineDialogBuilder {
                 dataPoints = latestPoints,
                 checkedNodeState = checkedNodeState,
                 withCheckboxes = contextSelectionEnabled && editMode
-            )
+            ),
+            com.intellij.ui.CheckboxTreeBase.CheckPolicy(true, true, false, true)
         ) {}.apply {
             isRootVisible = false
             showsRootHandles = true

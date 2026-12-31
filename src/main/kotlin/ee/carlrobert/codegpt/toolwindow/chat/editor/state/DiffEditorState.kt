@@ -165,7 +165,7 @@ abstract class DiffEditorState(
 
     private fun resetState(virtualFile: VirtualFile) {
         val fileEditorManager = FileEditorManager.getInstance(project)
-        fileEditorManager.openFile(virtualFile, true)
+        com.intellij.openapi.fileEditor.OpenFileDescriptor(project, virtualFile).navigate(true)
 
         val diffFile = fileEditorManager.openFiles.firstOrNull {
             it is ChainDiffVirtualFile && it.chain.requests

@@ -101,7 +101,7 @@ internal class JavaSymbolPickerDialog(project: Project, initialQuery: String) : 
 
     fun attachSelectedFiles(project: Project, panel: UserInputPanel) {
         if (project !== owner || project.isDisposed) return
-        val selected = com.intellij.openapi.application.runReadAction {
+        val selected = ee.carlrobert.codegpt.util.readNow {
             boxes.filter { (file, box) -> box.isSelected && file.current(project) }.keys.map { it.file }
         }
         panel.includeFiles(selected.toMutableList())

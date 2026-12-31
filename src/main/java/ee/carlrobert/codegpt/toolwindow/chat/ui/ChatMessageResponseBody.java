@@ -16,7 +16,6 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.VerticalFlowLayout;
@@ -559,7 +558,7 @@ public class ChatMessageResponseBody extends JPanel {
       }
       VirtualFile file = ModelFileAccess.findProjectFile(project, event.getDescription());
       if (file != null) {
-        FileEditorManager.getInstance(project).openFile(file, true);
+        new com.intellij.openapi.fileEditor.OpenFileDescriptor(project, file).navigate(true);
         return;
       }
 

@@ -118,7 +118,7 @@ class CustomServiceJsonEditorDialog<T>(
                 override fun documentChanged(event: DocumentEvent) {
                     listener()
                 }
-            })
+            }, disposable)
 
             registerProjectReformatShortcut(listener)
         }

@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.util
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.command.WriteCommandAction
@@ -104,7 +104,7 @@ object EditorUtil {
         return FileEditorManager.getInstance(project).openFiles
             .filter { ModelFileAccess.isAllowed(it) }
             .mapNotNull {
-                runReadAction {
+                readNow {
                     FileDetails().apply {
                         name = it.name
                         content = fileDocumentManager.getDocument(it)?.text ?: ""
@@ -144,7 +144,7 @@ object EditorUtil {
     fun String.adjustWhitespaces(editor: Editor): String {
         val document = editor.document
         ModelFileAccess.requireAllowed(document)
-        val adjustedLine = runReadAction {
+        val adjustedLine = readNow {
             val lineNumber = document.getLineNumber(editor.caretModel.offset)
             val editorLine = document.getText(
                 TextRange(
@@ -207,7 +207,7 @@ object EditorUtil {
         ModelFileAccess.requireAllowed(virtualFile)
         return try {
             val fileDocumentManager = FileDocumentManager.getInstance()
-            return runReadAction {
+            return readNow {
                 val doc = fileDocumentManager.getDocument(virtualFile)
                 doc?.text ?: virtualFile.readText()
             }
@@ -224,7 +224,7 @@ object EditorUtil {
     @JvmStatic
     fun writeDocumentContent(project: Project, virtualFile: VirtualFile, content: String): Boolean {
         ModelFileAccess.requireAllowed(virtualFile)
-        val document = runReadAction {
+        val document = readNow {
             FileDocumentManager.getInstance().getDocument(virtualFile)
         } ?: return false
 

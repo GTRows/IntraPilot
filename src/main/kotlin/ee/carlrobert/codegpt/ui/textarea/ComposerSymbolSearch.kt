@@ -156,16 +156,16 @@ internal class ComposerSymbolActionItem(
 }
 
 internal fun renderComposerSymbol(project: Project, tag: ComposerSymbolTagDetails): String =
-    ReadAction.compute<String, RuntimeException> {
-        val element = tag.pointer.element ?: return@compute ""
-        val psiFile = element.containingFile ?: return@compute ""
-        val file = psiFile.virtualFile ?: return@compute ""
-        val path = visibleSymbolPath(project, file) ?: return@compute ""
-        val sourceDocument = PsiDocumentManager.getInstance(project).getDocument(psiFile) ?: return@compute ""
-        if (sourceDocument.textLength > ee.carlrobert.codegpt.agent.tools.ProjectFileAccess.MAX_BYTES) return@compute ""
+    ee.carlrobert.codegpt.util.readNow {
+        val element = tag.pointer.element ?: return@readNow ""
+        val psiFile = element.containingFile ?: return@readNow ""
+        val file = psiFile.virtualFile ?: return@readNow ""
+        val path = visibleSymbolPath(project, file) ?: return@readNow ""
+        val sourceDocument = PsiDocumentManager.getInstance(project).getDocument(psiFile) ?: return@readNow ""
+        if (sourceDocument.textLength > ee.carlrobert.codegpt.agent.tools.ProjectFileAccess.MAX_BYTES) return@readNow ""
         val range = element.textRange
         val start = range.startOffset
-        if (start >= sourceDocument.textLength) return@compute ""
+        if (start >= sourceDocument.textLength) return@readNow ""
         val end = minOf(start + 8_000, range.endOffset, sourceDocument.textLength)
         buildString {
             append("\n## Selected symbol\n").append(path).append('\n')

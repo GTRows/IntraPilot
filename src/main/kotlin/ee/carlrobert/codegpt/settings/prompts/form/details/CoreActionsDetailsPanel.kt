@@ -104,7 +104,7 @@ class CoreActionsDetailsPanel : PromptDetailsPanel {
                         override fun documentChanged(event: DocumentEvent) {
                             listener(invoke())
                         }
-                    })
+                    }, this@CoreActionEditorPanel)
                 }
 
                 override fun invoke(): Boolean = defaultInstructions != editor.document.text

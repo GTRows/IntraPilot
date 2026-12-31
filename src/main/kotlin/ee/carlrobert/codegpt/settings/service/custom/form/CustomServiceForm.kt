@@ -654,7 +654,7 @@ class CustomServiceForm internal constructor(
     }
 
     private fun importSettingsFromFile() {
-        val fileChooserDescriptor = FileChooserDescriptorFactory.createSingleFileDescriptor()
+        val fileChooserDescriptor = com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, false)
             .apply { isForcedToUseIdeaFileChooser = true }
 
         project?.let {

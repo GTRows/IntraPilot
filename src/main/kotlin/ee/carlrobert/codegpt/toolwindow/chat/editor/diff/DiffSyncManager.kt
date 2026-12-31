@@ -6,9 +6,10 @@ import com.intellij.diff.util.Side
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.ex.EditorEx
@@ -24,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
 object DiffSyncManager {
 
     private val fileToEditors = ConcurrentHashMap<String, MutableSet<EditorEx>>()
-    private val fileToListener = ConcurrentHashMap<String, DocumentListener>()
+    private val fileToListener = ConcurrentHashMap<String, com.intellij.openapi.Disposable>()
 
     fun registerEditor(file: VirtualFile, editor: EditorEx) {
         val filePath = file.path
@@ -40,9 +41,9 @@ object DiffSyncManager {
                         val diffViewer = RESPONSE_EDITOR_DIFF_VIEWER_KEY.get(editor)
                         if (diffViewer != null) {
                             val leftSideDoc =
-                                runReadAction { diffViewer.getDocument(Side.LEFT) }
+                                readNow { diffViewer.getDocument(Side.LEFT) }
                             val rightSideDoc =
-                                runReadAction { diffViewer.getDocument(Side.RIGHT) }
+                                readNow { diffViewer.getDocument(Side.RIGHT) }
 
                             if (leftSideDoc.text == rightSideDoc.text) {
                                 continue
@@ -76,8 +77,10 @@ object DiffSyncManager {
             }
         }
 
-        val existing = fileToListener.putIfAbsent(filePath, listener)
+        val lifetime = Disposer.newDisposable()
+        val existing = fileToListener.putIfAbsent(filePath, lifetime)
         if (existing != null) {
+            Disposer.dispose(lifetime)
             return
         }
 
@@ -85,15 +88,15 @@ object DiffSyncManager {
             if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null
         }.finishOnUiThread(ModalityState.any()) { document ->
             if (document == null || fileToEditors[filePath].isNullOrEmpty()) {
-                fileToListener.remove(filePath, listener)
+                if (fileToListener.remove(filePath, lifetime)) Disposer.dispose(lifetime)
                 return@finishOnUiThread
             }
 
-            if (fileToListener[filePath] != listener) {
+            if (fileToListener[filePath] !== lifetime) {
                 return@finishOnUiThread
             }
 
-            document.addDocumentListener(listener)
+            document.addDocumentListener(listener, lifetime)
         }.submit(AppExecutorUtil.getAppExecutorService())
     }
 
@@ -103,17 +106,7 @@ object DiffSyncManager {
             set.remove(editor)
             if (set.isEmpty()) {
                 fileToEditors.remove(filePath)
-                val listener = fileToListener.remove(filePath)
-
-                if (listener != null) {
-                    ReadAction.nonBlocking<Document?> {
-                        if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null
-                    }.finishOnUiThread(ModalityState.any()) { document ->
-                        if (document != null) {
-                            document.removeDocumentListener(listener)
-                        }
-                    }.submit(AppExecutorUtil.getAppExecutorService())
-                }
+                fileToListener.remove(filePath)?.let { Disposer.dispose(it) }
             }
         }
     }

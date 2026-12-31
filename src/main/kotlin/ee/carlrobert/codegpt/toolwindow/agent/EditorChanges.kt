@@ -3,7 +3,7 @@ package ee.carlrobert.codegpt.toolwindow.agent
 import com.intellij.ide.highlighter.JavaFileType
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -151,7 +151,7 @@ internal class EditorChanges(
         }
     }
 
-    private fun current(row: LinkedCall) = runReadAction {
+    private fun current(row: LinkedCall) = readNow {
         allowed(row.file) && FileDocumentManager.getInstance().getCachedDocument(row.file)?.modificationStamp == row.stamp
     }
 
@@ -176,13 +176,13 @@ internal class EditorChanges(
     ) {
         val relative = Path.of(requireNotNull(project.basePath)).relativize(file.toNioPath()).joinToString("/")
 
-        fun valid() = runReadAction {
+        fun valid() = readNow {
             !project.isDisposed && !editor.isDisposed && java.isValid && java.virtualFile == file &&
                 editor.document.modificationStamp == stamp && PsiDocumentManager.getInstance(project)
                 .isCommitted(editor.document) && editable(file)
         }
 
-        fun location(from: Int, until: Int = from): String = runReadAction {
+        fun location(from: Int, until: Int = from): String = readNow {
             val line = editor.document.getLineNumber(from) + 1
             val last = editor.document.getLineNumber(until) + 1
             if (line == last) "$relative:$line" else "$relative:$line-$last"
@@ -197,15 +197,15 @@ internal class EditorChanges(
         }
     }
 
-    private fun target(): Target? = runReadAction {
-        if (project.isDisposed || !lifetime.isActive) return@runReadAction null
-        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@runReadAction null
+    private fun target(): Target? = readNow {
+        if (project.isDisposed || !lifetime.isActive) return@readNow null
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@readNow null
         val manager = PsiDocumentManager.getInstance(project)
         if (editor.isDisposed || editor.caretModel.caretCount != 1 || !manager.isCommitted(editor.document))
-            return@runReadAction null
-        val java = manager.getPsiFile(editor.document) as? PsiJavaFile ?: return@runReadAction null
-        val file = java.virtualFile ?: return@runReadAction null
-        if (!editable(file) || editor.document.textLength > 512_000) return@runReadAction null
+            return@readNow null
+        val java = manager.getPsiFile(editor.document) as? PsiJavaFile ?: return@readNow null
+        val file = java.virtualFile ?: return@readNow null
+        if (!editable(file) || editor.document.textLength > 512_000) return@readNow null
         Target(editor, java, file, editor.document.modificationStamp, editor.caretModel.offset,
             editor.selectionModel.selectionStart, editor.selectionModel.selectionEnd)
     }
@@ -218,23 +218,23 @@ internal class EditorChanges(
 
     suspend fun changeSignature() = withContext(Dispatchers.EDT) {
         val source = target()
-        val method = source?.let { runReadAction { javaDeclaration(it.java, it.caret) as? PsiMethod } }
+        val method = source?.let { readNow { javaDeclaration(it.java, it.caret) as? PsiMethod } }
         if (source == null || method == null) return@withContext hint("Place the caret on a method declaration name.")
-        val name = runReadAction { method.name }
+        val name = readNow { method.name }
         val dialog = SignatureDraftDialog(project, method)
         if (!dialog.showAndGet()) return@withContext
         ensureActive()
         val signature = dialog.proposed ?: return@withContext
         if (source.valid()) source.offer("Review changing this method signature.",
-            source.location(source.caret) + "\n$name -> $signature") { runReadAction { method.isValid } }
+            source.location(source.caret) + "\n$name -> $signature") { readNow { method.isValid } }
     }
 
     suspend fun extractMethod() = withContext(Dispatchers.EDT) {
         val source = target()
-        val statements = source?.let { runReadAction { extractionStatements(it.java, it.start, it.end) } }
+        val statements = source?.let { readNow { extractionStatements(it.java, it.start, it.end) } }
         if (source == null || statements.isNullOrEmpty())
             return@withContext hint("Select complete statements in a single Java block.")
-        val location = runReadAction {
+        val location = readNow {
             source.location(statements.first().textRange.startOffset, statements.last().textRange.endOffset - 1)
         }
         val extract = ExtractDraftProcessor(project, source.editor, statements)
@@ -246,14 +246,14 @@ internal class EditorChanges(
 
     suspend fun rename() = withContext(Dispatchers.EDT) {
         val source = target()
-        val symbol = source?.let { runReadAction { javaDeclaration(it.java, it.caret) } }
+        val symbol = source?.let { readNow { javaDeclaration(it.java, it.caret) } }
         if (source == null || symbol == null)
             return@withContext hint("Place the caret on a Java method or variable declaration.")
         val dialog = RenameDraftDialog(project, symbol, source.editor)
         if (!dialog.showAndGet()) return@withContext
         ensureActive()
         val target = dialog.proposed ?: return@withContext
-        val preview = runReadAction {
+        val preview = readNow {
             require(source.valid() && symbol.isValid && PsiNameHelper.getInstance(project).isIdentifier(target) &&
                 target.length <= 120 && target != symbol.name)
             RenamePreview(symbol, target, requireNotNull(symbol.name), source)
@@ -279,7 +279,7 @@ internal class EditorChanges(
         override fun execute(usages: Array<UsageInfo>) {
             if (!source.valid()) return
             source.offer("Review this Java rename.", source.location(source.caret) + "\n$original -> $proposed") {
-                runReadAction {
+                readNow {
                     symbol.isValid && symbol.name == original &&
                         usages.all { it.virtualFile?.let(this@EditorChanges::allowed) == true }
                 }

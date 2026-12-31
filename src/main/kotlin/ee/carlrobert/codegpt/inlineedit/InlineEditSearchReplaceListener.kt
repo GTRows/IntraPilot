@@ -8,7 +8,7 @@ import com.intellij.ide.BrowserUtil
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.ScrollType
@@ -397,9 +397,9 @@ class InlineEditSearchReplaceListener(
     private fun createDiffViewerLink(): ActionLink {
         return ActionLink("Open in Diff Viewer") {
             try {
-                val originalDocText = runReadAction { editor.document.text }
+                val originalDocText = readNow { editor.document.text }
                 val usedRange = targetRange()
-                val originalSelection = runReadAction { editor.document.getText(usedRange) }
+                val originalSelection = readNow { editor.document.getText(usedRange) }
                 val modifiedSelection = applyAllSearchReplaceOperations(
                     originalSelection,
                     accumulatedSearchReplaceSegments
@@ -516,7 +516,7 @@ class InlineEditSearchReplaceListener(
                 showFilteredWarning(result)
             }
             val range = targetRange()
-            val originalContent = runReadAction { editor.document.getText(range) }
+            val originalContent = readNow { editor.document.getText(range) }
             val modifiedSoFar = applySimpleSearchReplace(originalContent, result.pairs)
 
             val existingSession = editor.getUserData(CodeGPTKeys.EDITOR_INLINE_EDIT_SESSION)
@@ -545,7 +545,7 @@ class InlineEditSearchReplaceListener(
 
         try {
             val range = targetRange()
-            val originalContent = runReadAction { editor.document.getText(range) }
+            val originalContent = readNow { editor.document.getText(range) }
             val modifiedContent =
                 applyAllSearchReplaceOperations(originalContent, accumulatedSearchReplaceSegments)
             if (modifiedContent == originalContent) {
@@ -588,7 +588,7 @@ class InlineEditSearchReplaceListener(
     private fun finalizePartialResults(): Boolean {
         try {
             val range = targetRange()
-            val originalContent = runReadAction { editor.document.getText(range) }
+            val originalContent = readNow { editor.document.getText(range) }
             val modifiedContent =
                 applyAllSearchReplaceOperations(originalContent, accumulatedSearchReplaceSegments)
             if (modifiedContent == originalContent) {

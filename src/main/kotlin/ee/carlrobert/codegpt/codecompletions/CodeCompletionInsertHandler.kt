@@ -6,7 +6,7 @@ import com.intellij.codeInsight.inline.completion.InlineCompletionInsertEnvironm
 import com.intellij.codeInsight.inline.completion.InlineCompletionInsertHandler
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionElement
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.TextRange
@@ -29,10 +29,10 @@ class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
             val editor = environment.editor
             acceptCompletion(completion, editor)
 
-            val currentContent = runReadAction { editor.document.text }
-            val caretOffset = runReadAction { editor.caretModel.offset }
+            val currentContent = readNow { editor.document.text }
+            val caretOffset = readNow { editor.caretModel.offset }
 
-            val completionRange = runReadAction { editor.getUserData(CodeGPTKeys.RECENT_COMPLETION_RANGE) }
+            val completionRange = readNow { editor.getUserData(CodeGPTKeys.RECENT_COMPLETION_RANGE) }
             val contentWithImports = AutoImportOrchestrator.previewImports(editor, completionRange)
             if (contentWithImports == null) {
                 NextEditCoordinator.requestNextEdit(editor, currentContent, caretOffset, false)
@@ -47,9 +47,9 @@ class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
     }
 
     private fun acceptCompletion(completion: String, editor: Editor) {
-        val caretOffset = runReadAction { editor.caretModel.offset }
-        val startLine = runReadAction { editor.document.getLineNumber(caretOffset - completion.length) }
-        val start = runReadAction { editor.document.getLineStartOffset(startLine) }
+        val caretOffset = readNow { editor.caretModel.offset }
+        val startLine = readNow { editor.document.getLineNumber(caretOffset - completion.length) }
+        val start = readNow { editor.document.getLineStartOffset(startLine) }
         CodeGPTKeys.RECENT_COMPLETION_TEXT.set(editor, completion)
         CodeGPTKeys.RECENT_COMPLETION_RANGE.set(editor, TextRange(start, caretOffset))
 

@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.agent.tools
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.diff.impl.patch.PatchLine
 import com.intellij.openapi.diff.impl.patch.TextFilePatch
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -133,7 +133,7 @@ internal class ShelfBatch(
         val path = access.resolveHistorical(name)
         writer.checkTarget(path)
         val file = fs.findFileByNioFile(path)
-        require(file == null || runReadAction { !FileDocumentManager.getInstance().isFileModified(file) })
+        require(file == null || readNow { !FileDocumentManager.getInstance().isFileModified(file) })
         return path
     }
 

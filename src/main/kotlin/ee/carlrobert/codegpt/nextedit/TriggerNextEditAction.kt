@@ -4,7 +4,7 @@ package ee.carlrobert.codegpt.nextedit
 
 import com.intellij.codeInsight.hint.HintManagerImpl
 import com.intellij.openapi.actionSystem.DataContext
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Caret
 import com.intellij.openapi.editor.Editor
@@ -33,7 +33,7 @@ class TriggerNextEditAction : EditorAction(Handler()), HintManagerImpl.ActionToI
                     NextEditCoordinator.requestNextEdit(
                         editor,
                         editor.document.text,
-                        runReadAction { editor.caretModel.offset },
+                        readNow { editor.caretModel.offset },
                         false
                     )
                 }

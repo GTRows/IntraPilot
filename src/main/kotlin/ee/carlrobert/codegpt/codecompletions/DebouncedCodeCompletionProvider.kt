@@ -7,7 +7,7 @@ import com.intellij.codeInsight.inline.completion.*
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionGrayTextElement
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSingleSuggestion
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSuggestion
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.EditorKind
 import ee.carlrobert.codegpt.CodeGPTBundle
@@ -108,7 +108,7 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
         return isCommentTyping(event) && service<CodeCompletionService>().isCodeCompletionsEnabled()
     }
 
-    private fun isCurrentCommentRequest(request: InlineCompletionRequest, stamp: Long): Boolean = runReadAction {
+    private fun isCurrentCommentRequest(request: InlineCompletionRequest, stamp: Long): Boolean = readNow {
         val editor = request.editor
         !editor.isDisposed && !editor.selectionModel.hasSelection() &&
             editor.document.modificationStamp == stamp && editor.caretModel.offset == request.endOffset &&
@@ -127,7 +127,7 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
             typed.isBlank() || '\n' in typed || '\r' in typed
         ) return false
 
-        return runReadAction {
+        return readNow {
             standaloneLineCommentIndent(editor, event.typing.range.endOffset, requireContent = true) != null
         }
     }

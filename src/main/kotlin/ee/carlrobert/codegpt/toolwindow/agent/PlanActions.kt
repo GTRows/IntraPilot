@@ -3,7 +3,7 @@ package ee.carlrobert.codegpt.toolwindow.agent
 import com.intellij.diff.DiffManager
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -249,7 +249,7 @@ internal class PlanActions(
                 return@fileTask withContext(Dispatchers.EDT) { notice("Read permission is denied.") }
             }
             val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
-            require(runReadAction { !FileDocumentManager.getInstance().isFileModified(file) && !file.fileType.isBinary }) {
+            require(readNow { !FileDocumentManager.getInstance().isFileModified(file) && !file.fileType.isBinary }) {
                 ProjectFileAccess.DIRTY
             }
             val revision = access.revision(path, ProjectFileAccess.fileCharset(project, file))

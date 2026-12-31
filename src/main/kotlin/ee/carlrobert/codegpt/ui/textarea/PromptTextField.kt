@@ -5,12 +5,10 @@ package ee.carlrobert.codegpt.ui.textarea
 import com.intellij.codeInsight.lookup.LookupEvent
 import com.intellij.codeInsight.lookup.LookupListener
 import com.intellij.codeInsight.lookup.impl.LookupImpl
-import com.intellij.ide.IdeEventQueue
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.components.service
@@ -146,22 +144,27 @@ class PromptTextField(
         installEditorInputHandlers()
     }
 
+    private var dispatcherInstalled = false
+
+    private fun installDispatcher() {
+        if (dispatcherInstalled) return
+        dispatcherInstalled = true
+        val dispatcher = PromptTextFieldEventDispatcher(dispatcherId, onBackSpace, slashMenu) { event ->
+            if (lookup?.let { it.isShown && !it.isLookupDisposed } == true) return@PromptTextFieldEventDispatcher
+            onSubmit(getExpandedText())
+            event.consume()
+        }
+        val manager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        val handler = java.awt.KeyEventDispatcher { !it.isConsumed && dispatcher.dispatch(it) }
+        manager.addKeyEventDispatcher(handler)
+        com.intellij.openapi.util.Disposer.register(this) { manager.removeKeyEventDispatcher(handler) }
+    }
+
     override fun onEditorAdded(editor: Editor) {
         if (isFieldDisposed) {
             return
         }
-        IdeEventQueue.getInstance().addDispatcher(
-            PromptTextFieldEventDispatcher(dispatcherId, onBackSpace, slashMenu) { event ->
-                val shown = lookup?.let { it.isShown && !it.isLookupDisposed } == true
-                if (shown) {
-                    return@PromptTextFieldEventDispatcher
-                }
-
-                onSubmit(getExpandedText())
-                event.consume()
-            },
-            this
-        )
+        installDispatcher()
         val highlightTarget = (parent as? JComponent) ?: this
 
         val contentComponent = editor.contentComponent
@@ -788,7 +791,7 @@ class PromptTextField(
         val activeEditor = editor ?: return
         if (isFieldDisposed || project.isDisposed || activeEditor.isDisposed || slashMenu?.isVisible != true) return
         val document = activeEditor.document
-        val text = ReadAction.compute<String, RuntimeException> { document.text }
+        val text = ee.carlrobert.codegpt.util.readNow { document.text }
         if (!SLASH_COMMAND.matches(text) || !entry.name.startsWith(text.drop(1), ignoreCase = true)) return
         dismissSlashCommands()
         if (entry.skillDescription == null || entry.manualOnly) {
@@ -805,7 +808,7 @@ class PromptTextField(
     private fun expandProjectCommand(activeEditor: Editor, name: String, stamp: Long, manualOnly: Boolean) {
         val document = activeEditor.document
         fun canReplace() = !project.isDisposed && !isFieldDisposed && !activeEditor.isDisposed &&
-            ReadAction.compute<Boolean, RuntimeException> { document.modificationStamp == stamp }
+            ee.carlrobert.codegpt.util.readNow { document.modificationStamp == stamp }
 
         commandExpansionJob?.cancel()
         commandExpansionJob = coroutineScope.launch(Dispatchers.EDT) {

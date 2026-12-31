@@ -3,7 +3,7 @@
 package ee.carlrobert.codegpt.codecompletions
 
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.TextRange
@@ -56,7 +56,7 @@ class InfillRequest private constructor(
         constructor(editor: Editor) {
             val document = editor.document
             ModelFileAccess.requireAllowed(document)
-            val caretOffset = runReadAction { editor.caretModel.offset }
+            val caretOffset = readNow { editor.caretModel.offset }
             prefix =
                 document.getText(TextRange(0, caretOffset))
                     .truncateText(MAX_PROMPT_TOKENS, false)

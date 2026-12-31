@@ -130,7 +130,7 @@ public class ModelComboBoxAction extends ComboBoxAction {
 
 
   @Override
-  protected @NotNull DefaultActionGroup createPopupActionGroup(JComponent button) {
+  protected @NotNull DefaultActionGroup createPopupActionGroup(JComponent button, @NotNull DataContext context) {
     var actionGroup = new DefaultActionGroup();
     if (tabChoice != null) {
       actionGroup.add(new DumbAwareAction(CodeGPTBundle.get("ui.model.useDefault")) {

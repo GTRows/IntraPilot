@@ -45,7 +45,7 @@ internal object AppChain {
                 node.isTextual -> factory.textNode(value(node.asText(), false))
                 node.isArray -> factory.arrayNode().also { array -> node.forEach { array.add(replace(it, depth + 1)) } }
                 node.isObject -> factory.objectNode().also { obj ->
-                    node.fields().forEach { (key, v) -> obj.set<JsonNode>(key, replace(v, depth + 1)) }
+                    node.properties().forEach { (key, v) -> obj.set<JsonNode>(key, replace(v, depth + 1)) }
                 }
                 else -> node
             }

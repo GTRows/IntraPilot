@@ -12,7 +12,7 @@ import org.jetbrains.annotations.NotNull;
 public abstract class FileCheckboxTree extends CheckboxTree {
 
   public FileCheckboxTree(FileCheckboxTreeCellRenderer cellRenderer, CheckedTreeNode node) {
-    super(cellRenderer, node);
+    super(cellRenderer, node, new com.intellij.ui.CheckboxTreeBase.CheckPolicy(true, true, false, true));
   }
 
   public abstract List<VirtualFile> getReferencedFiles();

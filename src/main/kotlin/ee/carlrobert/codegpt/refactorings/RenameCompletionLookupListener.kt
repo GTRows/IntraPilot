@@ -10,7 +10,7 @@ import com.intellij.codeInsight.lookup.LookupManagerListener
 import com.intellij.codeInsight.lookup.impl.LookupImpl
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.psi.PsiFile
@@ -54,7 +54,7 @@ class RenameCompletionLookupListener : LookupManagerListener {
 
         scope.launch {
             if (ModelFileAccess.projectPath(project, file.path) == null) return@launch
-            val code = runReadAction {
+            val code = readNow {
                 context.takeIf { !project.isDisposed && it.isValid && it.containingFile?.virtualFile == file }?.text
             }?.takeIf { it.isNotBlank() } ?: return@launch
             if (!isNameLookupEnabled()) return@launch
@@ -93,7 +93,7 @@ class RenameCompletionLookupListener : LookupManagerListener {
                     1.0
                 )
                 if (!lookup.isLookupDisposed) {
-                    lookup.addItem(prioritizedLookupElement, PrefixMatcher.ALWAYS_TRUE)
+                    lookup.addItem(prioritizedLookupElement, com.intellij.codeInsight.completion.impl.CamelHumpMatcher(""))
                 }
             }
             if (!lookup.isLookupDisposed) {

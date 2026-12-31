@@ -19,6 +19,14 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
 
+// The public three-argument method changed both name and result type in 262.
+internal fun mergeDialog(): java.lang.reflect.Method {
+    val name = if (com.intellij.openapi.application.ApplicationInfo.getInstance().build.baselineVersion >= 262)
+        "showMergeDialogWithResult" else "showMergeDialog"
+    return com.intellij.openapi.vcs.AbstractVcsHelper::class.java.getMethod(name, List::class.java,
+        com.intellij.openapi.vcs.merge.MergeProvider::class.java, com.intellij.openapi.vcs.merge.MergeDialogCustomizer::class.java)
+}
+
 internal class GitWorktrees(private val project: Project) {
     companion object {
         fun branch(name: String) = name.length <= 120 && !name.equals("HEAD", true) &&
@@ -128,8 +136,12 @@ internal class GitWorktrees(private val project: Project) {
             }
             return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
                 check(enabled())
-                val resolved = com.intellij.openapi.vcs.AbstractVcsHelper.getInstance(project).showMergeDialog(files)
-                "IDE reported " + resolved.size + " resolved files. Inspect Git status before continuing."
+                val vcs = com.intellij.openapi.vcs.ProjectLevelVcsManager.getInstance(project)
+                val provider = requireNotNull(vcs.getVcsFor(folder)?.mergeProvider)
+                check(files.all { vcs.getVcsFor(it) == vcs.getVcsFor(folder) })
+                val helper = com.intellij.openapi.vcs.AbstractVcsHelper.getInstance(project)
+                mergeDialog().invoke(helper, files, provider, provider.createDefaultMergeDialogCustomizer())
+                "Merge dialog closed. Inspect Git status before continuing."
             }
         }
         try {

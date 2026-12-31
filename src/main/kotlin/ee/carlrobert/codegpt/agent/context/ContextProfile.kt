@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.agent.context
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
@@ -78,7 +78,7 @@ internal object ContextProfile {
                 ModelFileAccess.requireAllowed(path.toString())
                 require(path.toRealPath().toString() == path.toString())
                 val vf = LocalFileSystem.getInstance().findFileByNioFile(path)
-                require(vf == null || runReadAction { !FileDocumentManager.getInstance().isFileModified(vf) })
+                require(vf == null || readNow { !FileDocumentManager.getInstance().isFileModified(vf) })
             }
             fun profile(relative: String): String? {
                 val path = base.resolve(relative)

@@ -307,7 +307,7 @@ class ResponseEditorPanel(
                     }
                 }
             }
-        })
+        }, this@ResponseEditorPanel)
 
         if (compact && editor.editorKind != EditorKind.DIFF) {
             editor.settings.apply {

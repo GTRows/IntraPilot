@@ -1,7 +1,7 @@
 package ee.carlrobert.codegpt.agent.learning
 
 import com.intellij.ide.highlighter.JavaFileType
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiAnnotation
 import com.intellij.psi.PsiErrorElement
@@ -56,13 +56,13 @@ internal object JavaEvidence {
 
     fun read(project: Project, text: String): List<JavaFact>? {
         if (text.length !in 1..65536 || "\\u" in text) return null
-        return runReadAction {
+        return readNow {
             val file = PsiFileFactory.getInstance(project)
                 .createFileFromText("Evidence.java", JavaFileType.INSTANCE, text) as? PsiJavaFile
-                ?: return@runReadAction null
-            if (PsiTreeUtil.findChildOfType(file, PsiErrorElement::class.java) != null) return@runReadAction null
+                ?: return@readNow null
+            if (PsiTreeUtil.findChildOfType(file, PsiErrorElement::class.java) != null) return@readNow null
             if (PsiTreeUtil.findChildrenOfType(file, com.intellij.psi.PsiClass::class.java)
-                    .any { it.isAnnotationType }) return@runReadAction null
+                    .any { it.isAnnotationType }) return@readNow null
             val imports = file.importList?.importStatements.orEmpty().filterNot { it.isOnDemand }
                 .mapNotNull { it.qualifiedName }.groupBy { it.substringAfterLast('.') }
             val all = linkedMapOf<Pair<String, Facet>, Finding>()
@@ -122,10 +122,10 @@ internal object JavaEvidence {
         "SERVICE_UNAVAILABLE" to 503, "GATEWAY_TIMEOUT" to 504
     )
 
-    fun bindings(project: Project, text: String, facts: List<JavaFact>): List<SourceBinding> = runReadAction {
+    fun bindings(project: Project, text: String, facts: List<JavaFact>): List<SourceBinding> = readNow {
         val file = PsiFileFactory.getInstance(project)
             .createFileFromText("Evidence.java", JavaFileType.INSTANCE, text) as? PsiJavaFile
-            ?: return@runReadAction emptyList()
+            ?: return@readNow emptyList()
         val imports = file.importList?.importStatements.orEmpty().filterNot { it.isOnDemand }
             .mapNotNull { it.qualifiedName }.groupBy { it.substringAfterLast('.') }
         val declared = PsiTreeUtil.findChildrenOfType(file, com.intellij.psi.PsiClass::class.java).mapNotNull { it.name }

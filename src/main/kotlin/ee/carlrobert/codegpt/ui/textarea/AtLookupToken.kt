@@ -1,6 +1,5 @@
 package ee.carlrobert.codegpt.ui.textarea
 
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.Editor
 
 data class AtLookupToken(
@@ -13,7 +12,7 @@ data class AtLookupToken(
 
     companion object {
         fun from(editor: Editor): AtLookupToken? =
-            ReadAction.compute<AtLookupToken?, RuntimeException> {
+            ee.carlrobert.codegpt.util.readNow {
                 if (editor.isDisposed || editor.document.isInBulkUpdate) null
                 else from(editor.document.text, editor.caretModel.offset)
             }

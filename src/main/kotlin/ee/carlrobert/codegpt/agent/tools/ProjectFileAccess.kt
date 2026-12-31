@@ -1,7 +1,7 @@
 package ee.carlrobert.codegpt.agent.tools
 
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -259,9 +259,9 @@ internal class ProjectFileAccess(basePath: String?) {
         val disk = revision(path, fileCharset(project, vf))
         require(creating || disk.exists) { "File does not exist" }
         require(disk.exists == (vf != null)) { "File changed while preparing approval" }
-        val document = vf?.let { runReadAction { FileDocumentManager.getInstance().getDocument(it) } }
+        val document = vf?.let { readNow { FileDocumentManager.getInstance().getDocument(it) } }
         require(!disk.exists || document != null) { "File cannot be edited as text" }
-        val (before, stamp, localChanges) = runReadAction {
+        val (before, stamp, localChanges) = readNow {
             require(document == null || !FileDocumentManager.getInstance().isDocumentUnsaved(document)) { DIRTY }
             require(document == null || document.textLength <= MAX_BYTES) { "File is too large" }
             Triple(document?.text.orEmpty(), document?.modificationStamp,
@@ -288,7 +288,7 @@ internal class ProjectFileAccess(basePath: String?) {
 
     fun unchanged(mutation: Mutation): Boolean =
         (mutation.parents == null || runCatching { checkParents(mutation.path, mutation.parents) }.isSuccess) &&
-            matches(mutation.path, mutation.disk) && runReadAction {
+            matches(mutation.path, mutation.disk) && readNow {
                 mutation.document?.let {
                     val manager = FileDocumentManager.getInstance()
                     val file = manager.getFile(it)
@@ -303,7 +303,7 @@ internal class ProjectFileAccess(basePath: String?) {
         require(saved.exists &&
             normalizeText(decode(saved.bytes, saved.charset)).removePrefix("\uFEFF") == mutation.after.removePrefix("\uFEFF") &&
             mutation.document?.let { document ->
-                runReadAction {
+                readNow {
                     val manager = FileDocumentManager.getInstance()
                     !manager.isDocumentUnsaved(document) && document.text == mutation.after &&
                         manager.getFile(document)?.charset == mutation.disk.charset

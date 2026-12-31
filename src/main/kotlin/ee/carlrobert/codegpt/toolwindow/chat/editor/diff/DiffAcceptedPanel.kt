@@ -10,7 +10,6 @@ import com.intellij.diff.tools.fragmented.UnifiedDiffChange
 import com.intellij.diff.util.DiffUserDataKeys
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.runWriteAction
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
@@ -53,7 +52,7 @@ class DiffAcceptedPanel(
     private fun createFileLink(project: Project, file: VirtualFile): ActionLink =
         ActionLink(file.name) {
             ModelFileAccess.findProjectFile(project, file.path)?.let {
-                FileEditorManager.getInstance(project).openFile(it, true)
+                com.intellij.openapi.fileEditor.OpenFileDescriptor(project, it).navigate(true)
             }
         }.apply { toolTipText = file.path }
 

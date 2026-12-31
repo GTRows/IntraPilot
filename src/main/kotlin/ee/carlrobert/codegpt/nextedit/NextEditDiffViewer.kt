@@ -13,7 +13,7 @@ import com.intellij.diff.util.DiffUtil
 import com.intellij.diff.util.Side
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
@@ -124,7 +124,7 @@ class NextEditDiffViewer(
         }
 
         application.executeOnPooledThread {
-            val cursor = runReadAction { mainEditor.caretModel.offset }
+            val cursor = readNow { mainEditor.caretModel.offset }
         }
     }
 
@@ -172,7 +172,7 @@ class NextEditDiffViewer(
 
     private fun getClosestChange(): UnifiedDiffChange? {
         val changes = diffChanges ?: emptyList()
-        val filteredChanges = runReadAction {
+        val filteredChanges = readNow {
             changes.filter { change ->
                 val leftDoc = getDocument(Side.LEFT)
                 val rightDoc = getDocument(Side.RIGHT)

@@ -141,8 +141,7 @@ internal class WorkspaceActions(
                     if (choices.isEmpty()) {
                         notice("No matching repositories or managed copies.")
                         null
-                    } else choices.getOrNull(Messages.showChooseDialog(project, label, "Git Worktrees", null,
-                        choices.toTypedArray(), choices.first()))
+                    } else choices.getOrNull(reviewChoice(project, label, "Git Worktrees", choices.toTypedArray()))
                 }
                 val root = choose("Repository", trees.roots()) ?: return@launch
                 val copies = trees.copies(root)

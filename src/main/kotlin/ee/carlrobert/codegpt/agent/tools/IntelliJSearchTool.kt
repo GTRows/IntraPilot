@@ -463,7 +463,7 @@ class IntelliJSearchTool(
 
     private fun stamp(file: VirtualFile): SourceStamp {
         val manager = FileDocumentManager.getInstance()
-        val document = manager.getCachedDocument(file)
+        val document = manager.getDocument(file)
         return SourceStamp(file, file.path, file.timeStamp, file.length, file.modificationStamp,
             document, document?.modificationStamp, document != null && manager.isDocumentUnsaved(document),
             ProjectFileAccess.fileCharset(project, file))

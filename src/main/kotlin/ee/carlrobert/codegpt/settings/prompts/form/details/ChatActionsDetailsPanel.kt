@@ -84,7 +84,7 @@ class ChatActionsDetailsPanel(startInNewWindow: AtomicBooleanProperty) : PromptD
                         override fun documentChanged(event: DocumentEvent) {
                             listener(invoke())
                         }
-                    })
+                    }, this@ChatActionEditorPanel)
                 }
 
                 override fun invoke(): Boolean {

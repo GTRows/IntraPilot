@@ -69,7 +69,7 @@ abstract class AbstractEditorPromptPanel(
                             }
                         }
                     }
-                })
+                }, this@AbstractEditorPromptPanel)
             }
     }
 

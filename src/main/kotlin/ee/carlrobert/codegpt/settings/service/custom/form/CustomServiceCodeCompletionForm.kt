@@ -3,7 +3,6 @@
 package ee.carlrobert.codegpt.settings.service.custom.form
 
 import com.intellij.icons.AllIcons.General
-import com.intellij.ide.HelpTooltip
 import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.EnumComboBoxModel
@@ -191,9 +190,7 @@ class CustomServiceCodeCompletionForm(
                 InfillRequest.Builder("PREFIX", "SUFFIX", 0).build(),
             )
         )
-        HelpTooltip()
-            .setTitle(template.toString())
-            .setDescription("<html><p>$description</p></html>")
-            .installOn(promptTemplateHelpText)
+        val title = StringEscapeUtils.escapeHtml4(template.toString())
+        promptTemplateHelpText.toolTipText = "<html><b>$title</b><pre>$description</pre></html>"
     }
 }

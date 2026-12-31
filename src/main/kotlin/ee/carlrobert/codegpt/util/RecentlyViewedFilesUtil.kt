@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.util
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -20,7 +20,7 @@ object RecentlyViewedFilesUtil {
     ): List<VirtualFile> {
         if (project == null) return emptyList()
 
-        return runReadAction {
+        return readNow {
             val fileIndex = project.service<ProjectFileIndex>()
             val fileEditorManager = FileEditorManager.getInstance(project)
             val openFiles = fileEditorManager?.openFiles?.toList().orEmpty()

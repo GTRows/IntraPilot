@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.autoimport
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Editor
@@ -30,13 +30,13 @@ object AutoImportOrchestrator {
     fun previewImports(editor: Editor, range: TextRange? = null): String? {
         val project = editor.project ?: return null
         val psiFile =
-            runReadAction { PsiDocumentManager.getInstance(project).getPsiFile(editor.document) }
+            readNow { PsiDocumentManager.getInstance(project).getPsiFile(editor.document) }
                 ?: return null
         val clonedPsiFile = psiFile.copy() as? PsiFile ?: return null
-        val rangeToUse = range ?: runReadAction { TextRange(0, editor.document.textLength) }
+        val rangeToUse = range ?: readNow { TextRange(0, editor.document.textLength) }
         val resolver = resolvers.firstOrNull { it.supports(clonedPsiFile) } ?: return null
 
-        runReadAction { resolver.getUnresolvedImports(psiFile, rangeToUse) }
+        readNow { resolver.getUnresolvedImports(psiFile, rangeToUse) }
             .forEach { symbol, imports ->
                 WriteCommandAction.runWriteCommandAction(project) {
                     for (import in imports) {
@@ -47,6 +47,6 @@ object AutoImportOrchestrator {
                 }
             }
 
-        return runReadAction { clonedPsiFile.text }
+        return readNow { clonedPsiFile.text }
     }
 }

@@ -4,7 +4,7 @@ import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.smartReadAction
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -127,7 +127,7 @@ internal object AutomaticContext {
             if (project.isDisposed) null else FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
         }
         if (open != null && (focus.containsMatchIn(task) || open.nameWithoutExtension in tokens)) {
-            runReadAction { allowed(open, false) }?.let { matches[it] = "Active editor" }
+            readNow { allowed(open, false) }?.let { matches[it] = "Active editor" }
         }
         if (symbols.isNotEmpty() && AgentPreferences(project).choice(AgentOperation.SEARCH) == AgentChoice.ALLOW) {
             withTimeoutOrNull(2200) {

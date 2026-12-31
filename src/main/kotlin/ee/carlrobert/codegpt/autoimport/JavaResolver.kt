@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.autoimport
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.components.service
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.*
@@ -23,7 +23,7 @@ internal class JavaResolver : AutoImportResolver {
 
                 if (!isInRange(referenceElement as PsiReference, searchRange)) return
 
-                val resolved = runReadAction { referenceElement.resolve() }
+                val resolved = readNow { referenceElement.resolve() }
                 if (resolved == null) {
                     val name = referenceElement.referenceName ?: referenceElement.canonicalText
                     if (name.isNotBlank()) {
@@ -65,20 +65,20 @@ internal class JavaResolver : AutoImportResolver {
         if (file !is PsiJavaFile) return emptyList()
         val project = file.project
         val scope = GlobalSearchScope.allScope(project)
-        val classes = runReadAction {
+        val classes = readNow {
             PsiShortNamesCache.getInstance(project).getClassesByName(symbol.name, scope)
         }
 
         val alreadyImported: Set<String> = buildSet {
-            val list = runReadAction { file.importList }
+            val list = readNow { file.importList }
             list?.allImportStatements?.forEach { stmt ->
-                val qn = runReadAction { stmt.importReference?.qualifiedName }
+                val qn = readNow { stmt.importReference?.qualifiedName }
                 if (qn != null) add(qn)
             }
         }
-        val currentPackage = runReadAction { file.packageName }
+        val currentPackage = readNow { file.packageName }
 
-        return classes.mapNotNull { runReadAction { it.qualifiedName } }
+        return classes.mapNotNull { readNow { it.qualifiedName } }
             .filter { qn ->
                 val pkg = qn.substringBeforeLast('.', "")
                 pkg != currentPackage && qn !in alreadyImported
@@ -97,7 +97,7 @@ internal class JavaResolver : AutoImportResolver {
     }
 
     private fun isInRange(ref: PsiReference, searchRange: TextRange): Boolean {
-        val refRange = runReadAction { ref.element.textRange } ?: return false
+        val refRange = readNow { ref.element.textRange } ?: return false
         return refRange.intersects(searchRange)
     }
 }

@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.inlineedit
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
@@ -57,7 +57,7 @@ class InlineEditSubmissionHandler(
         val editorEx = editor as? EditorEx ?: return
         val inlay = editorEx.getUserData(InlineEditInlay.INLAY_KEY) ?: return
         if (!isCurrentRequest(requestId)) return
-        val (range, selectedText) = runReadAction {
+        val (range, selectedText) = readNow {
             require(selectionStamp == null || editor.document.modificationStamp == selectionStamp) {
                 CodeGPTBundle.get("configurationConfigurable.inlineHelp.selectionChanged")
             }
@@ -230,7 +230,7 @@ class InlineEditSubmissionHandler(
             sessionConversation,
             conversationHistory,
             diagnosticsInfo,
-            runReadAction { editor.caretModel.offset },
+            readNow { editor.caretModel.offset },
             project = editor.project
         )
 

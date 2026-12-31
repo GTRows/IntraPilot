@@ -1,6 +1,6 @@
 package ee.carlrobert.codegpt.toolwindow.agent
 
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -83,7 +83,7 @@ internal class SignatureDraftDialog(project: Project, method: PsiMethod) :
 internal class ExtractDraftProcessor(project: Project, editor: Editor, statements: Array<PsiElement>) :
     ExtractMethodProcessor(project, editor, statements, null, "Extract Method - preview only",
         "extracted", "refactoring.extractMethod") {
-    fun signature(): String = runReadAction {
+    fun signature(): String = readNow {
         val arguments = myVariableDatum.orEmpty().filter { it.passAsParameter }
             .joinToString(", ") { it.type.presentableText + " " + it.name }
         listOfNotNull(myMethodVisibility?.ifBlank { "package-private" }, "static".takeIf { isStatic },

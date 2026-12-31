@@ -392,7 +392,7 @@ class UserInputPanel @JvmOverloads constructor(
 
     private fun schedulePreferredSizeUpdate() {
         invokeLater {
-            if (!Disposer.isDisposed(parentDisposable)) {
+            if (disposableCoroutineScope.isActive) {
                 updatePreferredSizeFromChildren()
             }
         }
@@ -899,7 +899,7 @@ class UserInputPanel @JvmOverloads constructor(
             runCatching { enhancer.enhancePrompt(sourceText, tags, sessionId) }
                 .onSuccess { result ->
                     runInEdt {
-                        if (Disposer.isDisposed(parentDisposable)) return@runInEdt
+                        if (!disposableCoroutineScope.isActive) return@runInEdt
                         if (promptTextField.getExpandedText().trim() == sourceText) {
                             promptTextField.text = result.prompt
                         }
@@ -908,7 +908,7 @@ class UserInputPanel @JvmOverloads constructor(
                 }
                 .onFailure { ex ->
                     runInEdt {
-                        if (Disposer.isDisposed(parentDisposable)) return@runInEdt
+                        if (!disposableCoroutineScope.isActive) return@runInEdt
                         finishPromptEnhancement()
                         OverlayUtil.showNotification(
                             ex.message ?: CodeGPTBundle.get("error.promptEnhancerFailed"),

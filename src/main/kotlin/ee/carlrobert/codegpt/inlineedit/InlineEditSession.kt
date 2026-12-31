@@ -10,7 +10,7 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.KeyboardShortcut
-import com.intellij.openapi.application.runReadAction
+import ee.carlrobert.codegpt.util.readNow
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.RangeMarker
 import com.intellij.openapi.editor.ex.EditorEx
@@ -44,7 +44,7 @@ class InlineEditSession(
     private val hunks = mutableListOf<Hunk>()
     private val lockedRanges = mutableListOf<RangeMarker>()
     private val rejectedRanges = mutableListOf<RangeMarker>()
-    private val rootMarker: RangeMarker = runReadAction {
+    private val rootMarker: RangeMarker = readNow {
         editor.document.createRangeMarker(baseRange.startOffset, baseRange.endOffset, true).apply {
             isGreedyToLeft = true
             isGreedyToRight = true
@@ -74,7 +74,7 @@ class InlineEditSession(
     }
 
     private fun computeHunks(): List<Hunk> {
-        val (baseNow, baseStartOffset) = runReadAction {
+        val (baseNow, baseStartOffset) = readNow {
             ModelFileAccess.requireAllowed(editor.document)
             val start = rootMarker.startOffset.coerceAtLeast(0)
             val end =
@@ -89,7 +89,7 @@ class InlineEditSession(
         val baseLineOffsets = computeLineStartOffsets(baseNow)
         val proposedLineOffsets = computeLineStartOffsets(proposedText)
 
-        val rawHunks = runReadAction {
+        val rawHunks = readNow {
             val list = mutableListOf<Hunk>()
             val docLength = editor.document.textLength
             for (frag in lineFragments) {

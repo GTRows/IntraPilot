@@ -242,7 +242,7 @@ class CustomServiceBodyPropertyDialog(
                                     callback.invoke()
                                 }
                             }
-                        })
+                        }, disposable)
                     }
                     .validationOnInput {
                         selectedType?.let { type ->

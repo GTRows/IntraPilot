@@ -8,7 +8,6 @@ import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
 import ee.carlrobert.codegpt.ui.PilotIcon
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -273,7 +272,7 @@ class AgentToolWindowLandingPanel(private val project: Project) : BorderLayoutPa
 
     private fun openInstructionsFile() {
         val vf = findInstructionsFile() ?: return
-        FileEditorManager.getInstance(project).openFile(vf, true)
+        com.intellij.openapi.fileEditor.OpenFileDescriptor(project, vf).navigate(true)
     }
 
     private fun refresh() {
