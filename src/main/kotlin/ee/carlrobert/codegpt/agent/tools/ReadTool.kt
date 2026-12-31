@@ -180,7 +180,10 @@ class ReadTool(
             }
             metrics?.add("IDE read", waiting)
             val reading = System.nanoTime()
-            val result = readPage(access, path, virtualFile, fileType, args, budget) { context.ensureActive() }
+            val adjusted = if (args.limit == null && metrics != null)
+                budget.copy(lines = metrics.lines(budget.lines)) else budget
+            val result = readPage(access, path, virtualFile, fileType, args, adjusted) { context.ensureActive() }
+            metrics?.page(System.nanoTime() - reading)
             context.ensureActive()
             metrics?.add("File page", reading)
             val after = settingsService.checkFile(NAME, path, requested, canonical)

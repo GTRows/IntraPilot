@@ -237,6 +237,31 @@ internal class ToolTimings : kotlin.coroutines.AbstractCoroutineContextElement(K
     private val totals = linkedMapOf<String, Long>()
     private var active = 0
     private var peak = 0
+    private var partial = 0
+    private var scans = 0
+    private var hits = 0L
+    private var slowPages = 0
+    @Synchronized fun page(elapsed: Long) {
+        slowPages = when {
+            elapsed >= 750_000_000L -> (slowPages + 1).coerceAtMost(3)
+            elapsed < 200_000_000L -> (slowPages - 1).coerceAtLeast(0)
+            else -> slowPages
+        }
+    }
+    @Synchronized fun lines(requested: Int) =
+        if (slowPages == 0) requested else minOf(requested, 256 shr slowPages)
+
+    @Synchronized fun scanned(result: IntelliJSearchTool.Result) {
+        scans++
+        hits += result.matches.size
+        if (result.status != IntelliJSearchTool.Status.COMPLETE ||
+            result.coverage != IntelliJSearchTool.Coverage.COMPLETE || result.limits.isNotEmpty()) partial++
+    }
+    @Synchronized fun coverage(): String = buildList {
+        if (scans > 0) add("$scans searches, $hits hits, $partial incomplete")
+        if (slowPages > 0) add("Slow I/O, shorter pages")
+        totals["Index wait"]?.let { add("Index wait " + it / 1_000_000 + " ms") }
+    }.joinToString("  |  ")
     @Synchronized fun start() { peak = maxOf(peak, ++active) }
     @Synchronized fun end() { active-- }
     @Synchronized fun add(stage: String, start: Long) {

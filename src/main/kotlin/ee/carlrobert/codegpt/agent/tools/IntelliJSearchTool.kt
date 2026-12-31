@@ -242,7 +242,15 @@ class IntelliJSearchTool(
     )
 
     override suspend fun doExecute(args: Args): Result =
-        ee.carlrobert.codegpt.agent.timedLookup { lookup(args) }
+        ee.carlrobert.codegpt.agent.timedLookup {
+            val metrics = currentCoroutineContext()[ee.carlrobert.codegpt.agent.ToolTimings]
+            val start = System.nanoTime()
+            try {
+                lookup(args).also { metrics?.scanned(it) }
+            } finally {
+                metrics?.add("Search", start)
+            }
+        }
 
     private suspend fun lookup(args: Args): Result {
         currentCoroutineContext().ensureActive()

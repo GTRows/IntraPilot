@@ -17,6 +17,7 @@ class RequestProgressLabel @JvmOverloads constructor(
     private var onPromptFinished: Consumer<String>? = null
     private var startedAt: Long? = null
     private var stage = ""
+    internal var progressDetails: (() -> String)? = null
     private val timer = Timer(1000) { refreshText() }
 
     init {
@@ -64,6 +65,7 @@ class RequestProgressLabel @JvmOverloads constructor(
         promptStartedAt = null
         startedAt = null
         stage = ""
+        if (progressDetails != null) toolTipText = null
         text = ""
         isVisible = false
         if (total != null) finished?.accept(total)
@@ -79,12 +81,18 @@ class RequestProgressLabel @JvmOverloads constructor(
         val now = clock()
         val elapsed = TimeUnit.NANOSECONDS.toSeconds(now - start)
         val promptStart = promptStartedAt
-        text = if (promptStart == null) {
+        val currentStage = if (promptStart == null) {
             formatRequestStage(stage, elapsed)
         } else {
             val current = if (start == promptStart) stage else formatRequestStage(stage, elapsed)
             promptDuration(now - promptStart, false) + "  |  " + current
         }
+        val details = progressDetails?.invoke().orEmpty()
+        val full = if (details.isBlank()) currentStage else "$currentStage  |  $details"
+        text = if (details.isNotBlank() && width > 0 && getFontMetrics(font).stringWidth(full) > width) {
+            if (elapsed % 6 >= 4) details else currentStage
+        } else full
+        if (progressDetails != null) toolTipText = full
     }
 }
 
