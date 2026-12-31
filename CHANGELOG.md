@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Attach a file chosen from direct @ search just like a file chosen through the Files group. Preserve text on either side of the mention and keep files with identical names selectable by path.
+
 - Keep short goals, questions and pending items across Agent compaction. Retire active context when a Git branch or revision changes.
 - Reduce default page sizes on slow reads. Show incomplete scans, hit counts and index waits in progress details.
 - Group child tasks, commands, queue and approval status in Task center. Keep or undo selected changes by repository, file or text hunk after rechecking the preview.

@@ -1,5 +1,11 @@
 # Project status
 
+## Composer file selection
+
+The direct file lookup regression at d8b7cfb6 was reproduced on the minimum IDE test platform. Inserting the item label removed the mention prefix and closed global search before the attachment callback. Identically named files also collapsed to one lookup entry. Final selections now consume the exact active token without inserting a label. File lookup identity includes the path.
+
+The corrected Mac suite passed 708 tests. Five focused Windows headless checks passed. The tests checked direct and grouped selections, adjacent text, caret position and the actual content selected for the Agent. On Mac Ultimate IU-263.9005.84, three matching paths were present and both paths through the picker produced a single selected file and the expected context. After foreground focus was restored, the Mac fixture used the plus button, typed the filename through the IDE and selected different rows in both visible popups using IntelliJ lookup completion. Captures show the result lists and attached files. No model request was made. All five offline verifier targets returned Compatible for the synthetic test archive. No publication.
+
 ## 0.7.0 task and review candidate
 
 The test archive at f995bc75 had SHA-256 a0b6f7d597f512f4fad3f8a5367af852c16a66053f69e4a59e9d7da267ff6ee4. All 150 supplied inputs matched. The Mac suite passed 707 of 707 tests on the minimum SDK with two processors. The first run caught a long historical input being repeated after compaction. The corrected version keeps a short first line and a short recent question as historical context when space permits. The existing summary handles longer text. Up to four additional unfinished items fit in the search checkpoint. The delayed file and approval test held for 16 seconds. No VDI speed estimate follows from these results.
