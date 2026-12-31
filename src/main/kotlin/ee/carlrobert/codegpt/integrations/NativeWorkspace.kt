@@ -92,6 +92,14 @@ internal object NativeWorkspace {
     private val sensitive = Regex("(?i)bearer|token|password|credential|secret|authorization|cookie|api.?key|://[^/ ]+@")
     private val keyMaterial = Regex("(?i)private key|-----BEGIN |-----END ")
 
+    fun recoveredOutputLength(command: String?, rendered: String): Long {
+        if (command.isNullOrBlank() || command.length > 4096 || command.any { it.isISOControl() }) return 0
+        val prefix = command + "\n"
+        val firstLine = rendered.indexOf('\n')
+        if (firstLine < command.length || !rendered.startsWith(prefix, firstLine - command.length)) return 0
+        return (rendered.length - firstLine - 1).toLong()
+    }
+
     fun cleanOutput(value: String): String {
         val plain = value.filterNot { it.isISOControl() && it !in "\t\n" || it.category == CharCategory.FORMAT }
         if (keyMaterial.containsMatchIn(plain)) return "[sensitive output withheld]"

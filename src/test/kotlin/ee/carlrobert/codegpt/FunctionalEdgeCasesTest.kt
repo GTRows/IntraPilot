@@ -4979,6 +4979,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertFalse(native.cleanOutput("token=" + "abcd".repeat(2000)).contains("abcd"))
         assertFalse(native.cleanOutput("-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----").contains("body"))
         assertFalse(native.cleanOutput("to\u0000ken=value").contains("value"))
+        assertEquals(6L, native.recoveredOutputLength("printf demo", "printf demo\ndemo!\n"))
+        assertEquals(6L, native.recoveredOutputLength("printf demo", "project> printf demo\ndemo!\n"))
+        assertEquals(0L, native.recoveredOutputLength("printf demo", "previous\nprintf demo\ndemo!\n"))
+        assertEquals(0L, native.recoveredOutputLength("printf demo", "printf demo later\ndemo!\n"))
+        assertEquals(0L, native.recoveredOutputLength("echo", "echo\n"))
+        assertEquals(0L, native.recoveredOutputLength("secret\nline", "secret\nline\nexample\n"))
+        assertEquals(0L, native.recoveredOutputLength(null, "data\n"))
         val id = "1234567890abcdef"
         assertEquals("terminal_output $id", native.target(IdeTool.Args("terminal_output", name = id)))
         assertTrue(runCatching { native.target(IdeTool.Args("terminal_output", file = "extra", name = id)) }.isFailure)

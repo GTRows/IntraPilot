@@ -53,10 +53,16 @@ internal class TerminalBlocksAdapter(private val project: Project) : NativeTermi
         fun label(block: TerminalCommandBlock) = key(block) + " exit=" + block.exitCode
         if (action == "terminal_blocks") return NativePreview(blocks.joinToString("\n", transform = ::label), view to blocks.map { it.id })
         val block = blocks.singleOrNull { key(it) == id } ?: return null
-        val start = block.outputStartOffset ?: return null
         val end = block.endOffset
+        val output = block.outputStartOffset ?: return null
+        val command = block.commandStartOffset
+        // Shell integration can attach the next prompt offset to a completed block.
+        val start = if (output == end && command != null && command > end && end - block.startOffset in 1L..65536L) {
+            val rendered = model.getText(block.startOffset, end).toString()
+            end - NativeWorkspace.recoveredOutputLength(block.executedCommand, rendered)
+        } else output
         if (start < model.startOffset || start > end) return null
-        val identity = view to block.id
+        val identity = Triple(view, block.id, start.toAbsolute() to end.toAbsolute())
         if (action == "terminal_select") return NativePreview(label(block), identity) {
             view.textSelectionModel.updateSelection(TerminalTextSelection.of(start, end))
             com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.activate(null)
