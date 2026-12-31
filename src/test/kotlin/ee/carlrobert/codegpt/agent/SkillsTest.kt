@@ -743,6 +743,40 @@ class SkillsTest : BasePlatformTestCase() {
             koogJsonSerializer.encodeToJSONElement(value, ai.koog.serialization.typeToken<IntelliJSearchTool.Result>())
         )
 
+    fun testRecoveryUsesOnlyVisibleFileLeadsAndRetiresThemOnRevision() {
+        var revision = 1
+        val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress({ revision }, true, "/workspace")
+        val match = IntelliJSearchTool.SearchMatch("/workspace/api/Client.js", null, null, "Client.js", "Exact filename")
+        val timed = IntelliJSearchTool.Result("slow", "project", null, listOf(match),
+            "Partial leads\napi/Client.js (exact filename)", IntelliJSearchTool.Status.TIMED_OUT)
+        val call = searchCall("slow")
+        guard.record(listOf(call), listOf(observation("slow", timed)))
+        val hint = requireNotNull(guard.skippedResult(listOf(call))).content
+        assertThat(hint).contains("unknown", "api/Client.js", "\"offset\":1").doesNotContain("/workspace")
+        revision++
+        assertNull(guard.skippedResult(listOf(call)))
+        guard.record(listOf(call), listOf(observation("slow", timed.copy(output = "Timeout"))))
+        assertThat(requireNotNull(guard.skippedResult(listOf(call))).content).doesNotContain("Client.js")
+    }
+
+    fun testRecoveryBoundsFileOnlyResultsAndExcludesDeniedAndOutsidePaths() {
+        val leads = ee.carlrobert.codegpt.agent.strategy.SearchLeads("/workspace")
+        val query = IntelliJSearchTool.Args("symbol", mode = "text", outputMode = "files_with_matches")
+        val files = listOf("/workspace-2/outside.js", "/workspace/../escape.js", "/workspace/.git/data",
+            "/workspace/bad\nname.js") + (1..6).map { "/workspace/part$it/app.js" }
+        val hits = files.map { IntelliJSearchTool.SearchMatch(it, 82, 1, "hidden", "private") }
+        val result = IntelliJSearchTool.Result("symbol", "project", hits.size, hits, files.joinToString("\n"))
+        leads.observe(query, result.copy(status = IntelliJSearchTool.Status.DENIED), result.output)
+        assertFalse(leads.available())
+        leads.observe(query, result, files.take(5).joinToString("\n"))
+        assertThat(leads.hint()).contains("part1/app.js", "\"offset\":1").doesNotContain("part2", "private",
+            "hidden", "82", "outside", "escape", "bad", ".git")
+        leads.observe(query, result, result.output)
+        assertEquals(3, leads.hint().lines().count { it.contains("file_path") })
+        leads.clear()
+        assertFalse(leads.available())
+    }
+
     fun testContinueRetainsOnlyClosedSearchesInTheSameTab() {
         val history = ee.carlrobert.codegpt.agent.strategy.SearchContinuation()
         var revision = 1

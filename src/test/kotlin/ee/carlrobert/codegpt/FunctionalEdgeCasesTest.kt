@@ -7155,6 +7155,64 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals("All pages checked", output)
     }
 
+    fun testDiscoverySuggestsUnreadDefinitionsAcrossModulesBeforeRepeatingSearch() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "modules/client/ui.js", "resolveEntry(); // PRIVATE_CALL")
+        addSearchFile(root, "modules/server/Entry.java", "class Entry {\n  public void resolveEntry() {} // PRIVATE_IMPL\n}")
+        addSearchFile(root, "modules/store/entry.sql", "select resolveEntry from Entries")
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, timeoutMillis = 30000) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1 -> listOf(searchCall("all", "resolveEntry", "modules"), searchCall("q1", "absent", "modules"))
+                2 -> listOf(searchCall("q2", "absent", "modules"))
+                3 -> {
+                    val hint = results.single { it.id == "q2" }.content
+                    assertThat(hint).contains("Previous completed search", "modules/server/Entry.java", "modules/store/entry.sql",
+                        "modules/client/ui.js", "\"offset\":2").doesNotContain("PRIVATE_", "resolveEntry", root.toString())
+                    assertTrue(hint.indexOf("modules/server") < hint.indexOf("modules/client"))
+                    listOf(PromptMessage.Tool.Call("r", "Read",
+                        """{"file_path":"modules/server/Entry.java","offset":2,"limit":1}""", ResponseMetaInfo.Empty))
+                }
+                4 -> {
+                    assertThat(results.last().content).contains("PRIVATE_IMPL")
+                    listOf(searchCall("q4", "absent", "modules"))
+                }
+                5 -> {
+                    val hint = results.last().content
+                    assertThat(hint).contains("Skipped", "modules/store/entry.sql").doesNotContain("modules/server", "PRIVATE_")
+                    listOf(PromptMessage.Assistant("Continued with an unread source", ResponseMetaInfo.Empty))
+                }
+                else -> error("Repeated scan")
+            }
+        }
+        assertEquals("Continued with an unread source", output)
+    }
+
+    fun testLookupRecoveryRetiresReadLocationsAndDoesNotRevealCountOnlyHits() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "trace/entry.js", "function findItem() {}\nfindItem();")
+        addSearchFile(root, "trace/other.sql", "select otherField from Entries")
+        var tools = -1
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, offered = { tools = it.size }) { turn, prompt ->
+            when (turn) {
+                1 -> listOf(searchCall("a", "findItem", "trace"),
+                    searchCall("b", "otherField", "trace", ""","outputMode":"count""""),
+                    searchCall("q1", "missing", "trace"))
+                2 -> listOf(PromptMessage.Tool.Call("r", "Read",
+                    """{"file_path":"trace/entry.js","limit":2}""", ResponseMetaInfo.Empty))
+                in 3..7 -> listOf(searchCall("q$turn", "missing", "trace"))
+                8 -> {
+                    assertEquals(0, tools)
+                    assertThat(prompt.messages.last().content).contains("question").doesNotContain("trace/")
+                    listOf(PromptMessage.Assistant("Which module next?", ResponseMetaInfo.Empty))
+                }
+                else -> error("Recovery was not bounded")
+            }
+        }
+        assertEquals("Which module next?", output)
+    }
+
     fun testSearchLoopTriesKnownResultsBeforeGivingUp() {
         addSearchFile(useSearchContentRoot(), "leads/api.txt", "sample call\nsecond line")
         var offered = emptySet<String>()

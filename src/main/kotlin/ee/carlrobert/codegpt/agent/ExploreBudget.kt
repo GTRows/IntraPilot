@@ -248,7 +248,7 @@ internal class ToolRunProgress(
     private var resultsReceived = 0
     internal var confirmedChanges = 0
         private set
-    val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery) { confirmedChanges }
+    val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery, project?.basePath) { confirmedChanges }
 
     fun newInput() {
         searches.reset()

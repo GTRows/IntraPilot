@@ -941,6 +941,7 @@ internal class SearchContinuation {
 internal class ParentSearchProgress(
     private val revision: () -> Any = { Unit },
     private val taskRecovery: Boolean = false,
+    basePath: String? = null,
     private val confirmedChanges: () -> Int = { 0 }
 ) {
     private var generation: Any? = null
@@ -962,7 +963,7 @@ internal class ParentSearchProgress(
     private var activeTask: String? = null
     private var unfinished = 0
     private val redirects = mutableSetOf<String?>()
-    private var hasLeads = false
+    private val leads = SearchLeads(basePath)
 
     internal data class Recovery(
         val guidance: String,
@@ -1034,7 +1035,7 @@ internal class ParentSearchProgress(
         refresh()
         if (call.id.isNullOrBlank() || calls.any { lookupKey(it) !in previous }) return null
         val available = buildSet {
-            if (hasLeads || unfinished > 0) add(ReadTool.NAME)
+            if (leads.available() || unfinished > 0) add(ReadTool.NAME)
             if (unfinished > 0) add(TodoWriteTool.NAME)
         }
         recovery = Recovery(
@@ -1071,7 +1072,7 @@ internal class ParentSearchProgress(
 
     private fun clearResults() {
         redirects.clear()
-        hasLeads = false
+        leads.clear()
         previous.clear()
         repeated.clear()
         resumed.clear()
@@ -1106,6 +1107,7 @@ internal class ParentSearchProgress(
             if (call.tool == ReadTool.NAME) {
                 val read = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) } as? ReadTool.Result.Success
                 if (read != null && read.lineCount > 0) {
+                    if (taskRecovery) leads.observe(read)
                     val page = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args
                     noteEvidence(listOf(read.filePath, read.startLine ?: page?.offset ?: 1, page?.column ?: 1, read.content)
                         .joinToString("\n"))
@@ -1133,7 +1135,7 @@ internal class ParentSearchProgress(
                 else -> "observed:" + (decoded?.matches?.toString() ?: result.content)
             }
             if (!denied && decoded != null && decoded.matches.isNotEmpty()) {
-                hasLeads = true
+                if (taskRecovery) leads.observe(request, decoded, result.content)
                 noteEvidence(decoded.matches.toString())
             }
             // Ruling out a new scope advances discovery. Formatting and limit changes do not.
@@ -1166,7 +1168,7 @@ internal class ParentSearchProgress(
         if (previous[query] != "0" || query in repeated) return null
         repeated.add(query)
         return "Previous completed search: Total matches: 0. No new scan. " +
-            "Use a different term, a different scope or Read on a known file."
+            "Use a different term, a different scope or Read on a known file." + leads.hint()
     }
 
     fun skippedResult(calls: List<Message.Tool.Call>): ReceivedToolResult? {
@@ -1184,7 +1186,7 @@ internal class ParentSearchProgress(
             else -> "Skipped an unchanged search."
         }
         val hint = "$reason Do not repeat it. Mark this lookup unresolved if necessary. " +
-            "Use Read on known files, continue independent tasks, or summarize verified findings and remaining gaps."
+            "Use Read on known files, continue independent tasks, or summarize verified findings and remaining gaps." + leads.hint()
         val empty = JSONObject(emptyMap())
         return ReceivedToolResult(call.id, call.tool, empty, call.tool, hint,
             ToolResultKind.ValidationError(AIAgentError("Repeated search", hint, "")), empty)

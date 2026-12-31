@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Suggest up to three unread locations after repeated searches. Rank source declarations ahead of ordinary text matches, use only visible paths and drop suggestions when the scope changes.
+
 - Keep Agent discovery moving after new matches, newly ruled-out scopes and reads of different files or ranges. If the interactive agent repeats a blocked search, give it one turn without search to follow existing leads, move to independent work or ask a focused question.
 
 - Support workflow v3 Context 06 with separate consent for persistent local Java evidence, scoped Build hints, change detection and cleanup.
