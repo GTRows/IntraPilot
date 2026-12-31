@@ -26,8 +26,9 @@ internal class SearchLeads(base: String?) {
 
     fun observe(read: ReadTool.Result.Success) {
         val file = relative(read.filePath) ?: return
-        if (read.clipped || read.lineCount <= 0) return
-        val lines = (read.startLine ?: 1).let { it until it + read.lineCount }
+        val complete = if (read.clipped) read.lineCount - 1 else read.lineCount
+        if (complete <= 0) return
+        val lines = (read.startLine ?: 1).let { it until it + complete }
         if (covered.size == 64) covered.removeFirst()
         covered.addLast(file to lines)
         candidates.keys.removeAll { it.path == file && it.line in lines }
@@ -36,23 +37,26 @@ internal class SearchLeads(base: String?) {
     fun observe(query: IntelliJSearchTool.Args, result: IntelliJSearchTool.Result, visible: String) {
         if (query.outputMode !in setOf("content", "files_with_matches") || result.denied() ||
             result.status == IntelliJSearchTool.Status.FAILED) return
-        val locations = visible.lineSequence().map { it.substringBefore(": ") }.toHashSet()
+        val locations = visible.lineSequence().associateBy { it.substringBefore(": ") }
         for (hit in result.matches) {
             if (hit.context == "directory") continue
             val file = relative(hit.file) ?: continue
             val number = hit.line
+            val row = if (query.outputMode == "content" && number != null && number > 0) {
+                locations["$file:$number"] ?: locations["${hit.file}:$number"] ?:
+                    locations["$file:$number (literal match)"]?.takeIf { result.timedOut() }
+            } else null
             val line = when {
-                query.outputMode == "content" && number != null && number > 0 &&
-                    (hit.file + ":" + number in locations || file + ":" + number in locations) -> number
+                row != null -> requireNotNull(number)
                 hit.file in locations || file in locations || "$file (exact filename)" in locations -> 1
                 else -> continue
             }
             if (covered.any { (path, range) -> path == file && line in range }) continue
             val key = Location(file, line)
             val score = when {
-                query.outputMode != "content" || number == null -> 0
+                row == null -> 0
                 result.evidence == IntelliJSearchTool.Evidence.RESOLVED -> 3
-                !hit.contextClipped && definition.containsMatchIn(hit.context.orEmpty()) -> 2
+                !hit.contextClipped && definition.containsMatchIn(row.substringAfter(" | ", "")) -> 2
                 result.evidence == IntelliJSearchTool.Evidence.LITERAL -> 1
                 else -> 0
             }

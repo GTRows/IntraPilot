@@ -1086,6 +1086,7 @@ internal class ParentSearchProgress(
 
     fun record(calls: List<Message.Tool.Call>, results: List<ReceivedToolResult>) {
         if (calls.any { it.tool == IntelliJSearchTool.NAME } && refresh()) return
+        if (taskRecovery && generation == null && calls.any { it.tool == ReadTool.NAME }) refresh()
         if (calls.any { it.tool == "Task" }) {
             clearResults()
             return

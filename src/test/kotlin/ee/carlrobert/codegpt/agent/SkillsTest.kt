@@ -743,6 +743,56 @@ class SkillsTest : BasePlatformTestCase() {
             koogJsonSerializer.encodeToJSONElement(value, ai.koog.serialization.typeToken<IntelliJSearchTool.Result>())
         )
 
+    fun testRecoveryUsesVisibleTimeoutLocations() {
+        val leads = ee.carlrobert.codegpt.agent.strategy.SearchLeads("/workspace")
+        val query = IntelliJSearchTool.Args("lookup", mode = "text", outputMode = "content")
+        val hit = IntelliJSearchTool.SearchMatch("/workspace/api/App.js", 42, 3, "lookup", "function lookup() {}")
+        val timed = IntelliJSearchTool.Result("lookup", "project", null, listOf(hit),
+            "api/App.js:42 (literal match)", IntelliJSearchTool.Status.TIMED_OUT)
+        leads.observe(query, timed, timed.output)
+        assertThat(leads.hint()).contains("\"offset\":42")
+    }
+
+    fun testOnlyDisplayedTextCanPromoteDeclarations() {
+        val leads = ee.carlrobert.codegpt.agent.strategy.SearchLeads("/workspace")
+        val query = IntelliJSearchTool.Args("lookup", mode = "text", outputMode = "content")
+        val hit = IntelliJSearchTool.SearchMatch("/workspace/api/App.js", 42, 3, "lookup", "function lookup() {}")
+        val visible = "api/App.js:42: lookup\napi/Other.js:5: lookup"
+        val other = hit.copy(file = "/workspace/api/Other.js", line = 5, context = null)
+        leads.observe(query, IntelliJSearchTool.Result("lookup", "project", 2, listOf(hit, other), visible), visible)
+        val ranked = leads.hint()
+        assertTrue(ranked.indexOf("api/Other.js") in 0 until ranked.indexOf("api/App.js"))
+    }
+
+    fun testReadBeforeAnySearchDoesNotReturnAsUnread() {
+        val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress({ 1 }, true, "/workspace")
+        val read: ReadTool.Result = ReadTool.Result.Success("api/Main.java", "class Main {}", 1, false, "java")
+        val call = Message.Tool.Call("read", "Read", """{"file_path":"api/Main.java"}""", ResponseMetaInfo.Empty)
+        guard.record(listOf(call), listOf(ai.koog.agents.core.environment.ReceivedToolResult(
+            "read", "Read", ai.koog.serialization.JSONObject(emptyMap()), "Read", "class Main {}",
+            ai.koog.agents.core.environment.ToolResultKind.Success,
+            koogJsonSerializer.encodeToJSONElement(read, ai.koog.serialization.typeToken<ReadTool.Result>())
+        )))
+        val hit = IntelliJSearchTool.SearchMatch("/workspace/api/Main.java", 1, 6, "Main", "class Main {}")
+        val result = IntelliJSearchTool.Result("Main", "project", 1, listOf(hit), "api/Main.java:1: Main")
+        val empty = IntelliJSearchTool.Result("missing", "project", 0, emptyList(), "0",
+            coverage = IntelliJSearchTool.Coverage.COMPLETE, evidence = IntelliJSearchTool.Evidence.LITERAL)
+        val query = searchCall("missing")
+        guard.record(listOf(searchCall("Main"), query), listOf(observation("Main", result), observation("missing", empty)))
+        assertThat(requireNotNull(guard.priorEmptyHint(query))).doesNotContain("api/Main.java")
+    }
+
+    fun testClippedReadOnlyRetiresCompleteLines() {
+        val leads = ee.carlrobert.codegpt.agent.strategy.SearchLeads("/workspace")
+        val query = IntelliJSearchTool.Args("lookup", mode = "text", outputMode = "content")
+        val hits = listOf(12, 11).map { IntelliJSearchTool.SearchMatch("/workspace/module.js", it, 0, "lookup", null) }
+        val result = IntelliJSearchTool.Result("lookup", "project", 2, hits, "module.js:12: lookup\nmodule.js:11: lookup")
+        leads.observe(query, result, result.output)
+        leads.observe(ReadTool.Result.Success("module.js", "lookup\nlook", 2, false, "js",
+            startLine = 11, clipped = true, clippedLine = 12))
+        assertThat(leads.hint()).contains("\"offset\":12").doesNotContain("\"offset\":11")
+    }
+
     fun testRecoveryUsesOnlyVisibleFileLeadsAndRetiresThemOnRevision() {
         var revision = 1
         val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress({ revision }, true, "/workspace")
