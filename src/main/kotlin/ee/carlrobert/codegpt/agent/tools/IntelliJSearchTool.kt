@@ -408,7 +408,10 @@ class IntelliJSearchTool(
         }
     }
 
-    private data class Step(val result: Result, val page: ScanWindow.Page? = null)
+    private data class SourceStamp(val file: VirtualFile, val path: String, val time: Long, val length: Long,
+                                   val revision: Long, val document: Document?, val edit: Long?, val dirty: Boolean,
+                                   val charset: java.nio.charset.Charset)
+    private data class Step(val result: Result, val page: ScanWindow.Page? = null, val sources: List<SourceStamp> = emptyList())
 
     internal suspend fun scan(args: Args, maxResults: Int, window: ScanWindow, globBase: String? = args.path): Result? {
         require(window.revision == null && maxResults in 1..50)
@@ -448,10 +451,74 @@ class IntelliJSearchTool(
             limits = (window.limits + Limit.TIMEOUT).toList(), displayClipped = output.length > MAX_OUTPUT_CHARS)
     }
 
-    private suspend fun search(args: Args, mode: String, limit: Int): Result? =
-        searchPage(args, mode, limit, null)?.result
+    private suspend fun search(args: Args, mode: String, limit: Int): Result? {
+        val first = searchPage(args, mode, limit, null) ?: return null
+        if (first.sources.isEmpty()) return first.result
+        val snapshots = mutableMapOf<VirtualFile, String>()
+        if (currentSources(first, snapshots, true)) return first.result
+        val retry = searchPage(args, mode, limit, null, snapshots = snapshots) ?: return null
+        return if (currentSources(retry, snapshots, false)) retry.result
+        else failedSearch("Source files changed during inspection. Verify the current editor and disk revisions.")
+    }
 
-    private suspend fun searchPage(args: Args, mode: String, limit: Int, window: ScanWindow?, globBase: String? = args.path): Step? = withContext(Dispatchers.IO) {
+    private fun stamp(file: VirtualFile): SourceStamp {
+        val manager = FileDocumentManager.getInstance()
+        val document = manager.getCachedDocument(file)
+        return SourceStamp(file, file.path, file.timeStamp, file.length, file.modificationStamp,
+            document, document?.modificationStamp, document != null && manager.isDocumentUnsaved(document),
+            ProjectFileAccess.fileCharset(project, file))
+    }
+
+    private suspend fun currentSources(step: Step, snapshots: MutableMap<VirtualFile, String>,
+                                       refresh: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val sources = step.sources
+        val cited = step.result.matches.mapTo(hashSetOf()) { it.file }
+        val access = ProjectFileAccess(project.basePath)
+        var changed = false
+        var xmlBytes = 0L
+        for (source in sources) {
+            currentCoroutineContext().ensureActive()
+            val xml = source.file.extension == "xml"
+            if (source.dirty) {
+                if (source.file in snapshots) return@withContext false
+                continue
+            }
+            val path = access.resolve(source.path)
+            val state = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            require(state.isRegularFile)
+            if (xml || source.length == state.size() && source.time == state.lastModifiedTime().toMillis()) {
+                if (!xml && source.path !in cited) continue
+                val text = access.readChecked(path) { size ->
+                    if (xml) {
+                        xmlBytes += size
+                        require(xmlBytes <= 1_000_000)
+                    }
+                    val bytes = java.nio.file.Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        .use { it.readNBytes(size.toInt() + 1) }
+                    require(bytes.size.toLong() == size)
+                    ProjectFileAccess.normalizeText(access.decodeObservation(bytes, source.charset).removePrefix("\uFEFF"))
+                }
+                val used = snapshots[source.file] ?: source.document?.immutableCharSequence
+                if (used != null && text.contentEquals(used)) continue
+                if (xml && refresh) {
+                    snapshots[source.file] = text
+                    changed = true
+                    continue
+                }
+            }
+            changed = true
+            if (refresh && com.intellij.openapi.application.readAction { source.file.isValid && stamp(source.file) == source }) {
+                source.file.refresh(false, false)
+            }
+        }
+        !changed && com.intellij.openapi.application.readAction {
+            sources.all { it.file.isValid && stamp(it.file) == it }
+        }
+    }
+
+    private suspend fun searchPage(args: Args, mode: String, limit: Int, window: ScanWindow?, globBase: String? = args.path,
+                                   snapshots: Map<VirtualFile, String> = emptyMap()): Step? = withContext(Dispatchers.IO) {
         val target = args.path?.let { resolvePath(it) }
         if (args.path != null && target == null) return@withContext null
         if (args.scope.equals("file", true) && target?.isDirectory != false) return@withContext null
@@ -472,6 +539,7 @@ class IntelliJSearchTool(
                 return@nonBlocking Step(failedSearch("Project or access rules changed during the scan."))
             val scope = createSearchScope(args, target)
             val limits = linkedSetOf<Limit>().apply { window?.let { addAll(it.limits) } }
+            val inspectedResources = linkedSetOf<VirtualFile>()
             val page = window?.Page()
             if (window != null && window.hits.isNotEmpty()) {
                 val access = SearchScopeAccess(project, args, scope)
@@ -481,7 +549,7 @@ class IntelliJSearchTool(
             val (matches, note) = when (mode) {
                 "map" -> project.service<ProjectCodeMap>().collect(args, target, scope, limit, check, limits)
                 "impact" -> try {
-                    if (args.pattern.startsWith("web:")) webImpact(project, args, target, scope, limit, check, limits)
+                    if (args.pattern.startsWith("web:")) webImpact(project, args, target, scope, limit, check, limits, inspectedResources, snapshots)
                     else javaImpact(project, args, scope, limit, check, limits)
                 } catch (problem: ImpactProblem) {
                     return@nonBlocking Step(failedSearch(problem.reason))
@@ -523,10 +591,19 @@ class IntelliJSearchTool(
                 evidence == Evidence.RESOLVED && limits.isEmpty() -> Coverage.COMPLETE
                 else -> Coverage.UNKNOWN
             }
+            val sources = if (mode == "impact" && args.pattern.startsWith("web:")) {
+                val access = SearchScopeAccess(project, args, scope)
+                for (path in matches.map { it.file }.distinct()) {
+                    val file = LocalFileSystem.getInstance().findFileByPath(path)?.takeIf(access::accepts)
+                        ?: return@nonBlocking Step(failedSearch("A source is no longer accessible."))
+                    inspectedResources += file
+                }
+                inspectedResources.map(::stamp)
+            } else emptyList()
             Step(Result(args.pattern, args.scope ?: args.path ?: "project", matches.size, matches,
                 output.truncate(MAX_OUTPUT_CHARS), coverage = coverage, evidence = evidence,
                 resolution = resolution, limits = limits.toList(),
-                displayClipped = output.length > MAX_OUTPUT_CHARS || output.count { it == '\n' } >= MAX_OUTPUT_LINES), page)
+                displayClipped = output.length > MAX_OUTPUT_CHARS || output.count { it == '\n' } >= MAX_OUTPUT_LINES), page, sources)
         }.let { action ->
             if (mode == "list" || window != null) action else action.inSmartMode(project)
         }.expireWith(project).submit(AppExecutorUtil.getAppExecutorService())

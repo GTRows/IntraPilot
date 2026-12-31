@@ -14,7 +14,10 @@ import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Args
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Limit
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.SearchMatch
 
-private val predicate = Regex("""(?i)^\s*select\s+[\w.*,\s]{1,160}\s+from\s+[\w.]+\s+where\s+([a-z_][a-z0-9_.]{0,95})\s*=""")
+private val predicate = Regex("""(?i)^\s*select\s+[\w.*,\s]{1,160}\s+from\s+([a-z_][a-z0-9_.]{0,95})\s+where\s+([a-z_][a-z0-9_.]{0,95})\s*=""")
+private val createTable = Regex("""(?i)^\s*create\s+(?:temporary\s+)?table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_.]{0,95})\s*\(""")
+private val requestFunction = Regex("""^\s*(?:async\s+)?function\s+([a-zA-Z_][a-zA-Z0-9_]{0,79})\s*\([^()]{0,160}\)\s*\{\s*(?:return\s+)?(?:await\s+)?$""")
+private val listener = Regex("""(?m)^\h*(?:document\.querySelector\(["'][^"'\r\n]{1,96}["']\)|[a-zA-Z_]\w*)\.addEventListener\(\h*["'](?:click|submit|change)["']\h*,\h*([a-zA-Z_]\w{0,79})\h*\)\h*;?\h*$""")
 private val propertyKey = Regex("""[a-zA-Z][a-zA-Z0-9_.-]{0,119}""")
 private val assignment = Regex("""^\s*([a-zA-Z][a-zA-Z0-9_.-]{0,119})\s*[:=]""")
 private val applicationFile = Regex("""application(?:-[\w.-]+)?\.properties""")
@@ -32,7 +35,8 @@ private fun mapping(owner: PsiModifierListOwner, optional: Boolean): String? {
 }
 
 internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope: GlobalSearchScope, limit: Int,
-                       check: () -> Unit, limits: MutableSet<Limit>): Pair<List<SearchMatch>, String> {
+                       check: () -> Unit, limits: MutableSet<Limit>, inspectedResources: MutableSet<VirtualFile>,
+                       snapshots: Map<VirtualFile, String>): Pair<List<SearchMatch>, String> {
     val root = requireNotNull(project.basePath).trimEnd('/') + "/"
     val access = SearchScopeAccess(project, args, scope)
     val docs = FileDocumentManager.getInstance()
@@ -78,6 +82,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         found.single()
     } else local(root + entry))?.takeIf { it.extension in setOf("jsp", "js") }
         ?: throw ImpactProblem("Use web:relative/page.jsp or web:relative/app.js within the search scope.")
+    val handlers = mutableMapOf<Triple<VirtualFile, Int, String>, String>()
     fun literals(file: VirtualFile, regex: Regex, found: (String, Int) -> Unit) {
         check()
         val doc = docs.getDocument(file)
@@ -88,7 +93,16 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             check()
             if (index == 12) { partial = true; break }
             val value = hit.groupValues[1]
-            if (value.split('/').none { it == ".." || it == "." }) found(value, doc.getLineNumber(hit.range.first) + 1)
+            if (value.split('/').any { it == ".." || it == "." }) continue
+            val line = doc.getLineNumber(hit.range.first)
+            if (regex === requestPath && file.extension == "js") {
+                val start = doc.getLineStartOffset(line)
+                if (hit.range.first - start <= 384) {
+                    val prefix = doc.charsSequence.subSequence(start, hit.range.first)
+                    requestFunction.matchEntire(prefix)?.let { handlers[Triple(file, line + 1, value.trimEnd('/'))] = it.groupValues[1] }
+                }
+            }
+            found(value, line + 1)
         }
     }
     val scripts = linkedSetOf(source)
@@ -108,6 +122,10 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
     val routes = linkedMapOf<String, Pair<VirtualFile, Int>>()
     for (file in scripts) literals(file, requestPath) { path, line ->
         if (routes.size < 12) routes.putIfAbsent(path.trimEnd('/'), file to line) else partial = true
+    }
+    val events = mutableMapOf<Pair<VirtualFile, String>, Int>()
+    for (file in handlers.keys.map { it.first }.distinct()) {
+        literals(file, listener) { name, line -> events.putIfAbsent(file to name, line) }
     }
     val candidates = java.util.concurrent.ConcurrentHashMap.newKeySet<VirtualFile>()
     val words = routes.keys.mapNotNull { Regex("[a-zA-Z0-9_]+").findAll(it).lastOrNull()?.value }.distinct()
@@ -180,6 +198,10 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
                 val suffix = mapping(method, false) ?: continue
                 val path = listOf(prefix, suffix).filter(String::isNotBlank).joinToString("/", prefix = "/")
                 val (caller, line) = routes[path] ?: continue
+                val handler = handlers[Triple(caller, line, path)]
+                if (handler != null) events[caller to handler]?.let { event ->
+                    out += SearchMatch(caller.path, event, null, "addEventListener -> $handler", "Inferred named handler in this script")
+                }
                 out += SearchMatch(caller.path, line, null, "HTTP -> ${method.name}", "Inferred literal path")
                 emit(method, "Inferred Spring mapping, verify dispatch", 0)
                 if (out.size >= limit) return
@@ -204,6 +226,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         }
     }
     if (bindings.isNotEmpty() && out.size < limit) {
+        val tables = mutableSetOf<String>()
         val selectors = mutableListOf<Pair<SearchMatch, String>>()
         val settings = mutableListOf<SearchMatch>()
         var visited = 0
@@ -214,12 +237,18 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             if (++visited > 5000 || out.size >= limit) return false
             if (file.isDirectory || file.extension == "properties" && !applicationFile.matches(file.name) ||
                 !scope.contains(file) || !eligible(file)) return true
-            bytes += file.length
+            bytes += maxOf(file.length, snapshots[file]?.length?.toLong() ?: 0L)
             if (++documents > 48 || bytes > 1_000_000) return false
             val doc = docs.getDocument(file)
             if (doc == null || !manager.isCommitted(doc)) { partial = true; return true }
+            inspectedResources += file
             if (file.extension == "xml") {
-                val xml = PsiManager.getInstance(project).findFile(file) as? com.intellij.psi.xml.XmlFile ?: return true
+                val snapshot = snapshots[file]
+                val xml = (if (snapshot == null) PsiManager.getInstance(project).findFile(file) else {
+                    limits += Limit.DOCUMENT
+                    PsiFileFactory.getInstance(project).createFileFromText(file.name, file.fileType, snapshot)
+                }) as? com.intellij.psi.xml.XmlFile ?: return true
+                val lines = xml.viewProvider.document ?: return true
                 val mapper = xml.rootTag?.takeIf { it.name == "mapper" } ?: return true
                 val owner = mapper.getAttributeValue("namespace") ?: return true
                 for (statement in mapper.subTags) {
@@ -228,11 +257,25 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
                     val id = statement.getAttributeValue("id") ?: continue
                     if ((owner to id) !in bindings) continue
                     val filter = if (statement.name != "select" || statement.textLength > 4096) "" else
-                        predicate.find(statement.value.text)?.let { " WHERE " + it.groupValues[1] } ?: ""
-                    out += SearchMatch(file.path, doc.getLineNumber(statement.textOffset) + 1, null,
+                        predicate.find(statement.value.text)?.let {
+                            tables += it.groupValues[1].lowercase()
+                            " FROM " + it.groupValues[1] + " WHERE " + it.groupValues[2]
+                        } ?: ""
+                    out += SearchMatch(file.path, lines.getLineNumber(statement.textOffset) + 1, null,
                         "$owner#$id$filter", "Mapper candidate by namespace and statement id. Verify binding and overloads.")
                     if (out.size >= limit) return false
                 }
+            } else if (file.extension == "sql") {
+                for (line in 0 until minOf(4096, doc.lineCount)) {
+                    check()
+                    val start = doc.getLineStartOffset(line)
+                    val text = doc.charsSequence.subSequence(start, minOf(start + 240, doc.getLineEndOffset(line)))
+                    val name = createTable.find(text)?.groupValues?.get(1) ?: continue
+                    if (name.lowercase() !in tables) continue
+                    out += SearchMatch(file.path, line + 1, null, "CREATE TABLE $name", "DDL candidate. Verify schema and migration order.")
+                    if (out.size >= limit) return false
+                }
+                if (doc.lineCount > 4096) partial = true
             } else {
                 for (line in 0 until minOf(4096, doc.lineCount)) {
                     check()
@@ -257,7 +300,8 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             }
             return true
         }
-        for (extension in listOf("properties", "xml")) {
+        for (extension in listOf("properties", "xml", "sql")) {
+            if (extension == "sql" && (tables.isEmpty() || out.size >= limit)) break
             if (extension == "properties" && keys.isEmpty()) continue
             check()
             visited = 0
@@ -267,10 +311,12 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             for (file in files) {
                 if (!visit(file)) { partial = true; break }
             }
-        }
-        out.addAll(settings)
-        for ((selector, overridePath) in selectors) {
-            if (settings.any { it.file == overridePath }) out += selector
+            if (extension == "xml") {
+                out.addAll(settings)
+                for ((selector, overridePath) in selectors) {
+                    if (settings.any { it.file == overridePath }) out += selector
+                }
+            }
         }
     }
     if (partial || words.size > 8) limits += Limit.TRAVERSAL

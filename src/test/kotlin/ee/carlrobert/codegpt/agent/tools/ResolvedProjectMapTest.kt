@@ -210,7 +210,13 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
 
     fun testImpactFollowsOnlyBoundResourcesAndHidesValues() {
         val root = fixtureRoot("orders")
-        add(root, "client/orders.js", """fetch('/orders/find');""")
+        add(root, "client/orders.js", """
+            document.querySelector('#lookup').addEventListener('click', findOrder);
+            document.querySelector('#other').addEventListener('click', other);
+            function findOrder() { return fetch('/orders/find'); }
+        """.trimIndent())
+        add(root, "data/schema.sql", "CREATE TABLE orders (code INTEGER);")
+        add(root, "decoy/schema.sql", "CREATE TABLE other (code INTEGER);")
         add(root, "server/OrderController.java", """
             package server;
             @RequestMapping("/orders") class OrderController {
@@ -232,12 +238,44 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
         val result = run(args)
         val byName = run(args.copy(pattern = "web:?order"))
         assertEquals(result.matches, byName.matches)
+        assertTrue(result.output, "orders.js:1" in result.output && "orders.js:3" in result.output &&
+            "findOrder" in result.output && "data/schema.sql:1" in result.output)
+        assertFalse(result.output, "orders.js:2" in result.output || "decoy/schema.sql" in result.output)
         assertTrue(result.output, "WHERE code" in result.output && "application-local.properties" in result.output)
         for (expected in listOf("OrderMapper.xml:2", "application.properties:1", "application.properties:2",
             "application-local.properties:1", "orders.region")) assertTrue(result.output, expected in result.output)
         for (secret in listOf("Other.xml", "other/application", "hiddenValue", "otherValue", "code = 12"))
             assertFalse(result.output, secret in result.output)
         assertFalse(run(args.copy(path = "orders/client")).output.contains("OrderMapper"))
+        val mapper = root.resolve("data/OrderMapper.xml")
+        val original = Files.readString(mapper)
+        Files.writeString(mapper, original.replace("server.OrderDao", "unrelated.Dao"))
+        val changed = run(args)
+        assertFalse(changed.output, "OrderMapper.xml" in changed.output || "schema.sql" in changed.output)
+        assertTrue(changed.output, "orders.js:3" in changed.output)
+        Files.writeString(mapper, original)
+        val restored = run(args)
+        assertTrue(restored.output, "OrderMapper.xml:2" in restored.output && "data/schema.sql:1" in restored.output)
+        add(root, "client/multi.js", """
+            button.addEventListener('click', other);
+            function other(){fetch('/wrong')} function wanted(){fetch('/orders/find')}
+        """.trimIndent())
+        val multi = run(args.copy(pattern = "web:orders/client/multi.js"))
+        assertTrue(multi.output, "multi.js:2" in multi.output && "multi.js:1" !in multi.output)
+        val timestamp = Files.getLastModifiedTime(mapper)
+        Files.writeString(mapper, original.replace("server.OrderDao", "server.OtherDao"))
+        Files.setLastModifiedTime(mapper, timestamp)
+        val replaced = run(args)
+        assertFalse(replaced.output, "OrderMapper.xml" in replaced.output || "schema.sql" in replaced.output)
+        assertTrue(replaced.output, "orders.js:3" in replaced.output)
+        val alternate = root.resolve("data/Alternate.xml")
+        add(root, "data/Alternate.xml", original.replace("server.OrderDao", "server.OtherDao"))
+        val saved = Files.getLastModifiedTime(alternate)
+        assertFalse("Alternate.xml" in run(args).output)
+        Files.writeString(alternate, original)
+        Files.setLastModifiedTime(alternate, saved)
+        val discovered = run(args)
+        assertTrue(discovered.output, "Alternate.xml:2" in discovered.output && "OrderMapper.xml" !in discovered.output)
     }
 
     fun testConfigurationBudgetCannotStarveSqlOrInferAnUnrelatedProfile() {
