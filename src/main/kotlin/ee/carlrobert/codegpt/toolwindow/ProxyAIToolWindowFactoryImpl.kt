@@ -50,6 +50,8 @@ internal object ProxyAIToolWindowFactoryImpl {
         addContent(toolWindow, agentToolWindowPanel, CodeGPTBundle.get("settings.navigation.agent"), PilotIcon.AGENT)
         addContent(toolWindow, chatToolWindowPanel, CodeGPTBundle.get("ui.chat.tab"), PilotIcon.CHAT)
         addContent(toolWindow, chatHistoryPanel, CodeGPTBundle.get("ui.history.tab"), PilotIcon.HISTORY)
+        addContent(toolWindow, ee.carlrobert.codegpt.integrations.ReviewInboxPanel(project), "PR Reviews",
+            com.intellij.icons.AllIcons.Vcs.Branch)
 
         toolWindow.addContentManagerListener(object : ContentManagerListener {
             override fun selectionChanged(event: ContentManagerEvent) {

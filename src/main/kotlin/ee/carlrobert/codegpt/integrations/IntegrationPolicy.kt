@@ -20,7 +20,8 @@ internal data class ApprovedIntegration(
     val pageIds: Set<String>,
     val digest: String,
     val local: Boolean = false,
-    val reviewActions: Set<ReviewAction> = emptySet()
+    val reviewActions: Set<ReviewAction> = emptySet(),
+    val inbox: InboxGrant? = null
 ) {
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
@@ -71,6 +72,19 @@ internal object IntegrationPolicy {
         return ReviewGrant(approval.credentialVersion, approval.digest).also { it.verify(plan, approval) }
     }
 
+    fun inboxes(connection: IntegrationConnection, bytes: ByteArray = requireNotNull(managedPolicy())): List<ApprovedIntegration> {
+        require(connection.enabled && connection.readDiff && connection.readResource && bytes.size in 1..65536)
+        val base = parseBase(connection.baseUrl)
+        val kind = IntegrationProvider.BITBUCKET
+        return mapper.readTree(bytes).path("integrations").filter {
+            it.has("reviewInbox") && it.path("provider").asText() == kind.name &&
+                parseBase(it.path("baseUrl").asText()) == base &&
+                (connection.scope.isEmpty() || connection.scope == it.path("scope").asText())
+        }.map { parse(bytes, kind, connection.copy(scope = it.path("scope").asText())) }.also { entries ->
+            require(entries.isNotEmpty() && entries.map { it.credentialVersion to it.inbox!!.user }.distinct().size == 1)
+        }
+    }
+
     private fun managedPolicy(): ByteArray? = try {
         ConnectionPolicy.readApprovalFile(POLICY_FILE)
     } catch (_: MissingConnectionApprovalFile) {
@@ -118,7 +132,7 @@ internal object IntegrationPolicy {
         val entries = root["integrations"]
         require(entries.isArray && entries.size() in 1..32)
         val approvals = entries.map { entry ->
-            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions") ==
+            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions", "reviewInbox") ==
                 setOf("provider", "baseUrl", "scope", "addresses", "credentialVersion"))
             val kind = IntegrationProvider.valueOf(entry["provider"].strictText())
             val entryBase = parseBase(entry["baseUrl"].strictText())
@@ -135,7 +149,14 @@ internal object IntegrationPolicy {
                 values.map { ReviewAction.valueOf(it.strictText()) }.toSet().also { require(it.size == values.size()) }
             }.orEmpty()
             ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes),
-                reviewActions = actions)
+                reviewActions = actions, inbox = entry["reviewInbox"]?.let { inbox ->
+                    require(kind == IntegrationProvider.BITBUCKET && inbox.isObject &&
+                        inbox.fieldNames().asSequence().toSet() - "jira" == setOf("user", "automatic", "decisions"))
+                    val user = inbox["user"].strictText()
+                    require(segment.matches(user) && inbox["automatic"].isBoolean && inbox["decisions"].isBoolean)
+                    InboxGrant(user, inbox["automatic"].booleanValue(), inbox["decisions"].booleanValue(),
+                        inbox["jira"]?.strictText()?.also { require(it.matches(Regex("[a-f0-9]{64}"))) }.orEmpty())
+                })
         }
         return approvals.singleOrNull { it.provider == provider && it.base == base && (scope.isEmpty() || it.scope == scope) }
             ?: error("This internal integration has not been approved")

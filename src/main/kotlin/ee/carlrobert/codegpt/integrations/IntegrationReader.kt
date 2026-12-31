@@ -136,6 +136,33 @@ internal object IntegrationReader {
         }
     }
 
+    internal fun inbox(connection: IntegrationConnection, approval: ApprovedIntegration, guard: (Boolean) -> Unit): InboxApi {
+        require(!approval.local && approval.provider == BITBUCKET && approval.inbox != null)
+        val key = BITBUCKET.credentialKey
+        return InboxApi(connection.copy(scope = approval.scope), approval) { request, method, body ->
+            val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
+            fun verify() {
+                job.ensureActive()
+                guard(method != "GET")
+                check(service<IntegrationSettings>().connection(BITBUCKET) == connection)
+                IntegrationPolicy.verify(approval, connection)
+                check(CredentialsStore.bindingId(key) == approval.credentialVersion)
+            }
+            verify()
+            val token = CredentialsStore.getApprovedCredential(key, approval.credentialVersion)
+            require(token.length in 8..4096 && token.all { it in '!'..'~' })
+            require(body?.contains(token) != true && request.uri.normalize() == request.uri &&
+                request.uri.toASCIIString().startsWith(approval.base.toASCIIString() + "/rest/api/1.0/projects/"))
+            withTimeoutOrNull(30_000) {
+                sendPinned(approval.base.host, approval::resolve, true, false, request.uri, request.accept,
+                    token, body, ::verify, method).also {
+                    verify()
+                    require(!it.decodeToString().contains(token))
+                }
+            } ?: throw IntegrationIssue("timeout")
+        }
+    }
+
     internal suspend fun reviewSnapshot(url: String): PrSnapshot =
         withConnection(BITBUCKET, { it.enabled && it.readResource && it.readDiff },
             { snapshot, token ->

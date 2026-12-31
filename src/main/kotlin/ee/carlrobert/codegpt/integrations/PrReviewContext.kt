@@ -49,6 +49,24 @@ internal class ReviewAccess(private val project: Project, private val ask: suspe
             throw ReviewProblem("PR Reviewer requires a trusted project.")
     }
 
+    fun checkPublish(path: String, manual: Boolean) {
+        if (!manual) return background(AgentOperation.REVIEW, path)
+        trusted()
+        val op = AgentOperation.REVIEW
+        val decision = settings.permissionFor(op.tool, path, path)
+        check(preferences.choice(op) != AgentChoice.DENY && decision != Decision.DENY &&
+            (!settings.hasAllowRulesForTool(op.tool) || decision == Decision.ALLOW))
+    }
+
+    fun background(op: AgentOperation, path: String) {
+        trusted()
+        val decision = settings.permissionFor(op.tool, path, path)
+        val choice = preferences.choice(op)
+        check(choice != AgentChoice.DENY && (op == AgentOperation.REVIEW || choice != AgentChoice.ASK) &&
+            decision != Decision.DENY && decision != Decision.ASK &&
+            (!settings.hasAllowRulesForTool(op.tool) || decision == Decision.ALLOW))
+    }
+
     suspend fun allows(op: AgentOperation, path: String, resolved: String = path): Boolean {
         currentCoroutineContext().ensureActive()
         trusted()
@@ -64,7 +82,8 @@ internal class ReviewAccess(private val project: Project, private val ask: suspe
 
 internal class PrReviewContext(
     private val project: Project, private val snapshot: PrSnapshot,
-    private val options: ReviewOptions, private val access: ReviewAccess
+    private val options: ReviewOptions, private val access: ReviewAccess,
+    private val otherScopes: Set<String> = emptySet()
 ) {
     private val base = Path.of(requireNotNull(project.basePath)).normalize()
     private val files = ProjectFileAccess(project.basePath)
@@ -77,6 +96,17 @@ internal class PrReviewContext(
                 }
         }
     }
+    private val siblings by lazy {
+        val server = IntegrationPolicy.parseBase(snapshot.connection.baseUrl)
+        project.service<GitRepositoryManager>().repositories.mapNotNull { repo ->
+            if (!options.crossRepo || repo == repository || !repo.root.toNioPath().startsWith(base)) return@mapNotNull null
+            val remote = repo.remotes.flatMap { it.urls }.map {
+                IntegrationReader.remoteRepository(server, it)
+            }.distinct().singleOrNull() ?: return@mapNotNull null
+            if (remote !in otherScopes || remote == snapshot.scope) return@mapNotNull null
+            repo to (repo.currentRevision ?: return@mapNotNull null)
+        }.toMap()
+    }
     val notes = linkedSetOf<String>()
     val inspected = linkedSetOf<String>()
     private val cache = mutableMapOf<Path, String?>()
@@ -84,7 +114,7 @@ internal class PrReviewContext(
     private suspend fun load(path: Path, code: Boolean): String? {
         if (!path.startsWith(base)) return null
         val key = base.relativize(path).joinToString("/")
-        if (!access.allows(AgentOperation.READ, key, path.toString())) return null
+        if (options.ignored(key) || !access.allows(AgentOperation.READ, key, path.toString())) return null
         if (code && repository?.currentRevision != snapshot.head) return null
         if (path in cache) return cache[path]
         currentCoroutineContext().ensureActive()
@@ -94,7 +124,10 @@ internal class PrReviewContext(
             if (code && (file == null || !readAction {
                     !FileDocumentManager.getInstance().isFileModified(file) &&
                         FileStatusManager.getInstance(project).getStatus(file) == FileStatus.NOT_CHANGED &&
-                        project.service<GitRepositoryManager>().getRepositoryForFileQuick(file) == repository
+                        project.service<GitRepositoryManager>().getRepositoryForFileQuick(file)?.let { owner ->
+                            !options.ignored(owner.root.toNioPath().relativize(path).joinToString("/")) &&
+                                (owner == repository || owner in siblings && siblings[owner] == owner.currentRevision)
+                        } == true
                 })) return null
             val charset = ProjectFileAccess.fileCharset(project, file)
             files.decode(files.revision(checked, charset).bytes, charset).replace("\r\n", "\n")
@@ -163,7 +196,7 @@ internal class PrReviewContext(
             }
             val all = text.lines()
             val center = line ?: all.indexOfFirst { part.path.substringAfterLast('/').substringBefore('.') in it }.coerceAtLeast(0)
-            context.appendLine("Related: " + base.relativize(other).joinToString("/"))
+            context.appendLine((if (other.startsWith(repo.root.toNioPath())) "Related: " else "Other checkout caller (local hint): ") + base.relativize(other).joinToString("/"))
             context.appendLine(excerpt(all, center, 10, 1300))
         }
         if (repo.currentRevision != snapshot.head) throw ReviewProblem("Checkout changed. Review again.")
@@ -193,7 +226,8 @@ internal class PrReviewContext(
             fun add(other: VirtualFile?, line: Int?) {
                 if (other == null || !other.isInLocalFileSystem || other == file || targets.size >= 6) return
                 val candidate = other.toNioPath()
-                if (candidate.startsWith(repo.root.toNioPath())) targets.putIfAbsent(candidate, line)
+                if (candidate.startsWith(repo.root.toNioPath()) ||
+                    line != null && options.crossRepo && project.service<GitRepositoryManager>().getRepositoryForFileQuick(other) in siblings) targets.putIfAbsent(candidate, line)
             }
             if (options.callers && options.depth != ReviewDepth.STANDARD && file.extension == "java") {
                 val psi = PsiManager.getInstance(project).findFile(file)

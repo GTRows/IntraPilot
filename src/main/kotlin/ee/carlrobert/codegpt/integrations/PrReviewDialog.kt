@@ -46,23 +46,27 @@ internal fun PrSnapshot.patchFor(anchor: ChangeLine): Pair<String, Int> {
 internal class PrReviewDialog(
     private val reviewProject: Project, private val snapshot: PrSnapshot, private val report: ReviewReport,
     private val options: ReviewOptions, private val baseline: ReviewBaseline, private val canPost: Boolean,
-    private val save: SaveAnnotation? = null
+    private val save: SaveAnnotation? = null,
+    private val discussed: Set<Pair<String, Int>> = emptySet()
 ) : DialogWrapper(reviewProject) {
     var buildDraft: String? = null
         private set
     private var strength: EvidenceStrength? = null
     private fun matches(issue: Issue) = strength == null || strength == issue.strength
     private val files = snapshot.patch.readingOrder()
-    private val visible = report.findings.filter { it.level.name in options.levels }
+    private val store get() = com.intellij.openapi.components.service<ReviewStore>()
+    private fun dismissedKey(issue: Issue) = fingerprint(reviewProject.locationHash + snapshot.discussionKey(issue))
+    private val visible = report.findings.filter { it.level.name in options.levels &&
+        (!options.highConfidence || it.strength == EvidenceStrength.CORROBORATED) }
     private val summaryKey = fingerprint("summary\n" + snapshot.head + "\n" + snapshot.target)
-    private val summary = reviewText(report.summary(snapshot, options, visible), true)
+    private val summary by lazy { reviewText(currentSummary(), true) }
     private val includeSummary = JBCheckBox("Include final summary", options.summary && canPost && summaryKey !in baseline.sent)
     private val fields = visible.associateWith { issue ->
         val allowed = options.inline && canPost && issue.postKey() !in baseline.sent
         JBCheckBox("Include inline comment", allowed).apply { isEnabled = allowed } to
             reviewText(issue.render(options.commentFormat), true)
     }
-    private val dismissed = mutableSetOf<Issue>()
+    private val dismissed = visible.filterTo(mutableSetOf()) { save != null && store.dismissed(dismissedKey(it)) }
     private val details = reviewText(buildString {
         appendLine("Current head: " + snapshot.head)
         if (baseline.head.isNotBlank()) appendLine("Previous head: " + baseline.head)
@@ -121,6 +125,18 @@ internal class PrReviewDialog(
         }
     }
 
+    private fun showDiff(issue: Issue) {
+        val patch = snapshot.patchFor(issue.anchor).first
+        val factory = com.intellij.diff.DiffContentFactory.getInstance()
+        fun side(skip: Char) = factory.create(patch.lineSequence()
+            .map { it.replaceFirst(Regex("""^\[\d+] """), "") }
+            .filter { it.isNotEmpty() && it.first() != skip }
+            .joinToString("\n") { if (it.startsWith("@@")) it else it.drop(1) })
+        com.intellij.diff.DiffManager.getInstance().showDiff(reviewProject,
+            com.intellij.diff.requests.SimpleDiffRequest(issue.anchor.label + " | Changed hunks",
+                side('+'), side('-'), "Before", "After"))
+    }
+
     private fun findingsPanel(): JComponent {
         val viewers = mutableListOf<JPanel>()
         val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
@@ -139,6 +155,7 @@ internal class PrReviewDialog(
         visible.forEachIndexed { index, issue ->
             val (include, body) = fields.getValue(issue)
             val state = when {
+                (issue.anchor.path to issue.anchor.line) in discussed -> "Already discussed"
                 issue.postKey() in baseline.sent -> "Sent or pending"
                 issue.prior.isNotBlank() || baseline.issues.any { it.key == issue.key } -> "Still open"
                 else -> "New"
@@ -148,6 +165,11 @@ internal class PrReviewDialog(
             viewers.add(viewer)
             content.add(JPanel(BorderLayout()).apply {
                 val dismiss = dismissControls.getValue(issue).apply {
+                    if (issue in dismissed) {
+                        isSelected = true
+                        include.isSelected = false
+                        include.isEnabled = false
+                    }
                     addActionListener {
                         val previous = currentSummary()
                         if (isSelected) {
@@ -163,11 +185,30 @@ internal class PrReviewDialog(
                 add(JPanel(BorderLayout()).apply {
                     add(JLabel("Evidence: " + issue.strength.label + " | Rule: " + (issue.rule ?: "General review")),
                         BorderLayout.NORTH)
-                    add(JPanel().apply {
+                    add(JPanel(java.awt.GridLayout(0, 3, 4, 2)).apply {
                         add(include)
                         add(dismiss)
+                        if (save != null) add(JBCheckBox("False positive", issue in dismissed).apply {
+                            toolTipText = "Remember this dismissal for the same finding and file revision in this project."
+                            fun sync() {
+                                if (isSelected != dismiss.isSelected) dismiss.doClick(0)
+                                dismiss.isEnabled = !isSelected
+                            }
+                            sync()
+                            addActionListener {
+                                store.dismiss(dismissedKey(issue), isSelected)
+                                sync()
+                            }
+                        })
+                        add(JButton("Diff").apply { addActionListener { showDiff(issue) } })
+                        add(JButton("Explain").apply {
+                            addActionListener {
+                                com.intellij.openapi.ui.Messages.showInfoMessage(reviewProject,
+                                    issue.impact + "\n\n" + issue.evidence + "\n\n" + issue.fix, "Finding Details")
+                            }
+                        })
                         add(JButton("Open Build draft").apply {
-                            toolTipText = "Close this preview without posting and open an editable draft."
+                            toolTipText = "Suggest a fix in an editable Build draft without posting."
                             addActionListener {
                                 buildDraft = issue.fixDraft(snapshot)
                                 close(CANCEL_EXIT_CODE)
@@ -219,8 +260,8 @@ internal class PrReviewDialog(
         }
         return JPanel(BorderLayout(8, 6)).apply {
             preferredSize = JBUI.size(920, 520)
-            add(JLabel(if (canPost) "Only visible, selected comments will be previewed. Confirm every post separately."
-                else "Preview only. Posting requires a regular Agent tab and Bitbucket comment permission."), BorderLayout.NORTH)
+            add(JLabel(if (canPost) "Only visible, selected comments will be previewed. Check the final preview before publishing."
+                else "Preview only. Posting requires Bitbucket comment permission and a non-temporary review."), BorderLayout.NORTH)
             add(controls, BorderLayout.SOUTH)
             add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JBScrollPane(list), content).apply {
                 dividerLocation = JBUI.scale(300)

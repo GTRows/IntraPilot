@@ -126,6 +126,10 @@ internal data class PrSnapshot(
             .plan(BITBUCKET, connection, listOf(ReviewTarget(scope, null)))
     }
 
+    fun discussionKey(issue: Issue) = fingerprint(identity + issue.postKey() + patch.parts.first {
+        issue.anchor in it.lines.values
+    }.version)
+
     fun checkCurrent(fresh: PrSnapshot) {
         if (this != fresh) throw ReviewProblem("The PR or connection changed. Run Re-review before posting.")
     }

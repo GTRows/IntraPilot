@@ -214,6 +214,8 @@ class AgentToolWindowTabPanel(
         }
     }
 
+    internal fun setReviewDraft(text: String) = userInputPanel.setTextAndFocus(text)
+
     private fun freshDraft(text: String, plan: Boolean) {
         val session = agentSession.fork(project, targetMode = if (plan) AgentRunMode.PLAN else AgentRunMode.BUILD)
         project.service<AgentToolWindowContentManager>().createNewAgentTab(session).userInputPanel.setTextAndFocus(text)

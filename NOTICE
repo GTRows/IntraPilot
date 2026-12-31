@@ -177,3 +177,7 @@ documentation for 0.3.0.
 IntraPilot contributors updated read-only routing, argument validation,
 model guidance, tool schemas, quotation verification, search result metadata,
 documentation and regression tests for 0.3.1.
+
+IntraPilot contributors updated the project startup activity, tool window,
+Bitbucket integration, review settings, review engine and confirmation views
+for assigned pull request reviews in 0.8.0.
