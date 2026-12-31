@@ -43,6 +43,7 @@ The following list tracks behavior in the local test candidate. The checklists t
 - [x] P0. Invalidate suggestions when a known Git revision changes. Only follow one visible same-query source hit after a repeated lookup, with opt-in, live access checks and a registered Read tool. Keep mutation barriers.
 - [x] P0. Record peak lookups and stage times. Shorten pages when scans are slow. Use a cancellable IDE read for file classification. Exercise delayed reads and approval waits with two processors.
 - [x] P1. Resolve a unique indexed JS or JSP screen, literal HTTP route, Spring handler and Java calls. Check XML namespace and statement ID, simple predicate, matching property keys and profile override candidates. Show gaps and static coverage locally. Avoid unrelated configuration selectors.
+- [x] P1. Connect same-script named event handlers and source DDL candidates. Recheck changed XML and isolate unrelated files. Exercise a missing and restored mapper on separate IDE launches.
 - [x] P1. Check explicit Maven POM selection and profile arguments before command review. Expose safe run type and module hints, logpoints, mute status and selected frame availability.
 - [x] P2. Group plan, child and command activity in Task center. Show review state and controls. Support partial text rollback with fresh snapshots, retained hunks and redo checks.
 - [x] P2. Capture the Mac IDE tool window at narrow, medium, wide and docked sizes in both themes. Keep Windows foreground tests pending.
@@ -50,7 +51,7 @@ The following list tracks behavior in the local test candidate. The checklists t
 ### Baseline and verification
 
 - [x] Verify the vendor checksum and run the offline Plugin Verifier against dev7 on Ultimate 263.9005.84.
-- [ ] Address API lifecycle risks, starting with binary Shelf operations and the 28 scheduled removal usages. Verify the final candidate and exercise the IDE UI separately.
+- [x] Replace binary Shelf internals and calls scheduled for removal. Verify the local candidate on all five lines and exercise the UI and changelist round trip on Ultimate.
 - [ ] Record a repeatable synthetic multi-root task from a JavaScript call through a Java handler to SQL and configuration. Include decoy modules, excluded roots, partial scans, edits, cancellation and resume. Compare against dev7 on the same hardware and model. Track correct source locations, completion, elapsed time, redundant calls, human interventions and reported tokens. Mark missing usage as unknown.
 - [ ] Compare the same public synthetic tasks with available coding agents under equivalent permissions. Record model differences and unsupported features. Keep external agents out of the plugin.
 

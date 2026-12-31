@@ -2,39 +2,35 @@
 
 ## 0.7.0 local integration candidate
 
-This is a local validation package. It is not a distribution build. Changed production classes and the test version descriptor were assembled against the dev7 baseline. The five offline Plugin Verifier targets returned Compatible. Warnings remain.
+This local package was assembled from the dev7 baseline with rebuilt production classes and a test descriptor. The five offline Plugin Verifier targets returned Compatible. None reported a scheduled removal or internal API use. Deprecated and experimental usages remain.
 
 | IDE build | Scheduled removal | Deprecated | Experimental | Internal |
 | --- | ---: | ---: | ---: | ---: |
-| IC-252.27397.103 | 8 | 26 | 25 | 10 |
-| IU-253.33813.120 | 8 | 38 | 25 | 10 |
-| IU-261.27258.136 | 8 | 120 | 25 | 10 |
-| IU-262.13037.15 | 12 | 118 | 23 | 10 |
-| IU-263.9005.84 | 28 | 129 | 23 | 10 |
+| IC-252.27397.103 | 0 | 16 | 25 | 0 |
+| IU-253.33813.120 | 0 | 28 | 25 | 0 |
+| IU-261.27258.136 | 0 | 107 | 25 | 0 |
+| IU-262.13037.15 | 0 | 108 | 23 | 0 |
+| IU-263.9005.84 | 0 | 121 | 23 | 0 |
 
-### Synthetic desktop checks
+### Synthetic desktop checks on Mac
 
-A separate Mac profile ran the actual 263.9005.84 IDE with licensed functionality disabled. Agents used an approved small organization-hosted model and synthetic data only. Timings below describe individual runs under varying machine load. They are not VDI latency predictions.
+A separate IntelliJ IDEA 2026.3.2 profile loaded the Ultimate, database, Maven and terminal modules. Each scenario below used a new IDE process and synthetic data. Only the four model scenarios called the approved organization-hosted model. Timings from this machine do not predict VDI performance.
 
-- A first Build without a profile or context setup returned the exact module-specific label. No persistent learning or preferences were created. The context dialog then selected all 41 available roots. After saving 40 and six feature flags, a new IDE process reopened the project with the same exclusion and preferences. Additional consent remained unchecked. A second module returned its own exact label. First output arrived 2,095 and 836 ms after submission respectively. Each request reported eight output tokens.
-- Four independent Git roots, an excluded directory, a decoy namespace and 8,100 unrelated entries exercised screen tracing. The explicit tool found three of six target locations on dev7 and six on this candidate. Two successive candidate searches took 244 and 22 ms. The desktop Agent produced seven line references across the six files in one checked search. The local static answer took 518 ms with no model request. The dev7 Agent used an unrelated tool and cited none. The two paths do not support a model speed comparison.
-- Source links come from the visible tool result. Mapping and profile matches are candidates. There is no runtime or SQL execution claim. A direct line request used one Read and one model request reporting 14 output tokens. The visible response contained the requested source line.
-- Both themes covered 354, 834 and 1314 pixel floating content widths, a 456 pixel dock and the task center. Captures show the idle interface. The harness drove Agent service events separately.
+- The first Build used a selected Java file with no profile, setup or map. The exact module label was returned without creating learning or context preferences. The dialog defaulted to all 41 eligible roots. On restart, the 40 saved roots, the one exclusion, personal folder and six flags were restored before submission. Continuous learning stayed disabled and new consent remained unchecked. A different module returned its own exact label.
+- A direct line read and a request for matching lines in one named file used one tool and one model request each. The returned text contained the expected lines. An earlier candidate made three incorrect tool calls for the second task.
+- The static screen trace used one local search across four Git roots with an excluded directory, decoys and 8,100 unrelated entries. It returned nine references, including a named listener, request, controller, DAO, XML mapper, local DDL, property keys and possible profile selection. Source traces do not prove database state, runtime dispatch or the effective configuration.
+- Editing the mapper namespace between launches without changing file size or modification time removed the stale mapper and DDL. The answer identified the missing binding. Restoring the namespace returned the references. The lookup compares bounded XML content off the UI thread and can parse a changed snapshot in memory. Unsaved editor state takes precedence. The initial dev7 comparison used a smaller six-location fixture and an IDE with paid functionality disabled.
+- A synthetic changelist contained a modification, addition, deletion, rename and binary change. The harness approved the exact previews. Shelving restored HEAD. Unshelving restored all paths and bytes and retained the shelf. The implementation uses in-memory serialized changelist metadata and validates it before selecting entries. Unknown or inconsistent layouts block the operation.
+- The debugger installed and removed a non-suspending location logpoint without an expression and paused at a reviewed breakpoint. Evaluation returned 42. Mute, unmute, run to line, step over, resume and cleanup completed. No project breakpoints remained visible.
+- Both themes covered 354, 834 and 1314 pixel floating content widths, a 456 pixel dock and the task center. The focus traversal check used the window focus policy. Screenshots show idle views. The harness drove Agent service events separately.
 
 ### Regression and integration boundaries
 
-Both headless platform suites passed 656 of 656 tests, with none skipped. Both used the minimum 252 SDK, two active processors and the 16-second delayed file and approval fixture. The Windows file picker required a non-hidden test project directory. Earlier runs from a hidden validation path failed those two checks. No production filter was relaxed. The desktop checks above ran separately on 263.
+Both headless suites passed 658 of 658 tests with none skipped on the minimum 252 SDK, two active processors and a 16-second delayed file and approval fixture. The Mac desktop checks ran separately on 263. Intermediate runs caught stale XML after a disk edit, a missing reverse lookup and an unrelated stale resource suppressing a valid trace.
 
-- Removing the matching XML namespace produced an explicit missing mapper message, six remaining references, the profile association and no unrelated mapper, excluded result or test property values.
-- The final debugger session listed the test configuration, installed a non-suspending location logpoint without an expression, removed it and stopped at a reviewed breakpoint. The evaluation returned the expected 42. Mute, unmute, run to line, step over, resume and cleanup completed. A final list showed no visible project breakpoint.
-- The 263 installation contains separate terminal, database and Maven modules. The local 252 compilation fixture does not provide those modules. The core descriptor does not declare them as dependencies. The current integration uses reviewed process commands and project source navigation only. Supporting optional APIs needs a separate adapter and compatible-version tests. Worktree tasks continue to start from committed HEAD in independently trusted projects.
-
-### Remaining checks
-
-- Migrate the remaining scheduled API uses and internal binary Shelf dependencies with cross-version coverage. Keep Shelf binary and rename handling separate from text undo.
-- The project worktree and terminal controls use existing approved operations. No automatic trust or settings transfer, native terminal block navigation, live SQL object browser or implicit delegated Maven settings are enabled. These need supported APIs and licensed desktop tests.
-- The synthetic tests for cancellation, restart, revocation and edit conflicts are separate. The full live multi-root matrix during branch changes and indexing, equivalent external-agent comparisons, keyboard walkthrough, licensed Ultimate and Windows VDI acceptance remain open.
-- Runtime network and process attribution remains unverified. Host IDE observations alone cannot establish plugin isolation. Release remains blocked.
+- Terminal commands and project source navigation use the existing approved operations. No automatic worktree trust or settings transfer, native terminal block navigation, live SQL object browser or implicit delegated Maven settings are enabled. The core descriptor has no required dependency on these optional modules. Separate adapters would require compatible SDK and runtime checks.
+- Keep the full live branch switching and indexing matrix, equivalent external-agent comparison, manual keyboard walkthrough and Windows VDI acceptance open. Separate synthetic tests cover cancellation, revocation, restart and edit conflicts.
+- This package is for local validation. Distribution, runtime network and process attribution remain unverified. Both release and startup gates remain in place.
 
 ## 0.7.0 baseline on IntelliJ IDEA Ultimate 2026.3.2
 

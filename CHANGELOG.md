@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Remove direct use of internal binary Shelf types and platform APIs scheduled for removal across the five tested IDE lines. Validate reviewed paths, stored entries and binary selections again before restoring a changelist.
+- Route explicit file matching requests to a single scoped search. Link named JavaScript listeners and local SQL declarations to static traces. Recheck XML evidence against disk, including external edits with unchanged size and timestamp.
+
 - Add optional scoped Read recovery, adaptive scan pages, cancellable file checks, per-run timings and Git revision invalidation.
 - Trace single named screens through Java, XML mapper predicates and property candidates. Keep static evidence distinct from runtime observations and report unresolved bindings.
 - Support reviewed location logpoints, run configuration type and module hints, breakpoint and frame status, explicit Maven module POMs and named profiles.
