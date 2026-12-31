@@ -43,11 +43,26 @@ Target IntelliJ IDEA Ultimate 2026.3.2 (IU-263.9005.84) on Windows VDI. Retain t
 - [ ] Record a repeatable synthetic multi-root task from a JavaScript call through a Java handler to SQL and configuration. Include decoy modules, excluded roots, partial scans, edits, cancellation and resume. Compare against dev7 on the same hardware and model. Track correct source locations, completion, elapsed time, redundant calls, human interventions and reported tokens. Mark missing usage as unknown.
 - [ ] Compare the same public synthetic tasks with available coding agents under equivalent permissions. Record model differences and unsupported features. Keep external agents out of the plugin.
 
+#### First end-to-end acceptance case
+
+Ask the agent to trace a fictional order lookup from a screen to the backing query and explain which profile selects it. Do not supply paths or tool arguments. Use these isolated repositories in a single IDE project.
+
+| Root | Expected evidence | Failure to catch |
+| --- | --- | --- |
+| client | Event registration, request builder and route | A similarly named mock in a test fixture |
+| server | Route mapping, service call and repository method | Another module with the same method name |
+| data | Mapper identifier and SQL predicate | A migration containing the same column name |
+| config | Active profile selection and override | Treating an inactive profile as runtime proof |
+| excluded | No access, no path in new hints | Reusing a lead after permission revocation |
+
+Run cold, warm, during indexing and after switching branches. Repeat each case with the same model and hardware on dev7 and the candidate. For the positive case, require the four source links with valid lines, no unsupported runtime conclusions, no replayed edits and no manual continuation. For the missing-link case remove one binding in the fixture, require a precise explanation of the gap, and reject guessed edges. For the revocation case withdraw access during the run and verify that no further preview or read exposes restricted data. Report elapsed time and tool calls separately per run, with medians for repeated runs. Exclude failed or incomplete cases from speed comparisons and report their counts separately.
+
 ### P0. Finish large investigations
 
-- [ ] Carry a short list of unread search hits into recovery, prioritize definitions and retain source locations without snippets. Test repeated queries, mixed scopes, closed tabs, changed permissions and stale results. A partial scan never proves absence.
+- [x] Suggest up to three visible unread locations from different files in this turn. Prefer resolved references and likely declarations, and retire positions covered by successful reads.
+- [ ] Exercise recovery across independent Git roots, closed tabs and live permission changes. A partial scan never proves absence.
 - [ ] Follow a permitted lead using the normal Read path when the task permits it. Recover from invalid arguments without guessing ambiguous paths. Change search strategy after an unproductive lookup. Preserve the original goal, confirmed edits and outstanding questions across compression and resume.
-- [ ] Measure concurrent read batches and serialize approval or mutation barriers. Profile settings reads, path checks, IDE indexing and model wait separately. Tune page size and timeout against measured VDI progress. Keep cancellation prompt and permission revocation effective.
+- [ ] Measure concurrent read batches and serialize approval or mutation barriers. Profile settings reads, path checks, IDE indexing and model wait separately. Measure blocking read actions before migrating hot paths to cancellable reads. The dev7 verifier found 68 deprecated runReadAction usages. Tune page size and timeout against measured VDI progress. Keep cancellation prompt and permission revocation effective.
 
 ### P1. Project understanding and native IDE workflows
 

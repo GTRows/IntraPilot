@@ -6,6 +6,12 @@ The published dev7 ZIP at commit 29ab72cc passed offline Plugin Verifier 1.411 a
 
 Existing tools cover scoped search, usages, run configurations, breakpoints, evaluation, debugger controls, worktrees and Shelf. Dedicated logpoints, native terminal block navigation, delegated Maven profile coverage and SQL object navigation are gaps to investigate. No integration with Air or external agents was enabled. See the [0.7.0 development sequence](IMPLEMENTATION_PLAN.md#070-development-sequence) and the [IDE fixes for this build](https://youtrack.jetbrains.com/articles/IDEA-A-2100662798).
 
+## 0.7.0 first search recovery change
+
+Recovery now offers at most three distinct unread files from visible results in the current turn. Coordinates and ranking stay local to the turn. The tool suggests Read arguments and does not execute them automatically. The model still chooses an action and normal checks apply. A successful read retires fully displayed lines, including reads before the first search. A clipped final line remains eligible. Visible timeout locations can be used as leads without claiming complete coverage.
+
+Incremental validation against the dev7 fixture on IntelliJ Platform 252.27397.103 passed 646 headless macOS tests and 11 targeted Windows tests with synthetic responses. The new tests include Java, JavaScript and SQL files in three folders, first-read coverage, clipped lines, timeout rows, display filtering, count-only searches, excluded paths and revision invalidation. The fixture does not prove end-to-end tracing across independent repositories. A new distribution build, live model, 2026.3.2 desktop and real VDI checks remain pending.
+
 ## Workflow v3 and Context 06 development
 
 Context 06 validates the profile and nine command headers, adds separate approval for local source evidence and rechecks scoped declarations on later Builds. Older context versions keep their existing permissions. Evidence can describe supported Java and Spring declarations. It supplies no runtime or user attestation and cannot promote a catalog decision.
