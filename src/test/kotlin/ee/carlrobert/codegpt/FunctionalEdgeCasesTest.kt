@@ -1990,6 +1990,51 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testDirectFileLookupAttachesOnlyTheSelectedPathAndPreservesAdjacentText() {
+        val root = useSearchContentRoot()
+        val first = addSearchFile(root, "one/LookupProbe.java", "class First {}")
+        val second = addSearchFile(root, "two/LookupProbe.java", "class Second {}")
+        val panel = AgentToolWindowTabPanel(project, AgentSession("direct-file-lookup", Conversation()))
+        try {
+            val input = settingsComponents(panel).filterIsInstance<UserInputPanel>().single()
+            val field = settingsComponents(input).filterIsInstance<PromptTextField>().single()
+            field.setDisposedWith(panel)
+            val manager = ee.carlrobert.codegpt.ui.textarea.PromptTextFieldLookupManager(project) {
+                it.execute(project, input)
+            }
+            val editor = requireNotNull(field.getEditor(true))
+            fun select(prefix: String, query: String, suffix: String, grouped: Boolean = false) {
+                val token = "@$query"
+                com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) {
+                    editor.document.setText(prefix + token + suffix)
+                    editor.caretModel.moveToOffset(prefix.length + token.length)
+                }
+                val files = listOf(FileActionItem(project, first), FileActionItem(project, second))
+                val popup = if (grouped) manager.showSuggestionLookup(editor, files, query, lookupPrefix = token)
+                    else manager.showSearchResultsLookup(editor, files, query, lookupPrefix = token)
+                field.lookup = popup
+                val hit = popup.items.first {
+                    (it.getUserData(ee.carlrobert.codegpt.ui.textarea.lookup.LookupItem.KEY) as? FileActionItem)?.file == second
+                }
+                popup.finishLookup('\n', hit)
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                assertEquals(prefix + suffix, editor.document.text)
+                assertEquals(prefix.length, editor.caretModel.offset)
+                val tags = input.getSelectedTags()
+                assertEquals(second, tags.filterIsInstance<ee.carlrobert.codegpt.ui.textarea.header.tag.FileTagDetails>()
+                    .single().virtualFile)
+                assertThat(ee.carlrobert.codegpt.agent.strategy.buildTagContext(project, tags))
+                    .contains("class Second").doesNotContain("class First")
+                input.tagManager.clear()
+            }
+            select("Inspect ", "LookupProbe.java", "")
+            select("LookupProbe.java ", "LookupPro", "LookupProbe.java after")
+            select("Compare ", "LookupProbe.java", " with this", grouped = true)
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
+
     fun testPromptLookupReadsCaretOnMainAndDiscardsStaleResults() {
         val loading = mutableListOf<Boolean>()
         val field = PromptTextField(project, TagManager(), {}, {}, {},

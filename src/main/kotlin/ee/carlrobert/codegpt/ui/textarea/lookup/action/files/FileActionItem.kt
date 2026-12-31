@@ -23,6 +23,8 @@ class FileActionItem(
     override val displayName = file.name
     override val icon = file.fileType.icon ?: AllIcons.FileTypes.Any_type
 
+    override fun lookupIdentity(): Any = file.path
+
     override fun setPresentation(element: LookupElement, presentation: LookupElementPresentation) {
         super.setPresentation(element, presentation)
 
@@ -36,7 +38,7 @@ class FileActionItem(
     }
 
     override fun execute(project: Project, userInputPanel: UserInputPanel) {
-        userInputPanel.addTag(FileTagDetails(file))
+        userInputPanel.addContextTag(FileTagDetails(file))
     }
 
     override fun getAdditionalLookupStrings(): Collection<String> {

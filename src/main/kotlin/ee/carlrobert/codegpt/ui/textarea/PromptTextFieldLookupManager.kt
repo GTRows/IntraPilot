@@ -192,20 +192,25 @@ class PromptTextFieldLookupManager(
         editor: Editor
     ) {
         lookup.addLookupListener(object : LookupListener {
-            private var pendingCleanup: LookupSelectionCleanup? = null
+            private var pendingToken: AtLookupToken? = null
 
             override fun beforeItemSelected(event: LookupEvent): Boolean {
-                pendingCleanup = createLookupSelectionCleanup(editor, event)
-                return true
+                if (event.item?.getUserData(LookupItem.KEY) !is LookupActionItem) return true
+                pendingToken = AtLookupToken.from(editor)
+                // Default insertion removes the @ prefix and dismisses global search before itemSelected.
+                return false
             }
 
             override fun itemSelected(event: LookupEvent) {
-                val suggestion =
-                    event.item?.getUserData(LookupItem.KEY) as? LookupActionItem ?: return
-                val cleanup = pendingCleanup ?: createLookupSelectionCleanup(editor, event)
-                removeLookupText(editor, cleanup, LookupCleanupMode.REMOVE_TOKEN)
+                val suggestion = event.item?.getUserData(LookupItem.KEY) as? LookupActionItem ?: return
+                val token = pendingToken ?: return
+                pendingToken = null
+                if (AtLookupToken.from(editor) != token) return
+                runUndoTransparentWriteAction {
+                    editor.document.deleteString(token.startOffset, token.endOffset)
+                    editor.caretModel.moveToOffset(token.startOffset)
+                }
                 onLookupAdded(suggestion)
-                removeLookupTextLater(editor, cleanup, LookupCleanupMode.REMOVE_TOKEN)
             }
         })
     }
