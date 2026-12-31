@@ -12,6 +12,7 @@ import ee.carlrobert.codegpt.ui.textarea.lookup.LookupGroupItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatcher
 import ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatchers
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.FolderActionItem
+import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.ImageActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.git.IncludeCurrentChangesActionItem
@@ -194,7 +195,7 @@ class SearchManager(
     ): List<LookupActionItem> {
         val matcher = createMatcher(searchText)
 
-        return results.mapNotNull { result ->
+        val ranked = results.mapNotNull { result ->
             val matchingDegree = getMatchingDegree(result, searchText, matcher)
             if (matchingDegree != Int.MIN_VALUE) {
                 result to matchingDegree
@@ -202,7 +203,12 @@ class SearchManager(
         }
             .sortedByDescending { it.second }
             .map { it.first }
-            .take(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
+        val visible = ranked.take(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
+        if (ranked.size == visible.size || searchText.isBlank() || visible.any { it is HistoryActionItem }) {
+            return visible
+        }
+        val history = ranked.firstOrNull { it is HistoryActionItem && it.displayName.contains(searchText, ignoreCase = true) }
+        return if (history == null) visible else visible.dropLast(1) + history
     }
 
     private fun createMatcher(searchText: String): LookupMatcher {

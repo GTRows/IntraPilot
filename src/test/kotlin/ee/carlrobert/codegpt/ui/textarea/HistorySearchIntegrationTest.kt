@@ -44,6 +44,21 @@ class HistorySearchIntegrationTest : BasePlatformTestCase() {
         assertThat(historyResults.any { it.displayName.contains("Java", ignoreCase = true) }).isTrue()
     }
 
+    fun testHistorySurvivesAFullPageOfMatchingFileNames() {
+        val conversation = conversationService.startConversation(project)
+        conversation.addMessage(Message("How to write Java code?"))
+        val history = runBlocking { searchManager.performInstantSearch("java") }
+        assertThat(history.filterIsInstance<HistoryActionItem>()).hasSize(1)
+        val files = List(120) { index ->
+            ee.carlrobert.codegpt.ui.textarea.lookup.action.files.FileActionItem(
+                project, com.intellij.testFramework.LightVirtualFile("java" + index + ".txt")
+            )
+        }
+        val results = searchManager.mergeResults(files, history, "java")
+        assertThat(results).hasSize(PromptTextFieldConstants.MAX_SEARCH_RESULTS)
+        assertThat(results.filterIsInstance<HistoryActionItem>()).hasSize(1)
+    }
+
     fun testOtherProjectDoesNotAppearInHistoryLookup() {
         val local = conversationService.startConversation(project)
         local.addMessage(Message("Visible fixture"))
