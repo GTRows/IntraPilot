@@ -68,7 +68,7 @@ internal object ModelCapabilityProbe {
             val parameters = function.putObject("parameters").put("type", "object")
             val properties = parameters.putObject("properties")
             val required = parameters.putArray("required")
-            mapper.readTree(sample.expected).fields().forEach { (key, value) ->
+            mapper.readTree(sample.expected).properties().forEach { (key, value) ->
                 required.add(key)
                 properties.putObject(key).put("type", if (value.isIntegralNumber) "integer" else "string")
             }

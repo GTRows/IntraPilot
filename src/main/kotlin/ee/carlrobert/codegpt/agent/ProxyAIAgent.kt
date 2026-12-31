@@ -5,7 +5,7 @@ package ee.carlrobert.codegpt.agent
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.core.agent.GraphAIAgentService
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.agent.context.RollbackStrategy
+import ai.koog.agents.snapshot.feature.AgentCheckpointData
 import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.ext.tool.ExitTool
@@ -51,6 +51,18 @@ import kotlin.time.Clock
 data class ToolError(val message: String)
 
 object ProxyAIAgent {
+    // Only AgentService restores sanitized history. Never let the graph replay a saved tool node.
+    internal class CheckpointSink(private val store: PersistenceStorageProvider<AgentCheckpointPredicateFilter>) :
+        PersistenceStorageProvider<AgentCheckpointPredicateFilter> {
+        override suspend fun getCheckpoints(sessionId: String, filter: AgentCheckpointPredicateFilter?) =
+            emptyList<AgentCheckpointData>()
+
+        override suspend fun getLatestCheckpoint(sessionId: String, filter: AgentCheckpointPredicateFilter?): AgentCheckpointData? = null
+
+        override suspend fun saveCheckpoint(sessionId: String, agentCheckpointData: AgentCheckpointData) =
+            store.saveCheckpoint(sessionId, agentCheckpointData)
+    }
+
 
     // Koog requires an integer ceiling even for open-ended interactive sessions.
     internal fun iterationLimit(scheduled: Boolean?, delegated: Boolean): Int =
@@ -153,9 +165,8 @@ object ProxyAIAgent {
         ) {
 
             install(Persistence) {
-                storage = checkpointStorage
+                storage = CheckpointSink(checkpointStorage)
                 enableAutomaticPersistence = true
-                rollbackStrategy = RollbackStrategy.MessageHistoryOnly
             }
             install(PendingRunContinuationFeature) {
                 this.sessionId = sessionId
