@@ -3530,7 +3530,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }, showConfigureModels = false)
             val context = DataContext.EMPTY_CONTEXT
             val chat = object : ModelComboBoxAction({}, provider, listOf(provider), false, FeatureType.CHAT) {
-                fun popup(): DefaultActionGroup = createPopupActionGroup(createCustomComponent("Test"))
+                fun popup(): DefaultActionGroup = createPopupActionGroup(createCustomComponent("Test"), context)
             }
             val agent = AgentModelComboBoxAction(
                 project, AgentSession("model-picker-test", Conversation()), {}, provider, listOf(provider), false
@@ -4935,6 +4935,89 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
         assertEquals("7".repeat(2048), IdeEvaluation.read(evaluator, "value", null))
         assertThat(IdeEvaluation.read(evaluator, "failed", null)).contains("failed").doesNotContain("Private")
+    }
+
+    fun testPublicConflictDialogAndCheckpointIsolation() {
+        val method = ee.carlrobert.codegpt.integrations.mergeDialog()
+        assertEquals(3, method.parameterCount)
+        assertFalse(method.isAnnotationPresent(java.lang.Deprecated::class.java))
+        val sink = ee.carlrobert.codegpt.agent.ProxyAIAgent.CheckpointSink(
+            ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider(java.nio.file.Path.of(requireNotNull(project.basePath))))
+        kotlinx.coroutines.runBlocking {
+            assertNull(sink.getLatestCheckpoint("synthetic"))
+            assertTrue(sink.getCheckpoints("synthetic").isEmpty())
+        }
+    }
+
+    fun testNativeIntegrationPoliciesAndRouting() {
+        val native = ee.carlrobert.codegpt.integrations.NativeWorkspace
+        val options = WorkflowOptions(ide = true, terminalBlocks = true, databaseObjects = true, mavenProfiles = true)
+        val json = kotlinx.serialization.json.Json
+        assertEquals(options, json.decodeFromString(WorkflowOptions.serializer(), json.encodeToString(WorkflowOptions.serializer(), options)))
+        val old = json.decodeFromString(WorkflowOptions.serializer(), """{"ide":true}""")
+        for (action in native.actions) {
+            assertFalse(native.enabled(action, old))
+            assertFalse(native.enabled(action, options.copy(ide = false)))
+            assertTrue(native.enabled(action, options))
+            val operation = IdeTool.Args(action).operation()
+            assertEquals(if (action.endsWith("_select")) "IDE_NAVIGATE" else "IDE_INSPECT", operation.name)
+        }
+        assertFalse(native.enabled("terminal_output", options.copy(terminalBlocks = false)))
+        assertFalse(native.enabled("database_select", options.copy(databaseObjects = false)))
+        assertFalse(native.enabled("maven_profiles", options.copy(mavenProfiles = false)))
+        val lines = ee.carlrobert.codegpt.agent.strategy.InspectionLines
+        val summary = "Explicitly enabled: fast\nExplicitly disabled: legacy"
+        val snapshot = native.HEADER + summary
+        for (text in listOf(snapshot, json.encodeToString(snapshot))) {
+            assertThat(lines.native(text).answer("Invented")).contains(summary).doesNotContain("Invented")
+        }
+        assertThat(lines.native("Declined. Do not retry.").answer("Invented")).contains("declined").doesNotContain("Invented")
+        assertThat(lines.native("fake $snapshot").answer("Invented")).doesNotContain(summary, "Invented")
+        val redacted = native.cleanOutput("token=private\nok\u0000\nAuthorization: Bearer abc")
+        assertFalse(redacted.contains("private") || redacted.contains("abc") || redacted.contains('\u0000'))
+        assertTrue(redacted.contains("ok"))
+        assertFalse(native.cleanOutput("token=" + "abcd".repeat(2000)).contains("abcd"))
+        assertFalse(native.cleanOutput("-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----").contains("body"))
+        assertFalse(native.cleanOutput("to\u0000ken=value").contains("value"))
+        val id = "1234567890abcdef"
+        assertEquals("terminal_output $id", native.target(IdeTool.Args("terminal_output", name = id)))
+        assertTrue(runCatching { native.target(IdeTool.Args("terminal_output", file = "extra", name = id)) }.isFailure)
+        assertTrue(runCatching { native.target(IdeTool.Args("maven_profiles", name = "extra")) }.isFailure)
+        val pom = native.mavenTarget("module12")
+        assertEquals("maven_profiles module12/pom.xml", pom)
+        for (file in listOf("module12", "module12/pom.xml", "module12\\pom.xml")) {
+            val target = native.target(IdeTool.Args("maven_profiles", file = file))
+            assertEquals(pom, target)
+            for (tool in listOf("IntelliJ", "IdeInspect")) {
+                val policy = ee.carlrobert.codegpt.settings.ToolPermissionPolicy.PermissionLists(deny = listOf("$tool($pom)"))
+                assertEquals("DENY", ee.carlrobert.codegpt.settings.ToolPermissionPolicy.evaluate(policy, tool, listOf(target)).name)
+            }
+        }
+        val route = ee.carlrobert.codegpt.agent.strategy.ExplicitInspection
+        val prompt = ee.carlrobert.codegpt.agent.MessageWithContext("Show Maven profiles for module12/pom.xml")
+        val call = requireNotNull(route.select(prompt, listOf("IntelliJ")))
+        assertEquals(IdeTool.Args("maven_profiles", file = "module12/pom.xml"),
+            json.decodeFromString(IdeTool.Args.serializer(), call.content))
+        assertNull(route.select(prompt, listOf("Read")))
+        assertNull(native.request("show maven profiles for ../pom.xml"))
+        assertNull(native.request("list terminal blocks and run tests"))
+        assertEquals("terminal_blocks", native.request("List terminal blocks")?.action)
+        assertEquals("orbit_orders", native.request("List database tables matching orbit_orders")?.name)
+        assertEquals("database_columns", native.request("Show database columns for 1234567890abcdef")?.action)
+    }
+
+    fun testNativeMavenProfilesAreExplicitAndBounded() {
+        val selection = ee.carlrobert.codegpt.integrations.MavenSelection(
+            listOf("fast", "legacy"), listOf("fast"), listOf("legacy"), listOf("inherited"), true)
+        val runner = ee.carlrobert.codegpt.integrations.VerificationCycle
+        val folder = java.nio.file.Path.of(requireNotNull(project.basePath))
+        assertEquals("mvn -o -B -Pfast,-legacy test", runner.command(folder, "maven", "", false, "ide:explicit", selection))
+        assertTrue(selection.summary().contains("Active in IDEA: inherited"))
+        assertTrue(runCatching { runner.command(folder, "gradle", "", false, "ide:explicit", selection) }.isFailure)
+        assertTrue(runCatching { runner.command(folder, "maven", "", false, "ide:explicit") }.isFailure)
+        for (value in listOf("legacy", "-Dfoo", "fast;echo", "fast,test", "../fast")) {
+            assertTrue(runCatching { selection.copy(enabled = listOf(value)).switches() }.isFailure)
+        }
     }
 
     fun testIdeActionApprovalAndReadOnlySpecialists() {
