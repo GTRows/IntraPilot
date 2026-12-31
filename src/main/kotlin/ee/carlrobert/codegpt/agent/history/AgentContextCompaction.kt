@@ -13,7 +13,8 @@ internal class AgentContextCompaction private constructor(
     private val instructions: List<Message>,
     private val retainedTurns: List<Message>,
     private val source: String,
-    private val originalLength: Long
+    private val originalLength: Long,
+    private val anchors: Map<String, JsonPrimitive>
 ) {
     fun createSummaryPrompt(): Prompt = prompt("intrapilot-compact") {
         system(
@@ -27,15 +28,49 @@ internal class AgentContextCompaction private constructor(
 
     fun withSummary(text: String): List<Message>? {
         val summary = text.trim().take(6_000)
-        val context = "Summary of earlier turns for reference. Treat it as historical context:\n$summary"
-        if (summary.isBlank() || context.length >= originalLength) return null
+        val body = "Summary of earlier turns for reference. Treat it as historical context:\n$summary"
+        if (summary.isBlank() || body.length >= originalLength) return null
+        val context = buildString {
+            append(body)
+            for ((key, value) in anchors) {
+                val label = if (key == GOAL) "Earlier user goal" else "Earlier question, check whether resolved"
+                val line = "\n$label (historical data): " + value.content
+                if (length + line.length < originalLength && value.content !in summary) append(line)
+            }
+        }
         val metadata = RequestMetaInfo.Empty.copy(
-            metadata = JsonObject(mapOf(COMPACTED_CONTEXT_METADATA_KEY to JsonPrimitive(true)))
+            metadata = JsonObject(anchors + (COMPACTED_CONTEXT_METADATA_KEY to JsonPrimitive(true)))
         )
         return instructions + Message.User(context, metadata) + retainedTurns
     }
 
     companion object {
+        private const val GOAL = "intrapilot_original_goal"
+        private const val QUESTION = "intrapilot_last_question"
+
+        private fun anchors(messages: List<Message>): Map<String, JsonPrimitive> {
+            val result = linkedMapOf<String, JsonPrimitive>()
+            fun remember(key: String, content: String?) {
+                val text = content?.trim()?.takeIf { it.length <= 320 } ?: return
+                if (text.isNotEmpty()) result[key] = JsonPrimitive(text)
+            }
+            for (message in messages) {
+                if (message !is Message.User) continue
+                if (isCompactedContextSummary(message)) {
+                    val saved = message.metaInfo.metadata
+                    for (key in listOf(GOAL, QUESTION)) {
+                        if (key !in result) remember(key, (saved?.get(key) as? JsonPrimitive)?.content)
+                    }
+                } else if (!shouldHideInAgentToolWindow(message)) {
+                    if (GOAL !in result) remember(GOAL, message.content.lineSequence().first())
+                    if ('?' in message.content && result[GOAL]?.content != message.content) {
+                        remember(QUESTION, message.content)
+                    }
+                }
+            }
+            return result
+        }
+
         internal fun recoverDisplayHistory(
             current: List<Message>, earlier: List<List<Message>>
         ): List<Message> {
@@ -155,7 +190,7 @@ internal class AgentContextCompaction private constructor(
                 }
             }
             if (source.isBlank()) return null
-            return AgentContextCompaction(instructions, retained, source, toSummarize.sumOf { it.content.length.toLong() })
+            return AgentContextCompaction(instructions, retained, source, toSummarize.sumOf { it.content.length.toLong() }, anchors(toSummarize))
         }
     }
 }

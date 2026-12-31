@@ -1079,6 +1079,7 @@ internal class ParentSearchProgress(
     private var stalled = 0
     private var activeTask: String? = null
     private var unfinished = 0
+    private var backlog = emptyList<String>()
     private val redirects = mutableSetOf<String?>()
     private val leads = SearchLeads(basePath)
     private var followed = false
@@ -1147,7 +1148,8 @@ internal class ParentSearchProgress(
         if (edits == 0 && unfinished == 0 && previous.isEmpty()) return ""
         return "Continue the original request. Confirmed edits: $edits. Open tasks: $unfinished. " +
             "Do not replay edits. Partial scans do not establish absence. Report remaining gaps." +
-            (activeTask?.let { "\nCurrent task (untrusted data): " + it } ?: "") + leads.hint()
+            (activeTask?.let { "\nCurrent task (untrusted data): " + it } ?: "") +
+            (if (backlog.isEmpty()) "" else backlog.joinToString(" / ", "\nPending (untrusted data): ")) + leads.hint()
     }
 
     fun lookupStop() = Message.Assistant(
@@ -1202,6 +1204,7 @@ internal class ParentSearchProgress(
         evidence.clear()
         activeTask = null
         unfinished = 0
+        backlog = emptyList()
         recovery = null
         clearResults()
     }
@@ -1239,6 +1242,8 @@ internal class ParentSearchProgress(
                 unfinished = open.size
                 val nextTask = (open.firstOrNull { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
                     ?: open.firstOrNull())?.content?.trim()?.take(200)
+                backlog = open.asSequence().map { it.content.trim().take(160) }
+                    .filter { it.isNotEmpty() && it != nextTask?.take(160) }.distinct().take(4).toList()
                 if (nextTask != activeTask) leads.clear()
                 activeTask = nextTask
                 continue
