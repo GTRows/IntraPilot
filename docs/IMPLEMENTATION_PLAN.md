@@ -36,6 +36,17 @@
 
 Target IntelliJ IDEA Ultimate 2026.3.2 (IU-263.9005.84) on Windows VDI. Retain the five supported platform lines. These work items refine the tool, context and validation tasks below. Each change keeps the existing trust, scope, hook, model and approval checks. No release exception is implied.
 
+### Incremental acceptance
+
+The following list tracks behavior in the local test candidate. The checklists that follow also include licensed IDE and deployment acceptance. A checked implementation item does not close those checks.
+
+- [x] P0. Invalidate suggestions when a known Git revision changes. Only follow one visible same-query source hit after a repeated lookup, with opt-in, live access checks and a registered Read tool. Keep mutation barriers.
+- [x] P0. Record peak lookups and stage times. Shorten pages when scans are slow. Use a cancellable IDE read for file classification. Exercise delayed reads and approval waits with two processors.
+- [x] P1. Resolve a unique indexed JS or JSP screen, literal HTTP route, Spring handler and Java calls. Check XML namespace and statement ID, simple predicate, matching property keys and profile override candidates. Show gaps and static coverage locally. Avoid unrelated configuration selectors.
+- [x] P1. Check explicit Maven POM selection and profile arguments before command review. Expose safe run type and module hints, logpoints, mute status and selected frame availability.
+- [x] P2. Group plan, child and command activity in Task center. Show review state and controls. Support partial text rollback with fresh snapshots, retained hunks and redo checks.
+- [x] P2. Capture the Mac IDE tool window at narrow, medium, wide and docked sizes in both themes. Keep Windows foreground tests pending.
+
 ### Baseline and verification
 
 - [x] Verify the vendor checksum and run the offline Plugin Verifier against dev7 on Ultimate 263.9005.84.
@@ -69,7 +80,7 @@ Run cold, warm, during indexing and after switching branches. Repeat each case w
 - [ ] Extend existing web impact and Java reference searches across roots to configuration and SQL. Track evidence per edge, distinguish static hints from runtime proof and invalidate affected entries on edits, branch switches or changes to scope.
 - [ ] Reuse verified findings within the authorized scope after restart. Compact duplicate observations while keeping unresolved dependencies and references. Test revocation, exclusions and stale source evidence.
 - [ ] Audit Ultimate run and test configurations, delegated Maven profiles and multi-POM module selection. Add reviewed logpoints and bounded runtime diagnostics. Verify step, evaluation and cleanup on a synthetic debugger session.
-- [ ] Evaluate native worktree settings, terminal blocks and SQL navigation. Avoid automatic copying of credentials or trust and keep query execution separate from source navigation.
+- [x] Evaluate native worktree settings, terminal blocks and SQL navigation. Record the optional-module boundary in STATUS.md. Avoid automatic copying of credentials or trust and keep query execution separate from source navigation.
 
 ### P2. Supervision and review
 
@@ -79,7 +90,8 @@ Run cold, warm, during indexing and after switching branches. Repeat each case w
 
 ### Candidate acceptance
 
-- [ ] Run the complete Windows and Mac synthetic suites, approved real-model scenarios, and an actual Ultimate VDI smoke test. Check the final archive on 252.27397.103, 253, 261, 262 and 263.9005.84. Record warnings and any pending platform tests separately. Follow the existing release review.
+- [x] Run the complete Windows and Mac synthetic suites, approved real-model checks, debugger scenario and offline compatibility checks on the local validation candidate. Record API warnings and test boundaries.
+- [ ] Run a licensed Ultimate VDI smoke test, verify the distribution archive on all five lines and complete the separate release review.
 
 ## Task 1: Source and artifact boundary
 

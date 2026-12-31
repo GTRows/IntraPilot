@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add optional scoped Read recovery, adaptive scan pages, cancellable file checks, per-run timings and Git revision invalidation.
+- Trace single named screens through Java, XML mapper predicates and property candidates. Keep static evidence distinct from runtime observations and report unresolved bindings.
+- Support reviewed location logpoints, run configuration type and module hints, breakpoint and frame status, explicit Maven module POMs and named profiles.
+- Group tasks, agents and commands in Task center. Add per-hunk undo for tracked text changes with background diff preparation and freshness checks.
+
 - Suggest up to three unread locations after repeated searches. Rank source declarations ahead of ordinary text matches, use only visible paths and drop suggestions when the scope changes.
 
 - Keep Agent discovery moving after new matches, newly ruled-out scopes and reads of different files or ranges. If the interactive agent repeats a blocked search, give it one turn without search to follow existing leads, move to independent work or ask a focused question.
