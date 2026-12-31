@@ -54,6 +54,13 @@ internal data class ChangeExcerpt(val heading: String, val patch: String) {
             return text.toString()
         }
 
+        internal fun acceptedBaseline(diff: RollbackDiffData, selected: Set<Int>,
+                                      parts: List<com.intellij.diff.fragments.LineFragment> = fragments(diff)): String? {
+            if (selected.isEmpty() || selected.any { it !in parts.indices }) return null
+            val pending = parts.indices.toSet() - selected
+            return if (pending.isEmpty()) diff.afterText else restore(diff, pending, parts)
+        }
+
         fun split(diff: RollbackDiffData): List<ChangeExcerpt> {
             val fragments = fragments(diff)
             val before = diff.beforeText

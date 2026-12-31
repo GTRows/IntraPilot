@@ -98,12 +98,6 @@ class RollbackService(private val project: Project) {
 
     fun getRunSnapshot(runId: String): RollbackSnapshot? = snapshotsByRunId[runId]?.snapshot()
 
-    fun clearSnapshot(sessionId: String) {
-        redoBySession.remove(sessionId)
-        val runId = latestSnapshotRunIdBySession.remove(sessionId) ?: return
-        snapshotsByRunId.remove(runId)
-    }
-
     fun getDiffData(sessionId: String, path: String): RollbackDiffData? =
         snapshotForSession(sessionId)?.changes?.get(path)?.diff(path)
 
@@ -168,6 +162,15 @@ class RollbackService(private val project: Project) {
         val expected = selection.associateBy { it.path }
         if (selection.size != expected.size || !expected.keys.containsAll(parts.keys)) return noSnapshot()
         return rollback(run, expected.keys.toList(), expected, parts)
+    }
+
+    internal suspend fun keepSelection(
+        sessionId: String, runId: String, selection: List<RollbackDiffData>, parts: Map<String, Set<Int>> = emptyMap()
+    ): RollbackResult {
+        val run = snapshotForSession(sessionId)?.takeIf { it.id == runId } ?: return noSnapshot()
+        val expected = selection.associateBy { it.path }
+        if (selection.isEmpty() || selection.size != expected.size || !expected.keys.containsAll(parts.keys)) return noSnapshot()
+        return rollback(run, expected.keys.toList(), expected, parts, keep = true)
     }
 
     internal fun redoDiffs(sessionId: String, runId: String): List<RollbackDiffData> =
@@ -236,7 +239,8 @@ class RollbackService(private val project: Project) {
         run: Run,
         paths: List<String>,
         expected: Map<String, RollbackDiffData>? = null,
-        parts: Map<String, Set<Int>> = emptyMap()
+        parts: Map<String, Set<Int>> = emptyMap(),
+        keep: Boolean = false
     ): RollbackResult = withContext(Dispatchers.IO) {
         fun permitted(value: String): Boolean = runCatching {
             if (!com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) return@runCatching false
@@ -261,7 +265,9 @@ class RollbackService(private val project: Project) {
         val restores = changes.mapValues { (path, change) ->
             val indexes = parts[path] ?: return@mapValues change
             if (change.beforeText == null || change.interrupted || change.localChanges) return@withContext conflict(path)
-            val target = ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerpt.restore(change.diff(path), indexes)
+            val excerpts = ee.carlrobert.codegpt.toolwindow.agent.ui.ChangeExcerpt
+            val diff = change.diff(path)
+            val target = (if (keep) excerpts.acceptedBaseline(diff, indexes) else excerpts.restore(diff, indexes))
                 ?: return@withContext conflict(path)
             change.copy(beforeText = target)
         }
@@ -275,6 +281,24 @@ class RollbackService(private val project: Project) {
         ProjectFileAccess.onEdt {
             if (project.isDisposed || snapshotsByRunId[run.id] !== run || activeRunsBySession.containsKey(run.sessionId)) {
                 return@onEdt RollbackResult.Failure("Wait for the Agent run to finish.")
+            }
+            if (keep) {
+                if (snapshotForSession(run.sessionId) !== run) return@onEdt noSnapshot()
+                for ((path, change) in changes) {
+                    if (run.changes[path] !== change || !permitted(path) || change.interrupted ||
+                        !matches(access, files.getValue(path), change)) return@onEdt conflict(path)
+                }
+                for ((path, change) in changes) {
+                    val baseline = restores.getValue(path)
+                    if (path !in parts || baseline.beforeText == change.afterText) run.changes.remove(path, change)
+                    else run.changes.replace(path, change, baseline)
+                }
+                redoBySession.remove(run.sessionId)
+                if (run.changes.isEmpty()) {
+                    snapshotsByRunId.remove(run.id, run)
+                    latestSnapshotRunIdBySession.remove(run.sessionId, run.id)
+                }
+                return@onEdt RollbackResult.Success("Selected changes kept")
             }
             var result: RollbackResult = RollbackResult.Success("Rollback completed")
             WriteCommandAction.runWriteCommandAction(project) {
@@ -349,7 +373,7 @@ class RollbackService(private val project: Project) {
     private fun noSnapshot() = RollbackResult.Failure("No rollback snapshot available")
 
     private fun conflict(path: String) =
-        RollbackResult.Failure("Cannot undo because the file changed or is unavailable: $path")
+        RollbackResult.Failure("Cannot apply the review because the file changed or is unavailable: $path")
 
     private fun snapshotForSession(sessionId: String): Run? =
         latestSnapshotRunIdBySession[sessionId]?.let(snapshotsByRunId::get)

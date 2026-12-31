@@ -52,6 +52,8 @@ class RollbackPanel(
     private val actionLinksPanel = JPanel(ee.carlrobert.codegpt.ui.WrapLayout(FlowLayout.LEADING, 6, 2))
     private var compact = false
     private var displayed = emptyList<FileChange>()
+    internal var onReview: ((String, Boolean) -> Unit)? = null
+    private var reviewed = emptyList<RollbackDiffData>()
     private val timeLabel = JBLabel()
     private val changesPanel = JPanel()
     private val scrollPane = JScrollPane(changesPanel)
@@ -157,23 +159,15 @@ class RollbackPanel(
 
     private fun refreshOperationsAsync() {
         refreshJob?.cancel()
-        val previous = diffStatsCache
-        val previousId = lastSnapshotRunId
         refreshJob = backgroundScope.launch {
             val snapshot = rollbackService.getSnapshot(sessionId)
-            val stats = mutableMapOf<String, Triple<Int, Int, Int>>()
-            val changes = snapshot?.changes.orEmpty().filter { change ->
-                ensureActive()
-                if (!rollbackService.isDisplayable(change.path)) return@filter false
-                val cached = previous[change.path].takeIf { previousId == snapshot?.runId }
-                if (cached != null) stats[change.path] = cached
-                else rollbackService.getDiffData(sessionId, change.path)?.let { data ->
-                    stats[change.path] = lineDiffStats(data.beforeText, data.afterText)
-                }
-                true
-            }.sortedBy { it.path }
+            val diffs = snapshot?.let { rollbackService.getRunDiffs(it.runId) }.orEmpty()
+                .filter { ensureActive(); rollbackService.isDisplayable(it.path) }
+            val stats = diffs.associate { it.path to lineDiffStats(it.beforeText, it.afterText) }
+            val changes = snapshot?.changes.orEmpty().filter { it.path in stats }
             withContext(Dispatchers.EDT) {
-                if (project.isDisposed) return@withContext
+                if (project.isDisposed || snapshot?.runId != rollbackService.getSnapshot(sessionId)?.runId) return@withContext
+                reviewed = diffs
                 diffStatsCache = stats
                 refreshOperationsUI(changes, snapshot?.completedAt, snapshot?.runId)
             }
@@ -220,9 +214,13 @@ class RollbackPanel(
         repaint()
     }
 
-    private fun handleRollback() {
+    private fun handleRollback(keep: Boolean = false) {
+        val id = lastSnapshotRunId ?: return
+        onReview?.let { it(id, keep); return }
+        val selection = reviewed
         backgroundScope.launch {
-            val result = rollbackService.rollbackSession(sessionId)
+            val result = if (keep) rollbackService.keepSelection(sessionId, id, selection)
+                else rollbackService.rollbackSelection(id, selection)
 
             withContext(Dispatchers.EDT) {
                 when (result) {
@@ -500,19 +498,14 @@ class RollbackPanel(
     }
 
     private fun createKeepAllLink(): JComponent {
-        return ActionLink(CodeGPTBundle.get("ui.agent.keepAll")) { handleKeepAll() }
-    }
-
-    private fun handleKeepAll() {
-        rollbackService.clearSnapshot(sessionId)
-        refreshOperations()
-        onRollbackComplete()
+        return ActionLink("Review and keep") { handleRollback(keep = true) }
     }
 
     private fun rollbackFile(path: String) {
+        val id = lastSnapshotRunId ?: return
+        val selection = reviewed.filter { it.path == path }
         backgroundScope.launch {
-            val result = rollbackService.rollbackFile(sessionId, path)
-
+            val result = rollbackService.rollbackSelection(id, selection)
             withContext(Dispatchers.EDT) {
                 when (result) {
                     is RollbackResult.Success -> {
