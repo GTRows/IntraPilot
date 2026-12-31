@@ -21,18 +21,13 @@ class ModelListPopup(
     context: DataContext
 ) : PopupFactoryImpl.ActionGroupPopup(
     null,
+    null,
     actionGroup,
     context,
-    false,
-    false,
-    true,
-    false,
-    null,
-    -1,
-    null,
-    null,
+    com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN,
     MenuItemPresentationFactory(),
-    false
+    com.intellij.ui.popup.ActionPopupOptions.create(false, false, true, false, -1, false, null),
+    null
 ) {
 
     override fun getListElementRenderer(): ListCellRenderer<*> {

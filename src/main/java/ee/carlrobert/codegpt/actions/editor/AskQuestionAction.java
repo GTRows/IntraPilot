@@ -7,7 +7,6 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.util.ui.FormBuilder;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.UI;
 import ee.carlrobert.codegpt.Icons;
 import ee.carlrobert.codegpt.completions.CompletionRequestUtil;
 import ee.carlrobert.codegpt.conversations.message.Message;
@@ -75,11 +74,8 @@ public class AskQuestionAction extends BaseEditorAction {
       });
 
       return FormBuilder.createFormBuilder()
-          .addComponent(UI.PanelFactory.panel(userPromptTextArea)
-              .withLabel("Prefix:")
-              .moveLabelOnTop()
-              .withComment("Example: Find bugs in the following code")
-              .createPanel())
+          .addLabeledComponent("Prefix:", UIUtil.withComment(userPromptTextArea,
+              "Example: Find bugs in the following code"), true)
           .getPanel();
     }
 

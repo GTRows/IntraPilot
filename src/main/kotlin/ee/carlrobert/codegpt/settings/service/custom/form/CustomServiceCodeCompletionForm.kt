@@ -6,7 +6,6 @@ import com.intellij.icons.AllIcons.General
 import com.intellij.ide.HelpTooltip
 import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.ComboBox
-import com.intellij.openapi.ui.panel.ComponentPanelBuilder
 import com.intellij.ui.EnumComboBoxModel
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.components.JBCheckBox
@@ -125,11 +124,8 @@ class CustomServiceCodeCompletionForm(
             .addComponentToRightColumn(connectionTest.status)
             .addComponent(tabbedPane)
             .addComponent(
-                ComponentPanelBuilder.createCommentComponent(
-                    getHtmlDescription(),
-                    true,
-                    100
-                )
+                JBLabel(getHtmlDescription(), com.intellij.util.ui.UIUtil.ComponentStyle.SMALL,
+                    com.intellij.util.ui.UIUtil.FontColor.BRIGHTER)
             )
             .addComponentFillVertically(JPanel(), 0)
             .panel

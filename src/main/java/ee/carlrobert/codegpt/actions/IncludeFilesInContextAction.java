@@ -24,7 +24,6 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBTextArea;
 import com.intellij.util.ui.FormBuilder;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.UI.PanelFactory;
 import ee.carlrobert.codegpt.CodeGPTBundle;
 import ee.carlrobert.codegpt.EncodingManager;
 import ee.carlrobert.codegpt.Icons;
@@ -215,20 +214,18 @@ public class IncludeFilesInContextAction extends AnAction {
     dialogBuilder.setNorthPanel(FormBuilder.createFormBuilder()
         .addLabeledComponent(
             CodeGPTBundle.get("shared.promptTemplate"),
-            PanelFactory.panel(promptTemplateTextArea).withComment(
+            UIUtil.withComment(promptTemplateTextArea,
                     "<html><p>The template that will be used to create the final prompt. "
                         + "The <strong>{REPEATABLE_CONTEXT}</strong> placeholder must be included "
-                        + "to correctly map the file contents.</p></html>")
-                .createPanel(),
+                        + "to correctly map the file contents.</p></html>"),
             true)
         .addVerticalGap(4)
         .addLabeledComponent(
             CodeGPTBundle.get("action.includeFilesInContext.dialog.repeatableContext.label"),
-            PanelFactory.panel(repeatableContextTextArea).withComment(
+            UIUtil.withComment(repeatableContextTextArea,
                     "<html><p>The context that will be repeated for each included file. "
                         + "Acceptable placeholders include <strong>{FILE_PATH}</strong> and "
-                        + "<strong>{FILE_CONTENT}</strong>.</p></html>")
-                .createPanel(),
+                        + "<strong>{FILE_CONTENT}</strong>.</p></html>"),
             true)
         .addComponent(JBUI.Panels.simplePanel()
             .addToRight(getRestoreButton(promptTemplateTextArea, repeatableContextTextArea)))

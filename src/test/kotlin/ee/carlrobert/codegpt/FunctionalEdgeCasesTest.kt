@@ -309,6 +309,23 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testLookupFallbackAndCommandPathRemainScoped() {
+        val matcher = ee.carlrobert.codegpt.ui.textarea.lookup.LookupMatchers.createMatcher("Service")
+        for (name in listOf("Service", "SampleService")) {
+            assertTrue(matcher.matches(name))
+            assertTrue(matcher.matchingDegree(name) > Int.MIN_VALUE)
+        }
+        assertFalse(matcher.matches("Client"))
+        assertEquals(Int.MIN_VALUE, matcher.matchingDegree("Client"))
+        val helper = ee.carlrobert.codegpt.util.CommandRuntimeHelper
+        val bin = java.nio.file.Path.of(System.getProperty("java.home"), "bin")
+        val executable = if (com.intellij.openapi.util.SystemInfo.isWindows) "java.exe" else "java"
+        val path = mapOf("PATH" to bin.toString())
+        assertEquals(bin.resolve(executable).toFile(), helper.resolveCommand(executable, path)?.let { java.io.File(it) })
+        assertNull(helper.resolveCommand("../bin/$executable", path))
+        assertNull(helper.resolveCommand(executable, mapOf("PATH" to ".")))
+    }
+
     fun testEditorTypingDoesNotRequestCompletionWithDefaultInlineHelpSettings() {
         val configuration = service<ConfigurationSettings>()
         val previousConfiguration = configuration.state
@@ -361,6 +378,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val trigger = settingsComponents(settingsPanel).filterIsInstance<JComboBox<*>>()
                 .single { it.getItemAt(0) is InlineHelpTrigger }
             assertEquals(InlineHelpTrigger.OFF, trigger.selectedItem)
+            @Suppress("UNCHECKED_CAST")
+            val renderer = trigger.renderer as javax.swing.ListCellRenderer<InlineHelpTrigger>
+            val captions = InlineHelpTrigger.entries.mapIndexed { index, mode ->
+                (renderer.getListCellRendererComponent(javax.swing.JList(), mode, index, false, false) as javax.swing.JLabel).text
+            }
+            assertTrue(captions.all { it.isNotBlank() })
+            assertEquals(InlineHelpTrigger.entries.size, captions.distinct().size)
 
             val actions = ActionManager.getInstance()
             val action = actions.getAction("CodeGPT.FloatingMenuInlineEditAction")!!

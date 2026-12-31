@@ -11,7 +11,7 @@ object CommandRuntimeHelper {
         extraEnvironment: Map<String, String> = emptyMap()
     ): String? {
         val commandFile = File(command)
-        if (commandFile.isAbsolute && commandFile.exists() && commandFile.canExecute()) {
+        if (commandFile.isAbsolute && commandFile.isFile && commandFile.canExecute()) {
             return commandFile.absolutePath
         }
 
@@ -20,14 +20,18 @@ object CommandRuntimeHelper {
             resolvedCommand = null,
             includeResolvedCommandParent = false
         )
-        val pathValue = environment["PATH"]
-
-        return if (pathValue.isNullOrBlank()) {
-            PathEnvironmentVariableUtil.findInPath(command)?.absolutePath
-        } else {
-            PathEnvironmentVariableUtil.findInPath(command, pathValue, null)?.absolutePath
-                ?: PathEnvironmentVariableUtil.findInPath(command)?.absolutePath
+        if (command.isBlank() || commandFile.name != command || command in setOf(".", "..")) return null
+        val suffixes = if (com.intellij.openapi.util.SystemInfo.isWindows && commandFile.extension.isEmpty())
+            PathEnvironmentVariableUtil.getWindowsExecutableFileExtensions() else listOf("")
+        val directories = environment["PATH"]?.let(PathEnvironmentVariableUtil::getPathDirs).orEmpty()
+        for (dir in directories) {
+            if (!File(dir).isAbsolute) continue
+            for (suffix in suffixes) {
+                val candidate = File(dir, command + suffix)
+                if (candidate.isFile && candidate.canExecute()) return candidate.absolutePath
+            }
         }
+        return null
     }
 
     fun createEnvironment(

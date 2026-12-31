@@ -6,7 +6,6 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.PortField
-import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
@@ -16,14 +15,16 @@ class CodeCompletionConfigurationForm {
 
     private val inlineHelpMode = ComboBox(InlineHelpTrigger.entries.toTypedArray()).apply {
         selectedItem = service<ConfigurationSettings>().state.codeCompletionSettings.inlineHelpMode
-        renderer = SimpleListCellRenderer.create("") { trigger ->
-            CodeGPTBundle.get(
+        val standard = javax.swing.DefaultListCellRenderer()
+        renderer = javax.swing.ListCellRenderer<InlineHelpTrigger> { list, trigger, index, selected, focused ->
+            val title = if (trigger == null) "" else CodeGPTBundle.get(
                 when (trigger) {
                     InlineHelpTrigger.OFF -> "configurationConfigurable.inlineHelp.off"
                     InlineHelpTrigger.SELECTION_TOOLBAR -> "configurationConfigurable.inlineHelp.toolbar"
                     InlineHelpTrigger.LINE_COMMENTS -> "configurationConfigurable.inlineHelp.comments"
                 }
             )
+            standard.getListCellRendererComponent(list, title, index, selected, focused)
         }
     }
 

@@ -38,10 +38,6 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
     override val providerPresentation: InlineCompletionProviderPresentation
         get() = CodeCompletionProviderPresentation()
 
-    override fun shouldBeForced(request: InlineCompletionRequest): Boolean {
-        return isCommentTyping(request.event) && tryFindCache(request) != null
-    }
-
     override suspend fun getSuggestionDebounced(request: InlineCompletionRequest): InlineCompletionSuggestion {
         val editor = request.editor
         val stamp = editor.document.modificationStamp
@@ -102,6 +98,7 @@ class DebouncedCodeCompletionProvider : DebouncedInlineCompletionProvider() {
     }
 
     override suspend fun getDebounceDelay(request: InlineCompletionRequest): Duration {
+        if (isCommentTyping(request.event) && tryFindCache(request) != null) return Duration.ZERO
         val debounceMs = CompletionTracker.calcDebounceTime(request.editor)
         CompletionTracker.updateLastCompletionRequestTime(request.editor)
         return debounceMs.toDuration(DurationUnit.MILLISECONDS)

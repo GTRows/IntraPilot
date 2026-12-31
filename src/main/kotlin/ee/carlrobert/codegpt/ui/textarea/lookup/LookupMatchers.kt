@@ -1,6 +1,5 @@
 package ee.carlrobert.codegpt.ui.textarea.lookup
 
-import com.intellij.openapi.util.TextRange
 import com.intellij.psi.codeStyle.MinusculeMatcher
 import com.intellij.psi.codeStyle.NameUtil
 
@@ -22,17 +21,9 @@ internal class LookupMatcher(
     private val primary: MinusculeMatcher,
     private val fallback: MinusculeMatcher? = null
 ) {
-    fun matchingFragments(name: String): List<TextRange>? {
-        val fragments = primary.matchingFragments(name)
-        return if (fallback != null && fragments.isNullOrEmpty()) fallback.matchingFragments(name) else fragments
-    }
+    fun matches(name: String) = primary.matches(name) || fallback?.matches(name) == true
 
-    fun matchingDegree(name: String): Int {
-        val fragments = primary.matchingFragments(name)
-        return if (fallback != null && fragments.isNullOrEmpty()) {
-            fallback.matchingDegree(name)
-        } else {
-            primary.matchingDegree(name, false, fragments)
-        }
-    }
+    fun matchingDegree(name: String): Int =
+        if (fallback != null && !primary.matches(name)) fallback.matchingDegree(name)
+        else primary.matchingDegree(name)
 }

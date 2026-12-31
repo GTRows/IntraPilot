@@ -8,7 +8,7 @@ import com.intellij.diff.comparison.ComparisonPolicy
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.CustomShortcutSet
-import com.intellij.openapi.actionSystem.EmptyAction
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.command.WriteCommandAction
@@ -338,7 +338,7 @@ class InlineEditSession(
                 KeyboardShortcut(metaEnter, null),
                 KeyboardShortcut(ctrlEnter, null)
             )
-            val wrapped = EmptyAction.wrap(editorAction)
+            val wrapped = ActionUtil.wrap(editorAction)
             wrapped.registerCustomShortcutSet(
                 CustomShortcutSet(*shortcuts),
                 editor.contentComponent,

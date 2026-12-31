@@ -12,7 +12,6 @@ import com.intellij.ui.components.JBTextField;
 import com.intellij.ui.components.fields.IntegerField;
 import com.intellij.util.ui.FormBuilder;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.UI;
 import ee.carlrobert.codegpt.CodeGPTBundle;
 import ee.carlrobert.codegpt.ui.UIUtil;
 import javax.swing.JComponent;
@@ -139,11 +138,7 @@ public class ConfigurationComponent {
     formBuilder.addLabeledComponent(
         new JBLabel(CodeGPTBundle.get(labelKey))
             .withBorder(JBUI.Borders.emptyLeft(2)),
-        UI.PanelFactory.panel(component)
-            .resizeX(false)
-            .withComment(CodeGPTBundle.get(commentKey))
-            .withCommentHyperlinkListener(UIUtil::handleHyperlinkClicked)
-            .createPanel(),
+        UIUtil.withComment(JBUI.Panels.simplePanel().addToLeft(component), CodeGPTBundle.get(commentKey)),
         true
     );
   }

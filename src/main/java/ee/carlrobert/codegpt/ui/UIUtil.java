@@ -8,14 +8,12 @@ import com.intellij.ide.BrowserUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.roots.ui.componentsList.components.ScrollablePanel;
-import com.intellij.openapi.ui.panel.ComponentPanelBuilder;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.ScrollPaneFactory;
 import com.intellij.ui.components.JBRadioButton;
 import com.intellij.ui.components.JBTextArea;
 import com.intellij.util.ui.HTMLEditorKitBuilder;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.UI;
 import ee.carlrobert.codegpt.CodeGPTBundle;
 import ee.carlrobert.codegpt.toolwindow.chat.ui.SmartScroller;
 import ee.carlrobert.codegpt.util.PsiLinkNavigator;
@@ -119,10 +117,20 @@ public class UIUtil {
   }
 
   public static JPanel createPanel(JComponent component, String label, boolean resizeX) {
-    return UI.PanelFactory.panel(component)
-        .withLabel(label)
-        .resizeX(resizeX)
-        .createPanel();
+    var panel = new JPanel(new BorderLayout(JBUI.scale(8), 0));
+    var caption = new com.intellij.ui.components.JBLabel(label);
+    caption.setLabelFor(component);
+    panel.add(caption, BorderLayout.LINE_START);
+    panel.add(resizeX ? component : JBUI.Panels.simplePanel().addToLeft(component), BorderLayout.CENTER);
+    return panel;
+  }
+
+  public static JPanel withComment(JComponent component, String html) {
+    var comment = createTextPane(html, false);
+    comment.setFont(JBUI.Fonts.smallFont());
+    comment.setForeground(com.intellij.util.ui.UIUtil.getContextHelpForeground());
+    comment.setBorder(JBUI.Borders.emptyTop(4));
+    return JBUI.Panels.simplePanel().addToCenter(component).addToBottom(comment);
   }
 
   public static void handleHyperlinkClicked(HyperlinkEvent event) {
@@ -164,14 +172,15 @@ public class UIUtil {
   }
 
   public static JLabel createComment(String messageKey) {
-    return createComment(messageKey, ComponentPanelBuilder.MAX_COMMENT_WIDTH);
+    return createComment(messageKey, 70);
   }
 
   public static JLabel createComment(String messageKey, int maxLineLength) {
-    var comment = ComponentPanelBuilder.createCommentComponent(
-        CodeGPTBundle.get(messageKey),
-        true,
-        maxLineLength);
+    var comment = new com.intellij.ui.components.JBLabel();
+    comment.setFont(JBUI.Fonts.smallFont());
+    comment.setForeground(com.intellij.util.ui.UIUtil.getContextHelpForeground());
+    int width = comment.getFontMetrics(comment.getFont()).charWidth('m') * maxLineLength;
+    comment.setText("<html><div style='width:" + width + "px'>" + CodeGPTBundle.get(messageKey) + "</div></html>");
     comment.setBorder(JBUI.Borders.empty(0, 4));
     return comment;
   }

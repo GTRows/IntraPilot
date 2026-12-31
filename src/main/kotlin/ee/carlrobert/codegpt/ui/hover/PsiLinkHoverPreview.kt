@@ -2,7 +2,7 @@
 
 package ee.carlrobert.codegpt.ui.hover
 
-import com.intellij.codeInsight.documentation.DocumentationManager
+import com.intellij.lang.LanguageDocumentation
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
@@ -310,7 +310,7 @@ object PsiLinkHoverPreview {
             if (ModelFileAccess.projectPath(project, file.path) == null) return null
             if (element is PsiFile) return buildFilePreviewHtml(element)
 
-            val provider = DocumentationManager.getProviderFromElement(element)
+            val provider = LanguageDocumentation.INSTANCE.forLanguage(element.language) ?: return null
             return try {
                 provider.generateDoc(element, element.containingFile)
             } catch (t: Throwable) {
