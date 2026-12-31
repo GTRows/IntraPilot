@@ -1,5 +1,13 @@
 # Project status
 
+## Project history and new tabs
+
+The local history build at 7370c080 uses 146 verified inputs. The offline suite passed 704 of 704 tests on each of macOS and Windows. The 18 focused Windows checks include a conversation competing with 120 matching filenames. Project paths scope Chat navigation, archives, clearing history, category catalogs and attachments. Labels from the shared legacy store migrate only with a known conversation. Empty legacy folders have no owner and are not copied into every project. Explicit trusted-project title search remains separate.
+
+The synthetic Orbit project in IntelliJ IDEA Ultimate IU-263.9005.84 on macOS showed a selected Agent row in the same UI event as tab creation. Recent and category counts remained correct after asynchronous loading and after opening a temporary tab. Chat History showed an empty open tab and dropped it after close. These checks did not submit a prompt or require a model. The separate two-project test uses a second synthetic project identity.
+
+The local test archive SHA-256 is `0f62599e451b6732d5b24cb76793209bdfdb6d37dd7fb39d51089dfa154e4806`. The five IDE builds listed below returned Compatible with the same experimental API counts. Windows foreground testing and publication remain pending.
+
 ## 0.7.0 local integration candidate
 
 The local candidate at 25d81e85 was assembled from the dev7 baseline with rebuilt production classes and a test descriptor. The five offline Plugin Verifier targets returned Compatible. No deprecated, scheduled-for-removal, internal or override-only usages were reported. Experimental API counts include the optional adapters. A compatible verdict does not guarantee that every optional feature is present in every build.

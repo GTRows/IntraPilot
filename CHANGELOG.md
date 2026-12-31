@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Scope Chat history, archives, navigation, history attachments and category lists to the current project. Keep existing labels with their conversations.
+- Keep a matching project conversation visible when file results fill the search popup.
+- Show new Agent tabs in Previous Chats before the first message. Keep open empty Chat tabs visible in Chat History and omit closed empty tabs.
+
 - Add independent reviewed IDE adapters for terminal command blocks, project database metadata and Maven profile selection. Recheck permissions, scope and current selection on approval.
 - Migrate deprecated IntelliJ and dependency calls, including the file picker, editor listeners, diagnostics and model menus. Resolve both public Git merge dialog signatures. Keep history restoration separate from tool execution and restrict the prompt executor to one approved client.
 
