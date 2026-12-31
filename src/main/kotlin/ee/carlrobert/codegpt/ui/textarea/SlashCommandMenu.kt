@@ -34,7 +34,7 @@ internal class SlashCommandMenu(
             ) {
                 append("/" + value.name, SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES)
                 if (value.parameters.isNotEmpty()) {
-                    append(value.parameters.joinToString(" ", prefix = " ") { "<$it>" }, SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    append(value.parameters.joinToString(" ", prefix = " ") { "[$it]" }, SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 }
                 if (value.manualOnly) append("  Manual only", SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 val detail = if (value.builtIn) value.skillDescription.orEmpty() else value.skillDescription?.let { CodeGPTBundle.get("ui.command.skill") + "  " + it }

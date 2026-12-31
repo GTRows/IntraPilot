@@ -95,17 +95,17 @@ internal class ProjectPromptCommands(root: Path, private val checkPath: (Path) -
 
     class Command(internal val template: String) : LoadResult {
         val parameters = argumentMarker.findAll(template).map { it.groupValues[1] }.distinct().take(9).toList()
-        val requiresArguments get() = parameters.isNotEmpty()
+        val hasParameters get() = parameters.isNotEmpty()
 
         fun expand(arguments: String): String? = expandNamed(mapOf("arguments" to arguments))
 
         fun expandNamed(values: Map<String, String>): String? {
             if (parameters.size > 8) return null
-            if (!requiresArguments) return template
+            if (!hasParameters) return template
             val checked = parameters.associateWith { parameter ->
-                val value = values[parameter]?.trim() ?: return null
+                val value = values[parameter] ?: return null
                 if (!validArgument(value)) return null
-                value
+                value.trim()
             }
             var length = template.length
             for (marker in argumentMarker.findAll(template)) {
@@ -113,10 +113,10 @@ internal class ProjectPromptCommands(root: Path, private val checkPath: (Path) -
                 if (length > MAX_BYTES) return null
             }
             val expanded = argumentMarker.replace(template) { checked.getValue(it.groupValues[1]) }
-            return expanded.takeIf { it.toByteArray().size <= MAX_BYTES }
+            return expanded.trim().takeIf { it.toByteArray().size <= MAX_BYTES }
         }
 
-        fun validArgument(value: String) = value.isNotBlank() && value.length <= 2048 && value.none(Char::isISOControl)
+        fun validArgument(value: String) = value.length <= 2048 && value.none(Char::isISOControl)
     }
 
     private companion object {

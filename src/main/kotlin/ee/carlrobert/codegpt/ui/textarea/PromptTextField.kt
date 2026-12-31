@@ -831,7 +831,7 @@ class PromptTextField(
             val values = linkedMapOf<String, String>()
             if (!manualOnly) for (key in command.parameters) {
                 if (!canReplace()) return@launch
-                val label = if (key == "arguments") CodeGPTBundle.get("ui.command.arguments") else "Enter $key"
+                val label = CodeGPTBundle.get("ui.command.arguments", key)
                 values[key] = Messages.showInputDialog(
                     project, label, "/$name", Messages.getQuestionIcon(), "", object : InputValidator {
                         override fun checkInput(inputString: String?) = inputString?.let(command::validArgument) == true
@@ -841,6 +841,10 @@ class PromptTextField(
             }
             val draft = if (manualOnly) command.template else command.expandNamed(values) ?: run {
                 Messages.showWarningDialog(project, "The draft exceeds 32 KiB. Use shorter values.", "/$name")
+                return@launch
+            }
+            if (draft.isBlank()) {
+                Messages.showWarningDialog(project, CodeGPTBundle.get("ui.command.emptyDraft"), "/$name")
                 return@launch
             }
             if (canReplace()) runUndoTransparentWriteAction {

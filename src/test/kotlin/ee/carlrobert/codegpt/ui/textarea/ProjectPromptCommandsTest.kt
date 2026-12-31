@@ -34,9 +34,34 @@ class ProjectPromptCommandsTest {
         val command = catalog(root).load("test-plan") as Command
         val arguments = "$" + "(example) @file {{arguments}}"
 
-        assertTrue(command.requiresArguments)
+        assertTrue(command.hasParameters)
         assertEquals("Plan $arguments\nAdd tests for $arguments.", command.expand(arguments))
-        assertNull(command.expand("   "))
+        assertEquals("Plan \nAdd tests for .", command.expand("   "))
+    }
+
+    @Test
+    fun emptyInputSkipsLearnArgumentWithoutDroppingInstructions() {
+        val root = project("commands", "learn.md" to "Learn from the current conversation.\n{{arguments}}")
+        val command = catalog(root).load("learn") as Command
+        assertTrue(command.validArgument(""))
+        assertTrue(command.validArgument("   "))
+        assertEquals("Learn from the current conversation.", command.expand(""))
+        assertEquals("Learn from the current conversation.", command.expand("   "))
+        assertEquals("Learn from the current conversation.\nParsing", command.expand(" Parsing "))
+        assertNull(command.expandNamed(emptyMap()))
+        assertEquals("", Command("{{arguments}}").expand(""))
+    }
+
+    @Test
+    fun optionalValuesStillRespectValidationAndCancellation() {
+        val command = Command("{{topic}}Review {{module}}.{{topic}}")
+        assertEquals("Review core.", command.expandNamed(mapOf("topic" to "", "module" to "core")))
+        assertNull(command.expandNamed(mapOf("topic" to "")))
+        for (invalid in listOf("x".repeat(2049), "\t", "a\nb", "\u0000")) {
+            assertFalse(command.validArgument(invalid))
+            assertNull(command.expandNamed(mapOf("topic" to invalid, "module" to "core")))
+        }
+        assertTrue(command.validArgument("x".repeat(2048)))
     }
 
     @Test
@@ -50,7 +75,7 @@ class ProjectPromptCommandsTest {
             require(path.fileName.toString() != "denied.md")
         }
 
-        assertFalse((catalog.load("review") as Command).requiresArguments)
+        assertFalse((catalog.load("review") as Command).hasParameters)
         assertEquals(Failure.DENIED, catalog.load("denied"))
         assertEquals(Failure.INVALID_UTF8, catalog.load("invalid"))
         assertEquals(Failure.TOO_LARGE, catalog.load("large"))
