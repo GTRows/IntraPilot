@@ -9,9 +9,9 @@ import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.group.HistoryGroupItem
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
-import testsupport.IntegrationTest
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
 
-class HistorySearchIntegrationTest : IntegrationTest() {
+class HistorySearchIntegrationTest : BasePlatformTestCase() {
 
     private lateinit var conversationService: ConversationService
     private lateinit var searchManager: SearchManager
@@ -20,11 +20,12 @@ class HistorySearchIntegrationTest : IntegrationTest() {
     public override fun setUp() {
         super.setUp()
         conversationService = service<ConversationService>()
+        ConversationsState.getInstance().setCurrentConversation(null)
         ConversationsState.getInstance().conversations.clear()
         
         val tagManager = TagManager()
         searchManager = SearchManager(project, tagManager)
-        historyGroupItem = HistoryGroupItem()
+        historyGroupItem = HistoryGroupItem(project)
     }
 
     fun `test should include history group in search manager default groups`() {
@@ -41,6 +42,18 @@ class HistorySearchIntegrationTest : IntegrationTest() {
         val historyResults = results.filterIsInstance<HistoryActionItem>()
         assertThat(historyResults).hasSizeGreaterThan(0)
         assertThat(historyResults.any { it.displayName.contains("Java", ignoreCase = true) }).isTrue()
+    }
+
+    fun testOtherProjectDoesNotAppearInHistoryLookup() {
+        val local = conversationService.startConversation(project)
+        local.addMessage(Message("Visible fixture"))
+        val foreign = conversationService.createConversation().apply {
+            projectPath = project.basePath + "-other"
+            addMessage(Message("Foreign fixture"))
+        }
+        conversationService.addConversation(foreign)
+        val results = runBlocking { historyGroupItem.getLookupItems("fixture") }
+        assertThat(results.map { it.displayName }).containsExactly("Visible fixture")
     }
 
     fun `test should filter conversations by search terms`() {
@@ -72,7 +85,7 @@ class HistorySearchIntegrationTest : IntegrationTest() {
             "Python programming" to "Learn Python basics"
         )
         conversations.forEach { (prompt, response) ->
-            val conversation = conversationService.createConversation()
+            val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
             conversation.addMessage(Message(prompt).apply { this.response = response })
             conversationService.addConversation(conversation)
         }
@@ -87,7 +100,7 @@ class HistorySearchIntegrationTest : IntegrationTest() {
     }
 
     fun `test should handle special characters in search`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("What is C++ programming?").apply { 
             response = "C++ is a powerful programming language" 
         })
@@ -101,7 +114,7 @@ class HistorySearchIntegrationTest : IntegrationTest() {
 
     fun `test should perform search efficiently with many conversations`() {
         for (i in 1..100) {
-            val conversation = conversationService.createConversation()
+            val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
             val topic = when (i % 5) {
                 0 -> "Java"
                 1 -> "Python" 
@@ -138,12 +151,12 @@ class HistorySearchIntegrationTest : IntegrationTest() {
     }
 
     fun `test should search in conversation titles`() {
-        val conversation1 = conversationService.createConversation()
+        val conversation1 = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation1.addMessage(Message("How to use Docker containers?").apply { 
             response = "Docker containers are lightweight virtualization" 
         })
         conversationService.addConversation(conversation1)
-        val conversation2 = conversationService.createConversation()
+        val conversation2 = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation2.addMessage(Message("What is virtualization?").apply { 
             response = "Virtualization allows running multiple Docker instances" 
         })
@@ -174,7 +187,7 @@ class HistorySearchIntegrationTest : IntegrationTest() {
         )
 
         testData.forEach { (prompt, response) ->
-            val conversation = conversationService.createConversation()
+            val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
             conversation.addMessage(Message(prompt).apply { this.response = response })
             conversationService.addConversation(conversation)
         }

@@ -132,6 +132,7 @@ import ee.carlrobert.codegpt.agent.history.AgentCheckpointHistoryService
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
 import ee.carlrobert.codegpt.toolwindow.agent.history.AgentHistoryListPanel
 import ee.carlrobert.codegpt.toolwindow.history.ChatHistoryListPanel
+import ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
 import ee.carlrobert.codegpt.integrations.CronRule
 import ee.carlrobert.codegpt.agent.AgentRunMode
 import ee.carlrobert.codegpt.integrations.WorkflowOptions
@@ -1562,7 +1563,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     }
 
     fun testChatHistoryLazilyBuildsAndRemovesOnlyOneRow() {
-        val list = ChatHistoryListPanel()
+        val list = ChatHistoryListPanel(HistoryFolders.forProject(project))
         val rows = List(500) { Conversation().apply { title = "History $it" } }
         list.setConversations(rows)
         fun cards() = settingsComponents(list).filterIsInstance<ChatHistoryItemPanel>().toList()
@@ -1587,7 +1588,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 kotlin.time.Instant.fromEpochMilliseconds(index.toLong()),
                 ee.carlrobert.codegpt.agent.history.ThreadStatus.COMPLETED, 1, id, "")
         }
-        val panel = AgentHistoryListPanel()
+        val panel = AgentHistoryListPanel(HistoryFolders.forProject(project))
         var result: ((List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit)? = null
         panel.onLoadPage = { _, _, _, callback -> result = callback }
         panel.reload()
@@ -5466,7 +5467,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     fun testNarrowChatStartActionsAndEmptyHistoryFit() {
         val chat = ee.carlrobert.codegpt.toolwindow.ui.ChatToolWindowLandingPanel { _, _ -> }
-        val history = ee.carlrobert.codegpt.toolwindow.history.ChatHistoryListPanel()
+        val history = ee.carlrobert.codegpt.toolwindow.history.ChatHistoryListPanel(HistoryFolders.forProject(project))
         history.setConversations(emptyList())
         for (width in listOf(300, 320, 420, 840)) {
             renderFixture(chat, width, 520, "start")
@@ -6132,13 +6133,178 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testProjectHistoryIsolatesFoldersSelectionArchiveAndDeletion() {
+        val type = com.intellij.openapi.project.Project::class.java
+        val otherPath = requireNotNull(project.basePath) + "-other"
+        val other = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+            when (method.name) {
+                "getBasePath" -> otherPath
+                else -> error(method.name)
+            }
+        } as com.intellij.openapi.project.Project
+        val here = HistoryFolders.forProject(project)
+        val there = HistoryFolders(other)
+        val settings = com.intellij.ide.util.PropertiesComponent.getInstance()
+        withConversations { service, state ->
+            val first = service.startConversation(project)
+            val second = service.startConversation(project)
+            val remote = service.startConversation(other)
+            val unowned = service.createConversation()
+            service.addConversation(unowned)
+            val id = first.id.toString()
+            val legacy = "intrapilot.history.folder." + id
+            try {
+                assertSame(second, ConversationsState.getCurrentConversation(project))
+                assertSame(remote, ConversationsState.getCurrentConversation(other))
+                assertSame(first, service.adjacent(project, true).orElseThrow())
+                assertNull(ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor.getConversation(project, remote.id))
+                assertNull(ee.carlrobert.codegpt.ui.textarea.ConversationTagProcessor.getConversation(other, first.id))
+                assertEquals(listOf(remote), service.listForProject(other, false))
+                val tags = listOf(
+                    ee.carlrobert.codegpt.ui.textarea.header.tag.HistoryTagDetails(first.id, "Local"),
+                    ee.carlrobert.codegpt.ui.textarea.header.tag.HistoryTagDetails(remote.id, "Foreign"),
+                    ee.carlrobert.codegpt.ui.textarea.header.tag.HistoryTagDetails(second.id, "Ignored").apply { selected = false }
+                )
+                val support = ee.carlrobert.codegpt.toolwindow.chat.ChatContextSupport
+                assertEquals(listOf(first), support.getHistory(project, tags))
+                assertEquals(listOf(first.id), support.buildMessage(project, "Test", tags).conversationsHistoryIds)
+                settings.setValue(legacy, "Old category")
+                here.rememberOwned(listOf(id))
+                assertEquals("Old category", here.label(id))
+                assertEquals("", there.label(id))
+                val unique = "Local " + id.take(8)
+                here.assign(id, unique)
+                there.assign(id, "Other")
+                assertEquals(unique, HistoryFolders(project).label(id))
+                assertEquals("Other", there.label(id))
+                val picker = settingsComponents(AgentHistoryListPanel(there))
+                    .filterIsInstance<javax.swing.JComboBox<*>>().single { it.accessibleContext.accessibleName == "Category" }
+                assertFalse((0 until picker.itemCount).any { picker.getItemAt(it).toString() == unique })
+                here.clear(id)
+                here.rememberOwned(listOf(id))
+                assertEquals("", here.label(id))
+                service.setArchived(first, true)
+                assertTrue(support.getHistory(project, tags).isEmpty())
+                assertTrue(support.buildMessage(project, "Test", tags).conversationsHistoryIds.isNullOrEmpty())
+                assertEquals(listOf(first), service.listForProject(project, true))
+                assertTrue(service.listForProject(other, true).isEmpty())
+                assertEquals(listOf(second), service.listForProject(project, false))
+                service.clearProject(project)
+                assertEquals(listOf(remote, unowned), state.conversations)
+                assertNull(ConversationsState.getCurrentConversation(project))
+                assertSame(remote, ConversationsState.getCurrentConversation(other))
+            } finally {
+                settings.unsetValue(legacy)
+                here.clear(id)
+                there.clear(id)
+            }
+        }
+    }
+
+    fun testChatHistoryDisplaysOpenDraftAndHidesClosedEmptyChats() {
+        withConversations { service, _ ->
+            val owner = Disposer.newDisposable()
+            try {
+                val tabs = ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabbedPane(owner)
+                val history = ee.carlrobert.codegpt.toolwindow.history.ChatHistoryToolWindow(project, tabs)
+                val foreign = service.createConversation().apply {
+                    projectPath = project.basePath + "-other"
+                    addMessage(ee.carlrobert.codegpt.conversations.message.Message("Foreign"))
+                }
+                service.addConversation(foreign)
+                service.startConversation(project)
+                val active = service.startConversation(project)
+                tabs.addNewTab(ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabPanel(project,
+                    ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState(active)))
+                fun checkRows(expected: Int) {
+                    history.refresh()
+                    val until = System.nanoTime() + 5_000_000_000L
+                    fun count() = settingsComponents(history)
+                        .filterIsInstance<ee.carlrobert.codegpt.toolwindow.history.ChatHistoryItemPanel>().count()
+                    while (count() != expected && System.nanoTime() < until) {
+                        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                        Thread.sleep(5)
+                    }
+                    assertEquals(expected, count())
+                }
+                checkRows(1)
+                assertSame(active, ConversationsState.getCurrentConversation(project))
+                tabs.closeConversation(active.id)
+                checkRows(0)
+                active.addMessage(ee.carlrobert.codegpt.conversations.message.Message("Waiting"))
+                checkRows(1)
+            } finally {
+                Disposer.dispose(owner)
+            }
+        }
+    }
+
+    fun testNewAgentAppearsBeforeFirstMessageAndKeepsCategory() {
+        val manager = project.service<AgentToolWindowContentManager>()
+        val landing = ee.carlrobert.codegpt.toolwindow.agent.ui.AgentToolWindowLandingPanel(project)
+        val list = settingsComponents(landing).filterIsInstance<AgentHistoryListPanel>().single()
+        val rows = settingsComponents(list).filterIsInstance<javax.swing.JList<*>>().single()
+        val folders = HistoryFolders.forProject(project)
+        val id = java.util.UUID.randomUUID().toString()
+        val history = project.service<AgentCheckpointHistoryService>()
+        val saved = history.getState()
+        val opened = mutableListOf<AgentSession>()
+        try {
+            val session = manager.createNewAgentTab(category = "Local").getAgentSession().also(opened::add)
+            val draft = "draft:" + session.sessionId
+            assertEquals("Local", list.categories.selected)
+            assertEquals(draft, (rows.selectedValue as AgentHistoryThreadSummary).agentId)
+            assertEquals(draft, (rows.model.getElementAt(0) as AgentHistoryThreadSummary).agentId)
+            val temporary = manager.createNewAgentTab(temporary = true).getAgentSession().also(opened::add)
+            assertFalse(manager.pendingHistory().any { it.agentId == "draft:" + temporary.sessionId })
+            list.onOpen?.invoke(rows.selectedValue as AgentHistoryThreadSummary)
+            assertSame(session, manager.getActiveTabPanel()?.getAgentSession())
+            folders.assign(draft, "Moved")
+            manager.setAgentId(session.sessionId, id)
+            assertEquals("", folders.label(draft))
+            assertEquals("Moved", folders.label(id))
+            assertEquals(1, manager.pendingHistory().count { it.agentId == id })
+            manager.setResumeCheckpointRef(session.sessionId, ee.carlrobert.codegpt.agent.history.CheckpointRef(id, "first"))
+            assertFalse(manager.pendingHistory().any { it.agentId == id })
+            val next = manager.createNewAgentTab().getAgentSession().also(opened::add)
+            assertEquals("", list.categories.selected)
+            assertEquals("draft:" + next.sessionId, (rows.selectedValue as AgentHistoryThreadSummary).agentId)
+            manager.getTabbedPane().closeSession(next.sessionId)
+            assertFalse(manager.pendingHistory().any { it.agentId == "draft:" + next.sessionId })
+        } finally {
+            com.intellij.openapi.util.Disposer.dispose(landing)
+            opened.forEach { manager.getTabbedPane().closeSession(it.sessionId) }
+            folders.clear(id)
+            history.loadState(saved)
+        }
+    }
+
+    fun testNewAgentIgnoresLateHistoryAndClearsSearch() {
+        val panel = AgentHistoryListPanel(HistoryFolders.forProject(project))
+        var result: ((List<AgentHistoryThreadSummary>, Boolean, Int) -> Unit)? = null
+        panel.onLoadPage = { _, _, _, callback -> result = callback }
+        val search = settingsComponents(panel).filterIsInstance<com.intellij.ui.SearchTextField>().single()
+        search.text = "old"
+        val stale = requireNotNull(result)
+        val ref = ee.carlrobert.codegpt.agent.history.CheckpointRef("draft:now", "")
+        val row = AgentHistoryThreadSummary(ref.agentId, ref, kotlin.time.Instant.fromEpochMilliseconds(1),
+            ee.carlrobert.codegpt.agent.history.ThreadStatus.UNKNOWN, 0, "New", "")
+        panel.reveal(row)
+        stale(emptyList(), false, 0)
+        val rows = settingsComponents(panel).filterIsInstance<javax.swing.JList<*>>().single()
+        assertEquals("", search.text)
+        assertSame(row, rows.selectedValue)
+        requireNotNull(result)(listOf(row), false, 1)
+        assertEquals(1, rows.model.size)
+    }
+
     fun testSelectedUndoAndLocalHistoryLabels() {
-        val folders = ee.carlrobert.codegpt.toolwindow.history.HistoryFolders
+        val folders = HistoryFolders.forProject(project)
         val id = java.util.UUID.randomUUID().toString()
         try {
             assertTrue(folders.assign(id, "  Feature  "))
             assertEquals("[Feature] Details", folders.title(id, "Details"))
-            val list = AgentHistoryListPanel()
+            val list = AgentHistoryListPanel(HistoryFolders.forProject(project))
             val picker = settingsComponents(list).filterIsInstance<javax.swing.JComboBox<*>>()
                 .single { it.accessibleContext.accessibleName == "Category" }
             assertEquals("Recent", picker.selectedItem.toString())

@@ -11,22 +11,23 @@ import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
 import ee.carlrobert.codegpt.ui.textarea.lookup.group.HistoryGroupItem
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
-import testsupport.IntegrationTest
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.time.LocalDateTime
 import java.util.*
 
-class HistoryTagIntegrationTest : IntegrationTest() {
+class HistoryTagIntegrationTest : BasePlatformTestCase() {
 
     private lateinit var conversationService: ConversationService
 
     public override fun setUp() {
         super.setUp()
         conversationService = service<ConversationService>()
+        ConversationsState.getInstance().setCurrentConversation(null)
         ConversationsState.getInstance().conversations.clear()
     }
 
     fun testShouldDisplayCorrectNameForHistoryActionItem() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val message = Message("What is the capital of France?")
         message.response = "The capital of France is Paris."
         conversation.addMessage(message)
@@ -38,7 +39,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
 
     fun testShouldTruncateLongPromptForDisplayName() {
         val longPrompt = "This is a very long prompt that should be truncated when used as a conversation title because it exceeds the 60 character limit"
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val message = Message(longPrompt)
         message.response = "This is a response."
         conversation.addMessage(message)
@@ -50,7 +51,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldFallbackToResponseWhenPromptIsNull() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val message = Message("")
         message.prompt = null
         message.response = "This is only a response without a prompt."
@@ -62,7 +63,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldUseDefaultTitleWhenBothPromptAndResponseAreNull() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val message = Message("")
         message.prompt = null
         message.response = null
@@ -74,7 +75,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldCreateCorrectTagDetails() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val message = Message("What is the capital of France?")
         message.response = "The capital of France is Paris."
         conversation.addMessage(message)
@@ -88,11 +89,11 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldFilterConversationsBySearchText() {
-        val historyGroupItem = HistoryGroupItem()
-        val javaConversation = conversationService.createConversation()
+        val historyGroupItem = HistoryGroupItem(project)
+        val javaConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         javaConversation.addMessage(Message("How to write Java code?").apply { response = "Use Java syntax" })
         conversationService.addConversation(javaConversation)
-        val pythonConversation = conversationService.createConversation()
+        val pythonConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         pythonConversation.addMessage(Message("Python programming tutorial").apply { response = "Learn Python basics" })
         conversationService.addConversation(pythonConversation)
 
@@ -106,7 +107,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldHandleEmptyConversationsList() {
-        val historyGroupItem = HistoryGroupItem()
+        val historyGroupItem = HistoryGroupItem(project)
 
         val results = runBlocking { historyGroupItem.getLookupItems("") }
 
@@ -114,8 +115,8 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldPerformCaseInsensitiveSearch() {
-        val historyGroupItem = HistoryGroupItem()
-        val conversation = conversationService.createConversation()
+        val historyGroupItem = HistoryGroupItem(project)
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("JavaScript Tutorial").apply { response = "Learn JS" })
         conversationService.addConversation(conversation)
 
@@ -129,7 +130,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldIntegrateHistoryTagsInMessageBuilder() {
-        val existingConversation = conversationService.createConversation()
+        val existingConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val existingMessage = Message("Previous question")
         existingMessage.response = "Previous answer"
         existingConversation.addMessage(existingMessage)
@@ -146,7 +147,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldFormatConversationCorrectly() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("First question").apply { response = "First answer" })
         conversation.addMessage(Message("Second question").apply { response = "Second answer" })
 
@@ -161,11 +162,11 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldFindConversationById() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("Test question").apply { response = "Test answer" })
         conversationService.addConversation(conversation)
 
-        val foundConversation = ConversationTagProcessor.getConversation(conversation.id)
+        val foundConversation = ConversationTagProcessor.getConversation(project, conversation.id)
 
         assertThat(foundConversation).isNotNull
         assertThat(foundConversation!!.id).isEqualTo(conversation.id)
@@ -176,7 +177,7 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     fun testShouldReturnNullForNonExistentConversation() {
         val nonExistentId = UUID.randomUUID()
 
-        val foundConversation = ConversationTagProcessor.getConversation(nonExistentId)
+        val foundConversation = ConversationTagProcessor.getConversation(project, nonExistentId)
 
         assertThat(foundConversation).isNull()
     }
@@ -208,17 +209,17 @@ class HistoryTagIntegrationTest : IntegrationTest() {
     }
 
     fun testShouldSortConversationsByUpdatedDateDescending() {
-        val historyGroupItem = HistoryGroupItem()
+        val historyGroupItem = HistoryGroupItem(project)
         val now = LocalDateTime.now()
-        val oldConversation = conversationService.createConversation()
+        val oldConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         oldConversation.updatedOn = now.minusDays(3)
         oldConversation.addMessage(Message("Old conversation").apply { response = "Old response" })
         conversationService.addConversation(oldConversation)
-        val newestConversation = conversationService.createConversation()
+        val newestConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         newestConversation.updatedOn = now
         newestConversation.addMessage(Message("Newest conversation").apply { response = "Newest response" })
         conversationService.addConversation(newestConversation)
-        val middleConversation = conversationService.createConversation()
+        val middleConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         middleConversation.updatedOn = now.minusDays(1)
         middleConversation.addMessage(Message("Middle conversation").apply { response = "Middle response" })
         conversationService.addConversation(middleConversation)

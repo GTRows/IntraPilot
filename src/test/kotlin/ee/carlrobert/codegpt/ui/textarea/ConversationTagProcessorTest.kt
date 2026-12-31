@@ -6,21 +6,22 @@ import ee.carlrobert.codegpt.conversations.ConversationsState
 import ee.carlrobert.codegpt.conversations.message.Message
 import ee.carlrobert.codegpt.ui.textarea.lookup.action.HistoryActionItem
 import org.assertj.core.api.Assertions.assertThat
-import testsupport.IntegrationTest
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.util.*
 
-class ConversationTagProcessorTest : IntegrationTest() {
+class ConversationTagProcessorTest : BasePlatformTestCase() {
 
     private lateinit var conversationService: ConversationService
 
     public override fun setUp() {
         super.setUp()
         conversationService = service<ConversationService>()
+        ConversationsState.getInstance().setCurrentConversation(null)
         ConversationsState.getInstance().conversations.clear()
     }
 
     fun `test should format conversation with single message`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("How do I create a REST API?").apply {
             response = "You can create a REST API using frameworks like Spring Boot or Express.js."
         })
@@ -34,7 +35,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should format conversation with multiple messages`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("What is Docker?").apply {
             response = "Docker is a containerization platform."
         })
@@ -58,7 +59,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should handle null prompt in formatting`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("").apply {
             prompt = null
             response = "This is a response without a prompt."
@@ -72,7 +73,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should handle null response in formatting`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("What is AI?").apply {
             response = null
         })
@@ -85,7 +86,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should use first message as conversation title`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("First message").apply {
             response = "First response"
         })
@@ -105,7 +106,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
             response = "This is the current conversation"
         })
 
-        val foundConversation = ConversationTagProcessor.getConversation(conversation.id)
+        val foundConversation = ConversationTagProcessor.getConversation(project, conversation.id)
 
         assertThat(foundConversation).isNotNull
         assertThat(foundConversation!!.id).isEqualTo(conversation.id)
@@ -114,13 +115,13 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should find stored conversation by id`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("Stored conversation test").apply {
             response = "This is a stored conversation"
         })
         conversationService.addConversation(conversation)
 
-        val foundConversation = ConversationTagProcessor.getConversation(conversation.id)
+        val foundConversation = ConversationTagProcessor.getConversation(project, conversation.id)
 
         assertThat(foundConversation).isNotNull
         assertThat(foundConversation!!.id).isEqualTo(conversation.id)
@@ -129,7 +130,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should prefer current conversation over stored when same id`() {
-        val storedConversation = conversationService.createConversation()
+        val storedConversation = conversationService.createConversation().apply { projectPath = project.basePath }
         storedConversation.addMessage(Message("Stored version").apply {
             response = "This is stored"
         })
@@ -140,7 +141,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
             response = "This is current"
         })
 
-        val foundConversation = ConversationTagProcessor.getConversation(storedConversation.id)
+        val foundConversation = ConversationTagProcessor.getConversation(project, storedConversation.id)
 
         assertThat(foundConversation).isNotNull
         assertThat(foundConversation!!.messages[0].prompt).isEqualTo("Current version")
@@ -149,19 +150,19 @@ class ConversationTagProcessorTest : IntegrationTest() {
     fun `test should return null for non-existent conversation`() {
         val nonExistentId = UUID.randomUUID()
 
-        val foundConversation = ConversationTagProcessor.getConversation(nonExistentId)
+        val foundConversation = ConversationTagProcessor.getConversation(project, nonExistentId)
 
         assertThat(foundConversation).isNull()
     }
 
     fun `test should integrate with history action item`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         conversation.addMessage(Message("Integration test prompt").apply {
             response = "Integration test response"
         })
         conversationService.addConversation(conversation)
         val historyActionItem = HistoryActionItem(conversation)
-        val foundConversation = ConversationTagProcessor.getConversation(conversation.id)
+        val foundConversation = ConversationTagProcessor.getConversation(project, conversation.id)
 
         val conversationTitle = historyActionItem.displayName
         val formatted = ConversationTagProcessor.formatConversation(foundConversation!!)
@@ -173,7 +174,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should handle empty message list`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
 
         val formatted = ConversationTagProcessor.formatConversation(conversation)
 
@@ -182,7 +183,7 @@ class ConversationTagProcessorTest : IntegrationTest() {
     }
 
     fun `test should handle long messages and truncate title`() {
-        val conversation = conversationService.createConversation()
+        val conversation = conversationService.createConversation().apply { projectPath = project.basePath }
         val longPrompt =
             "This is a very long prompt that contains a lot of text to test how the conversation formatter handles lengthy content. " +
                     "It should include all the text without truncating it, unlike the title which gets truncated to 60 characters."
