@@ -14,6 +14,10 @@ import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Args
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.Limit
 import ee.carlrobert.codegpt.agent.tools.IntelliJSearchTool.SearchMatch
 
+private val predicate = Regex("""(?i)^\s*select\s+[\w.*,\s]{1,160}\s+from\s+[\w.]+\s+where\s+([a-z_][a-z0-9_.]{0,95})\s*=""")
+private val propertyKey = Regex("""[a-zA-Z][a-zA-Z0-9_.-]{0,119}""")
+private val assignment = Regex("""^\s*([a-zA-Z][a-zA-Z0-9_.-]{0,119})\s*[:=]""")
+private val applicationFile = Regex("""application(?:-[\w.-]+)?\.properties""")
 private val scriptSrc = Regex("""(?i)<script\b[^>]{0,512}?\s+src\s*=\s*["'](/?[a-z0-9_./-]{1,180}\.js)(?:\?[^'"<>]{0,120})?["']""")
 private val requestPath = Regex("""(?:\bfetch\s*\(|\baxios\.(?:get|post|put|delete)\s*\(|\burl\s*:)\s*["'](/[A-Za-z0-9_.-][A-Za-z0-9_./-]{0,160})(?:\?[^'"<>]{0,128})?["']""")
 private val mappings = setOf("RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping")
@@ -55,7 +59,24 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         return found
     }
     val entry = args.pattern.removePrefix("web:").replace('\\', '/')
-    val source = local(root + entry)?.takeIf { it.extension in setOf("jsp", "js") }
+    val source = (if (entry.startsWith("?")) {
+        val term = entry.drop(1).lowercase()
+        if (!term.matches(Regex("[a-z][a-z0-9_-]{2,59}"))) throw ImpactProblem("Specify a single screen name.")
+        val found = linkedSetOf<VirtualFile>()
+        for (suffix in listOf("", "s", "page", "view", "-view", "-page")) {
+            for (type in listOf("js", "jsp")) {
+                check()
+                FilenameIndex.processFilesByName("$term$suffix.$type", false, scope, Processor<VirtualFile> { file ->
+                    check()
+                    if (scope.contains(file) && eligible(file)) found += file
+                    found.size < 2
+                })
+                if (found.size > 1) throw ImpactProblem("Multiple screens match. Supply a project-relative JS or JSP path.")
+            }
+        }
+        if (found.isEmpty()) throw ImpactProblem("No matching indexed screen. Supply a project-relative JS or JSP path.")
+        found.single()
+    } else local(root + entry))?.takeIf { it.extension in setOf("jsp", "js") }
         ?: throw ImpactProblem("Use web:relative/page.jsp or web:relative/app.js within the search scope.")
     fun literals(file: VirtualFile, regex: Regex, found: (String, Int) -> Unit) {
         check()
@@ -100,6 +121,8 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         if (candidates.size >= 64) { partial = true; break }
     }
     val seen = mutableSetOf<PsiMethod>()
+    val bindings = linkedSetOf<Pair<String, String>>()
+    val keys = linkedSetOf<String>()
     var visits = 0
     var resolutions = 0
     fun emit(method: PsiMethod, via: String, depth: Int) {
@@ -113,6 +136,7 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
         val params = method.parameterList.parameters.take(8).joinToString(",") { it.typeElement?.text?.take(32) ?: "?" }
         val label = "${method.containingClass?.qualifiedName}#${method.name}($params)"
         out += SearchMatch(file.path, doc.getLineNumber(method.textOffset) + 1, null, label.take(160), via)
+        method.containingClass?.qualifiedName?.let { owner -> bindings.add(owner to method.name) }
         if (depth >= 2) {
             limits += Limit.DEPTH
             return
@@ -128,6 +152,10 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
                 }
                 if (element is PsiMethodCallExpression &&
                     PsiTreeUtil.getParentOfType(element, PsiMethod::class.java) == method) {
+                    if (element.methodExpression.referenceName == "getProperty") {
+                        val key = (element.argumentList.expressions.firstOrNull() as? PsiLiteralExpression)?.value as? String
+                        if (key != null && propertyKey.matches(key)) keys.add(key)
+                    }
                     resolutions++
                     val target = element.resolveMethodGenerics()
                     val next = target.element as? PsiMethod
@@ -173,6 +201,76 @@ internal fun webImpact(project: Project, args: Args, target: VirtualFile?, scope
             }
             if (target == null) index.iterateContent(::visit) else index.iterateContentUnderDirectory(target, ::visit)
             partial = true
+        }
+    }
+    if (bindings.isNotEmpty() && out.size < limit) {
+        val selectors = mutableListOf<Pair<SearchMatch, String>>()
+        val settings = mutableListOf<SearchMatch>()
+        var visited = 0
+        var documents = 0
+        var bytes = 0L
+        fun visit(file: VirtualFile): Boolean {
+            check()
+            if (++visited > 5000 || out.size >= limit) return false
+            if (file.isDirectory || file.extension == "properties" && !applicationFile.matches(file.name) ||
+                !scope.contains(file) || !eligible(file)) return true
+            bytes += file.length
+            if (++documents > 48 || bytes > 1_000_000) return false
+            val doc = docs.getDocument(file)
+            if (doc == null || !manager.isCommitted(doc)) { partial = true; return true }
+            if (file.extension == "xml") {
+                val xml = PsiManager.getInstance(project).findFile(file) as? com.intellij.psi.xml.XmlFile ?: return true
+                val mapper = xml.rootTag?.takeIf { it.name == "mapper" } ?: return true
+                val owner = mapper.getAttributeValue("namespace") ?: return true
+                for (statement in mapper.subTags) {
+                    check()
+                    if (statement.name !in setOf("select", "update", "insert", "delete")) continue
+                    val id = statement.getAttributeValue("id") ?: continue
+                    if ((owner to id) !in bindings) continue
+                    val filter = if (statement.name != "select" || statement.textLength > 4096) "" else
+                        predicate.find(statement.value.text)?.let { " WHERE " + it.groupValues[1] } ?: ""
+                    out += SearchMatch(file.path, doc.getLineNumber(statement.textOffset) + 1, null,
+                        "$owner#$id$filter", "Mapper candidate by namespace and statement id. Verify binding and overloads.")
+                    if (out.size >= limit) return false
+                }
+            } else {
+                for (line in 0 until minOf(4096, doc.lineCount)) {
+                    check()
+                    val start = doc.getLineStartOffset(line)
+                    val text = doc.charsSequence.subSequence(start, minOf(start + 160, doc.getLineEndOffset(line)))
+                    val key = assignment.find(text)?.groupValues?.get(1) ?: continue
+                    if (key !in keys && key != "spring.profiles.active") continue
+                    if (key == "spring.profiles.active") {
+                        if (file.name != "application.properties" || doc.getLineEndOffset(line) - start > 160) continue
+                        val value = text.toString().substringAfter('=').trim()
+                        if (!value.matches(Regex("[A-Za-z0-9_-]{1,40}"))) continue
+                        selectors += SearchMatch(file.path, line + 1, null, key,
+                            "Profile selector. Possible override file: application-$value.properties. Verify precedence.") to
+                            file.path.substringBeforeLast('/') + "/application-$value.properties"
+                        if (selectors.size >= 96) return false
+                    } else {
+                        settings += SearchMatch(file.path, line + 1, null, key, "Configuration candidate. Verify profile and precedence.")
+                        if (settings.size >= limit) return false
+                    }
+                }
+                if (doc.lineCount > 4096) partial = true
+            }
+            return true
+        }
+        for (extension in listOf("properties", "xml")) {
+            if (extension == "properties" && keys.isEmpty()) continue
+            check()
+            visited = 0
+            documents = 0
+            bytes = 0L
+            val files = FilenameIndex.getAllFilesByExt(project, extension, scope)
+            for (file in files) {
+                if (!visit(file)) { partial = true; break }
+            }
+        }
+        out.addAll(settings)
+        for ((selector, overridePath) in selectors) {
+            if (settings.any { it.file == overridePath }) out += selector
         }
     }
     if (partial || words.size > 8) limits += Limit.TRAVERSAL

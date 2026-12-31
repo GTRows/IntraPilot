@@ -46,7 +46,7 @@ internal class IdeTool(
         "Use show_shelf, show_changes or show_log to display a native IDE tab. Use changelists or shelves to get exact IDs. shelf_files needs shelf ID. shelf_diff needs shelf ID and file. Unshelve an entire shelf by ID with optional destination changelist ID, or specify file for one saved text modification. " +
         "local_diff needs file. shelve (move) or shelf_copy (keep local) needs name and either changelist ID (all changes including binary and rename), or file for one saved text modification. " +
         "Unshelve retains the shelf. On conflict ask the user before retrying with resolution keep_local (skip conflicting changes) or merge (interactive IntelliJ text merge). Use create_changelist with name, activate_changelist with changelist ID, move_change with file and destination changelist ID. " +
-        "Use IntelliJSearch first. open, add_breakpoint and remove_breakpoint need project file and 1-based line. " +
+        "Use IntelliJSearch first. open, add_breakpoint, add_logpoint (log location only without pausing) and remove_breakpoint need project file and 1-based line. " +
         "Use rename or change_signature at file, line, column (1-based), extract_method with line and endLine for the full selection. Native refactoring requires user interaction. run_to_line needs file and line while paused. mute_breakpoints or unmute_breakpoints affect the current debug session. " +
         "run or debug needs exact configuration ID. With the selected debug session use pause, resume, step_over, " +
         "step_into, step_out, stop or evaluate (expression). Only act on user requests. Never retry declined actions. " +
@@ -63,7 +63,7 @@ internal class IdeTool(
             "shelf_diff", "local_diff" -> AgentOperation.VCS_SHARE
             "shelve", "shelf_copy", "unshelve", "create_changelist", "activate_changelist", "move_change" -> AgentOperation.VCS_CHANGE
             "open", "show_shelf", "show_changes", "show_log" -> AgentOperation.IDE_NAVIGATE
-            "add_breakpoint", "remove_breakpoint" -> AgentOperation.BREAKPOINT
+            "add_breakpoint", "add_logpoint", "remove_breakpoint" -> AgentOperation.BREAKPOINT
             "run", "debug" -> AgentOperation.LAUNCH
             "rename", "change_signature", "extract_method" -> AgentOperation.REFACTOR
             "run_to_line", "mute_breakpoints", "unmute_breakpoints", "pause", "resume", "step_into", "step_over", "step_out", "stop" -> AgentOperation.DEBUG
@@ -162,7 +162,13 @@ internal class IdeTool(
         val points = manager.breakpointManager
         when (action) {
             "configurations" -> return Plan("List saved configuration IDs. No arguments or environment variables.") {
-                runs.allSettings.map { it.uniqueID }.filter(::safe).sorted().take(100)
+                runs.allSettings.filter { safe(it.uniqueID) }.map { setting ->
+                    val configuration = setting.configuration
+                    val module = (configuration as? com.intellij.execution.configurations.ModuleBasedConfiguration<*, *>)
+                        ?.configurationModule?.module?.name?.takeIf(::safe)
+                    val kind = setting.type.displayName.takeIf(::safe) ?: "Configuration"
+                    setting.uniqueID + "  [" + kind + (module?.let { ", module $it" } ?: "") + "]"
+                }.sorted().take(100)
                     .joinToString("\n").ifBlank { "No configurations." }
             }
             "git" -> return Plan("List Git branches, revisions and changed paths in " +
@@ -177,7 +183,9 @@ internal class IdeTool(
                 }
                 check(manager.currentSession === session)
                 "Session: " + session.sessionName.takeIf(::safe).orEmpty() +
-                    (if (session.isPaused) " paused" else " running") + " " + location.orEmpty()
+                    (if (session.isPaused) " paused" else " running") + " " + location.orEmpty() +
+                    " | breakpoints " + (if (session.areBreakpointsMuted()) "muted" else "active") +
+                    " | frame " + (if (session.currentStackFrame == null) "unavailable" else "selected")
             }
             "breakpoints" -> return Plan("List project line breakpoints without conditions or log expressions.") {
                 val locations = points.allBreakpoints.filterIsInstance<XLineBreakpoint<*>>().mapNotNull { bp ->
@@ -254,7 +262,9 @@ internal class IdeTool(
             fun existing() = points.allBreakpoints.filterIsInstance<XLineBreakpoint<*>>()
                 .filter { it.fileUrl == file.url && it.line == line }
             val before = if (action == "remove_breakpoint") existing().single() else null
-            return Plan("$action at $location" + if (before != null) "\nRemoves any condition and log settings on this breakpoint." else "") {
+            return Plan("$action at $location" +
+                (if (action == "add_logpoint") "\nPrint a location message on each hit without pausing. No expression." else "") +
+                if (before != null) "\nRemoves any condition and log settings on this breakpoint." else "") {
                 check(file.isValid && doc.modificationStamp == stamp && FileDocumentManager.getInstance().getFile(doc) == file)
                 when (action) {
                     "open" -> {
@@ -264,12 +274,12 @@ internal class IdeTool(
                         if (editor.document !== doc || editor.caretModel.logicalPosition.line != line)
                             return@Plan "Editor did not reach $location. Navigation unconfirmed."
                     }
-                    "add_breakpoint" -> {
+                    "add_breakpoint", "add_logpoint" -> {
                         if (existing().isNotEmpty()) return@Plan "Breakpoint already present. Unchanged."
                         val type = XDebuggerUtil.getInstance().lineBreakpointTypes
                             .filter { it.canPutAt(file, line, project) }.maxByOrNull { it.priority }
                             ?: return@Plan "No supported breakpoint at that line."
-                        runWriteAction { add(type, file, line) }
+                        runWriteAction { add(type, file, line, action == "add_logpoint") }
                     }
                     "remove_breakpoint" -> runWriteAction {
                         val current = existing().single()
@@ -306,8 +316,16 @@ internal class IdeTool(
         }
     }
 
-    private fun <P : XBreakpointProperties<*>> add(type: XLineBreakpointType<P>, file: VirtualFile, line: Int) {
-        manager.breakpointManager.addLineBreakpoint(type, file.url, line, type.createBreakpointProperties(file, line))
+    private fun <P : XBreakpointProperties<*>> add(type: XLineBreakpointType<P>, file: VirtualFile, line: Int, log: Boolean) {
+        val points = manager.breakpointManager
+        val point = points.addLineBreakpoint(type, file.url, line, type.createBreakpointProperties(file, line))
+        if (log) try {
+            point.suspendPolicy = com.intellij.xdebugger.breakpoints.SuspendPolicy.NONE
+            point.isLogMessage = true
+        } catch (error: Throwable) {
+            points.removeBreakpoint(point)
+            throw error
+        }
     }
 
     private fun git(root: String): String {

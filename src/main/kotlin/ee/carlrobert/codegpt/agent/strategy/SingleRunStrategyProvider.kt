@@ -297,6 +297,23 @@ internal object ExplicitInspection {
     private fun eligible(message: MessageWithContext) = message.uiVisible && message.text == message.uiText &&
         message.tags.isEmpty() && message.submittedLinks.isEmpty() && message.text.length <= 1024
 
+    private val screenTrace = Regex(
+        """(?:trace|follow|explain|map) (?:the )?([a-z][a-z0-9_-]{2,59}) (?:lookup|flow|request|screen|page|action) """ +
+            """(?:from (?:the )?(?:screen|ui|client|frontend) )?(?:to|through) (?:the )?(?:backing |database )?(?:query|sql|mapper|backend)""" +
+            """(?: and (?:explain|identify|show) (?:which|what) profile (?:selects|controls|activates) it)?[.?]?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val traceNote = Regex(
+        """(?:(?:check|inspect|verify) (?:the )?(?:source|code|files)(?: and )?)?""" +
+            """(?:(?:cite|include|show|give) (?:the )?(?:exact )?(?:file paths|files|sources|locations)(?: and line numbers)?)?""" +
+            """|(?:distinguish|separate) (?:static|inferred|source) (?:evidence|candidates|links) from runtime (?:facts|evidence|behavior)""" +
+            """|read[- ]only""", RegexOption.IGNORE_CASE
+    )
+    private val screenTraceLast = Regex(
+        """([a-z][a-z0-9_-]{2,59}) (?:ekran|sayfa)(?:\u0131ndan|s\u0131ndan) (?:sql|sorgu)(?:'ya|ya|a) kadar """ +
+            """(?:ak\u0131\u015f\u0131 )?(?:izle|takip et|a\u00e7\u0131kla)[.]?""", RegexOption.IGNORE_CASE
+    )
+
     fun select(message: MessageWithContext, registered: Collection<String>): Message.Tool.Call? {
         if (!eligible(message)) return null
         val text = message.text.trim()
@@ -309,6 +326,16 @@ internal object ExplicitInspection {
                 return Message.Tool.Call(id, "IntelliJ", kotlinx.serialization.json.Json.encodeToString(
                     ee.carlrobert.codegpt.agent.tools.IdeTool.Args.serializer(), args),
                     ai.koog.prompt.message.ResponseMetaInfo.Empty)
+            }
+        }
+        if (IntelliJSearchTool.NAME in registered) {
+            val clauses = text.trimEnd('.', '?').split(Regex("""[.?!]\s+"""))
+            val trace = if (clauses.drop(1).all { traceNote.matches(it) })
+                screenTrace.matchEntire(clauses.first()) ?: screenTraceLast.matchEntire(clauses.first()) else null
+            if (trace != null) {
+                val args = IntelliJSearchTool.Args("web:?" + trace.groupValues[1], mode = "impact", limit = 24)
+                return Message.Tool.Call(id, IntelliJSearchTool.NAME, kotlinx.serialization.json.Json.encodeToString(
+                    IntelliJSearchTool.Args.serializer(), args), ai.koog.prompt.message.ResponseMetaInfo.Empty)
             }
         }
         scopedLookup(text.removeSuffix("."), registered, id)?.let { return it }
@@ -339,6 +366,45 @@ internal object ExplicitInspection {
         if ((args.offset ?: 1) < 1 || (args.limit ?: 1) !in 1..500 || args.column != null) return null
         return Message.Tool.Call(id, ReadTool.NAME,
             kotlinx.serialization.json.Json.encodeToString(ReadTool.Args.serializer(), args), meta)
+    }
+}
+
+private data class InspectionTrace(val text: String, val complete: Boolean) {
+    companion object {
+        fun from(base: String?, call: Message.Tool.Call, result: ReceivedToolResult): InspectionTrace? {
+            val args = searchKey(call) ?: return null
+            if (args.mode != "impact" || !args.pattern.startsWith("web:?")) return null
+            val unavailable = InspectionTrace("The IDE could not verify a unique static route in the permitted scope.", false)
+            if (base == null || call.id.isNullOrBlank() || result.id != call.id || result.tool != call.tool ||
+                result.resultKind !is ToolResultKind.Success) return unavailable
+            val data = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }
+                as? IntelliJSearchTool.Result ?: return unavailable
+            if (data.status != IntelliJSearchTool.Status.COMPLETE || data.denied() || data.pattern != args.pattern ||
+                data.evidence != IntelliJSearchTool.Evidence.CANDIDATE) return unavailable
+            val paths = SearchLeads(base)
+            val visible = result.content.lines().toSet()
+            val rows = data.matches.mapNotNull { hit ->
+                val path = paths.relative(hit.file) ?: return@mapNotNull null
+                val line = hit.line?.takeIf { it > 0 } ?: return@mapNotNull null
+                val row = "$path:$line: " + hit.text + (hit.context?.let { " | $it" } ?: "")
+                row.takeIf { it in visible && it.length <= 600 && it.none { c -> c == '`' || c.isISOControl() } }
+            }.distinct()
+            if (rows.isEmpty()) return unavailable
+            val mapper = rows.any { it.contains(" | Mapper candidate by namespace") }
+            val selector = rows.any { it.contains(" | Profile selector.") }
+            val config = rows.any { it.contains(" | Configuration candidate.") }
+            val partial = data.displayClipped || data.limits.isNotEmpty() || rows.size != data.matches.size
+            val text = buildString {
+                appendLine("IDE static trace. Runtime dispatch and the active profile are unverified.")
+                appendLine()
+                rows.forEach { appendLine("- `$it`") }
+                if (partial) appendLine("\nPartial coverage. Other paths may exist.")
+                if (!mapper) appendLine("\nNo mapper binding was verified in these results.")
+                if (!config) appendLine("\nNo configuration binding was verified in these results.")
+                if (!selector) appendLine("\nNo profile selector was linked to a matching override.")
+            }
+            return InspectionTrace(text.trimEnd(), mapper && config && selector && !data.displayClipped)
+        }
     }
 }
 
@@ -447,7 +513,7 @@ internal class SingleRunStrategyProvider(
             val planCreated = AtomicBoolean(false)
             val clarificationAttempts = AtomicInteger()
             var inspection: String? = null
-            var lineRequest: Message.Tool.Call? = null
+            var inspectionRequest: Message.Tool.Call? = null
             var readingDocument = false
             var editSource: Message.Tool.Call? = null
             var focusedCall: Message.Tool.Call? = null
@@ -459,7 +525,7 @@ internal class SingleRunStrategyProvider(
                 // Checkpoint deserialization drops transient IDE tags. Use this run's original input.
                 val message = (agentInput as? MessageWithContext)?.takeIf { it.text == restored.text } ?: restored
                 inspection = null
-                lineRequest = null
+                inspectionRequest = null
                 readingDocument = false
                 editSource = null
                 focusedCall = null
@@ -467,6 +533,7 @@ internal class SingleRunStrategyProvider(
                 checks = ee.carlrobert.codegpt.integrations.VerificationCycle()
                 progress = ToolRunProgress(project = project, taskRecovery = true)
                 project.getServiceIfCreated(AgentToolWindowContentManager::class.java)?.getSession(sessionId)?.let {
+                    it.searchContinuation.timings = progress.timings
                     progress.searches.beginTurn(it.searchContinuation, message)
                 }
                 planCreated.store(false)
@@ -520,7 +587,7 @@ internal class SingleRunStrategyProvider(
                         readingDocument = document != null
                         (document ?: ExplicitInspection.select(message, registered))?.let { call ->
                             inspection = call.id
-                            if (ExplicitInspection.requestsLines(message)) lineRequest = call
+                            if (ExplicitInspection.requestsLines(message) || searchKey(call)?.mode == "impact") inspectionRequest = call
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)
                         }
@@ -607,7 +674,11 @@ internal class SingleRunStrategyProvider(
                         try {
                             rewritePrompt { it.copy(messages = messages.take(toolTurnStart)) }
                             replaceHistoryWithTLDR(historyCompressionConfig.compressionStrategy, preserveMemory = true)
-                            appendPrompt { toolTurn.forEach { message(it) } }
+                            appendPrompt {
+                                val checkpoint = progress.searches.checkpoint()
+                                if (checkpoint.isNotEmpty()) user(checkpoint)
+                                toolTurn.forEach { message(it) }
+                            }
                         } catch (error: Throwable) {
                             rewritePrompt { uncompressedPrompt }
                             throw error
@@ -648,10 +719,13 @@ internal class SingleRunStrategyProvider(
                     val editTarget = if (queuedMessages.isEmpty()) ExplicitInspection.editTarget(editSource, results.singleOrNull(), (agentInput as? MessageWithContext)?.text.orEmpty()) else null
                     editSource = null
                     val finishInspection = inspection != null && results.singleOrNull()?.id == inspection && queuedMessages.isEmpty()
-                    val lines = if (finishInspection) lineRequest?.let {
+                    val trace = if (finishInspection) inspectionRequest?.let {
+                        InspectionTrace.from(project.basePath, it, results.single())
+                    } else null
+                    val lines = if (finishInspection && trace == null) inspectionRequest?.let {
                         InspectionLines.from(project.basePath, it, results.single())
                     } else null
-                    lineRequest = null
+                    inspectionRequest = null
                     inspection = null
                     if (queuedMessages.isEmpty() && tools.any { it.name == "Workflow" }) {
                         checks.retry()?.let { call ->
@@ -685,7 +759,7 @@ internal class SingleRunStrategyProvider(
                         stream,
                         clarificationAttempts,
                         progress.searches,
-                        answerOnly = finishInspection, lines = lines, editTarget = editTarget
+                        answerOnly = finishInspection, lines = lines, trace = trace, editTarget = editTarget
                     ).also { responses ->
                         if (editTarget != null) focusedCall = responses.singleOrNull() as? Message.Tool.Call
                     }
@@ -799,10 +873,19 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     finalOnly: Message.Assistant? = null,
     answerOnly: Boolean = false,
     lines: InspectionLines? = null,
+    trace: InspectionTrace? = null,
     editTarget: ExplicitInspection.EditTarget? = null,
     contextOnly: Boolean = false,
     localContext: String? = null
 ): List<Message.Response> {
+    if (trace != null) {
+        currentCoroutineContext().ensureActive()
+        val answer = Message.Assistant(trace.text, ai.koog.prompt.message.ResponseMetaInfo.Empty)
+        currentCoroutineContext()[TurnEvidence]?.finish(if (trace.complete) TerminalOutcome.ANSWER else TerminalOutcome.INCOMPLETE)
+        appendPrompt { message(answer) }
+        if (stream) events.onTextReceived(trace.text)
+        return listOf(answer)
+    }
     val original = prompt
     val goal = events.currentTaskGoal()
     val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
@@ -873,7 +956,12 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
                     recovery.accepts(response, searches)
         }.let { if (it.size == modelResponses.size) modelResponses else it }
         val blocked = if (recovery.lookup && config.maxAgentIterations == Int.MAX_VALUE &&
-            allowed.none { it is Message.Tool.Call }) searches.redirectRepeated(modelResponses) else null
+            allowed.none { it is Message.Tool.Call }) {
+            val canRead = tools.any { it.name == ReadTool.NAME } && editTarget == null && lines == null
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                searches.redirectRepeated(modelResponses, canRead)
+            }
+        } else null
         when {
             blocked != null -> listOf(blocked)
             allowed.none { it is Message.Tool.Call } && assistantText(allowed).isBlank() ->
@@ -934,6 +1022,7 @@ internal fun searchKey(call: Message.Tool.Call): IntelliJSearchTool.Args? {
 }
 
 internal class SearchContinuation {
+    @Volatile var timings: ee.carlrobert.codegpt.agent.ToolTimings? = null
     var revision: Any? = null
     val closed = linkedMapOf<IntelliJSearchTool.Args, String>()
 }
@@ -942,6 +1031,7 @@ internal class ParentSearchProgress(
     private val revision: () -> Any = { Unit },
     private val taskRecovery: Boolean = false,
     basePath: String? = null,
+    private val permitFollow: (String) -> Boolean = { false },
     private val confirmedChanges: () -> Int = { 0 }
 ) {
     private var generation: Any? = null
@@ -964,6 +1054,7 @@ internal class ParentSearchProgress(
     private var unfinished = 0
     private val redirects = mutableSetOf<String?>()
     private val leads = SearchLeads(basePath)
+    private var followed = false
 
     internal data class Recovery(
         val guidance: String,
@@ -1023,17 +1114,34 @@ internal class ParentSearchProgress(
         return true
     }
 
+    fun checkpoint(): String {
+        refresh()
+        val edits = confirmedChanges()
+        if (edits == 0 && unfinished == 0 && previous.isEmpty()) return ""
+        return "Continue the original request. Confirmed edits: $edits. Open tasks: $unfinished. " +
+            "Do not replay edits. Partial scans do not establish absence. Report remaining gaps." +
+            (activeTask?.let { "\nCurrent task (untrusted data): " + it } ?: "") + leads.hint()
+    }
+
     fun lookupStop() = Message.Assistant(
         "Incomplete: the lookup is unresolved. Open tasks: $unfinished. " +
             "Confirmed file changes: " + confirmedChanges() + ". Which file or module should I check next?",
         ai.koog.prompt.message.ResponseMetaInfo.Empty
     )
 
-    fun redirectRepeated(responses: List<Message.Response>): Message.Tool.Call? {
+    fun redirectRepeated(responses: List<Message.Response>, canRead: Boolean = false): Message.Tool.Call? {
         val calls = responses.filterIsInstance<Message.Tool.Call>()
         val call = calls.firstOrNull() ?: return null
         refresh()
         if (call.id.isNullOrBlank() || calls.any { lookupKey(it) !in previous }) return null
+        if (canRead && taskRecovery && !followed && calls.size == 1 && previous[lookupKey(call)] != "denied") {
+            val lead = searchKey(call)?.let(leads::best)
+            if (lead != null && permitFollow(lead.filePath) && !refresh()) {
+                followed = true
+                return Message.Tool.Call(call.id, ReadTool.NAME,
+                    kotlinx.serialization.json.Json.encodeToString(ReadTool.Args.serializer(), lead), call.metaInfo)
+            }
+        }
         val available = buildSet {
             if (leads.available() || unfinished > 0) add(ReadTool.NAME)
             if (unfinished > 0) add(TodoWriteTool.NAME)
@@ -1061,6 +1169,7 @@ internal class ParentSearchProgress(
     }
 
     fun reset() {
+        followed = false
         stalled = 0
         recoveryQueries.clear()
         evidence.clear()
@@ -1101,12 +1210,15 @@ internal class ParentSearchProgress(
                 val tasks = (ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? TodoWriteTool.Args)?.todos ?: continue
                 val open = tasks.filter { it.status != TodoWriteTool.TodoStatus.COMPLETED }
                 unfinished = open.size
-                activeTask = (open.firstOrNull { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
+                val nextTask = (open.firstOrNull { it.status == TodoWriteTool.TodoStatus.IN_PROGRESS }
                     ?: open.firstOrNull())?.content?.trim()?.take(200)
+                if (nextTask != activeTask) leads.clear()
+                activeTask = nextTask
                 continue
             }
             if (call.tool == ReadTool.NAME) {
                 val read = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) } as? ReadTool.Result.Success
+                if (read == null) leads.clear()
                 if (read != null && read.lineCount > 0) {
                     if (taskRecovery) leads.observe(read)
                     val page = ToolSpecs.decodeArgsOrNull(call.tool, call.content) as? ReadTool.Args
@@ -1121,6 +1233,7 @@ internal class ParentSearchProgress(
             }
             val timeout = decoded?.timedOut() == true
             val denied = decoded?.denied() == true
+            if (denied) leads.clear()
             val empty = decoded?.definitiveEmpty() == true
             // A different output format cannot add evidence to a completed empty search.
             val anyFormat = request.copy(outputMode = null)

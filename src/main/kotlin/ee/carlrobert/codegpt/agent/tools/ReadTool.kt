@@ -124,7 +124,9 @@ class ReadTool(
         ) : Result()
     }
 
-    override suspend fun doExecute(args: Args): Result = withContext(Dispatchers.IO) { readFile(args) }
+    override suspend fun doExecute(args: Args): Result = withContext(Dispatchers.IO) {
+        ee.carlrobert.codegpt.agent.timedLookup { readFile(args) }
+    }
 
     private suspend fun readFile(args: Args): Result {
         if (args.column != null && (args.column !in 1..ProjectFileAccess.MAX_READ_BYTES || args.limit != 1))
@@ -132,13 +134,18 @@ class ReadTool(
         val settingsService = project.service<ProxyAISettingsService>()
         return try {
             currentCoroutineContext().ensureActive()
+            val metrics = currentCoroutineContext()[ee.carlrobert.codegpt.agent.ToolTimings]
+            val resolving = System.nanoTime()
             val access = ProjectFileAccess(project.basePath)
             val requested = args.filePath
             val relative = requested.removePrefix("./")
             val path = access.resolve(if (relative != requested && relative.isNotEmpty() &&
                 relative.none { it == ':' || it == '\\' } && !relative.startsWith('/')) relative else requested)
             val canonical = path.toRealPath().toString()
+            metrics?.add("Path", resolving)
+            val checking = System.nanoTime()
             val before = settingsService.checkFile(NAME, path, requested, canonical)
+            metrics?.add("Settings", checking)
             if (before.denied) {
                 return Result.Error(args.filePath, "Access denied by permissions.deny for Read")
             }
@@ -162,7 +169,8 @@ class ReadTool(
                 "Too little context remains for a Read page. Summarize or compact before requesting more.")
             val context = currentCoroutineContext()
             require(!before.ignored) { "File is ignored" }
-            val (virtualFile, fileType) = runReadAction {
+            val waiting = System.nanoTime()
+            val (virtualFile, fileType) = com.intellij.openapi.application.readAction {
                 val file = LocalFileSystem.getInstance().findFileByNioFile(path)
                 val types = FileTypeManager.getInstance()
                 val type = if (file != null) types.getFileTypeByFile(file)
@@ -170,8 +178,11 @@ class ReadTool(
                 require(!type.isBinary) { "Binary files are not supported" }
                 file to type.name
             }
+            metrics?.add("IDE read", waiting)
+            val reading = System.nanoTime()
             val result = readPage(access, path, virtualFile, fileType, args, budget) { context.ensureActive() }
             context.ensureActive()
+            metrics?.add("File page", reading)
             val after = settingsService.checkFile(NAME, path, requested, canonical)
             require(!after.ignored) { "File is ignored" }
             require(!after.denied && !after.outsideAllowList) { "Read permission changed" }

@@ -10,7 +10,28 @@ import kotlinx.serialization.json.Json
 
 internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<VerificationCycle> {
-        fun command(folder: Path, runner: String, test: String, windows: Boolean): String {
+        fun mavenModule(root: String, raw: String): Path {
+            val name = raw.replace('\\', '/')
+            require(!name.startsWith('/') && ':' !in name)
+            val pom = when {
+                name.isEmpty() || name == "." -> "pom.xml"
+                name == "pom.xml" || name.endsWith("/pom.xml") -> name
+                else -> "$name/pom.xml"
+            }
+            require(pom.split('/').none { it.isBlank() || it == "." || it == ".." })
+            val path = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(root).resolve(pom)
+            check(java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            return path.parent
+        }
+
+        fun command(folder: Path, runner: String, test: String, windows: Boolean, profiles: String = ""): String {
+            val switches = if (profiles.isEmpty()) "" else {
+                require(runner == "maven" && profiles.length <= 256)
+                val ids = profiles.split(',')
+                require(ids.size in 1..8 && ids.distinct().size == ids.size &&
+                    ids.all { it.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")) })
+                " -P$profiles"
+            }
             require(test.isEmpty() || test.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(?:[.][A-Za-z_][A-Za-z0-9_]*){0,32}")))
             fun wrapper(base: String, suffix: String, fallback: String): String {
                 val name = base + if (windows) suffix else ""
@@ -19,7 +40,7 @@ internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
                 return if (windows) ".\\$name" else "./$name"
             }
             return when (runner) {
-                "maven" -> wrapper("mvnw", ".cmd", "mvn") + " -o -B test" + if (test.isEmpty()) "" else " -Dtest=$test"
+                "maven" -> wrapper("mvnw", ".cmd", "mvn") + " -o -B$switches test" + if (test.isEmpty()) "" else " -Dtest=$test"
                 "gradle" -> wrapper("gradlew", ".bat", "gradle") + " --offline --no-daemon test" +
                     if (test.isEmpty()) "" else " --tests $test"
                 "junit" -> {

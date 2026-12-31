@@ -69,6 +69,10 @@ internal fun searchRevision(project: Project?): Any {
     return listOf(
         project.basePath, ProjectRootManager.getInstance(project).modificationCount,
         project.service<SearchFiles>().snapshot(),
+        if (ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable)
+            project.getServiceIfCreated(git4idea.repo.GitRepositoryManager::class.java)?.repositories?.associate {
+                it.root to (it.currentBranchName to it.currentRevision)
+            } else null,
         settings.ignore, settings.permissions, settings.hooks, AgentPreferences(project).revision,
         TrustedProjects.isProjectTrusted(project), project.service<ProjectCodeMap>().dictionary()
     )
@@ -228,6 +232,30 @@ internal class ExploreBudget(private val project: Project? = null) {
     }
 }
 
+internal class ToolTimings : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<ToolTimings>
+    private val totals = linkedMapOf<String, Long>()
+    private var active = 0
+    private var peak = 0
+    @Synchronized fun start() { peak = maxOf(peak, ++active) }
+    @Synchronized fun end() { active-- }
+    @Synchronized fun add(stage: String, start: Long) {
+        totals[stage] = (totals[stage] ?: 0L) + (System.nanoTime() - start)
+    }
+    @Synchronized fun report() = if (totals.isEmpty()) "" else totals.entries.joinToString(" / ",
+        prefix = "Peak concurrent lookups $peak  |  ") { it.key + " " + it.value / 1_000_000 + " ms" }
+}
+
+internal suspend inline fun <T> timedLookup(block: () -> T): T {
+    val metrics = currentCoroutineContext()[ToolTimings]
+    metrics?.start()
+    try {
+        return block()
+    } finally {
+        metrics?.end()
+    }
+}
+
 internal class ToolRunProgress(
     private val applied: MutableMap<String, String> = linkedMapOf(),
     project: Project? = null,
@@ -248,7 +276,13 @@ internal class ToolRunProgress(
     private var resultsReceived = 0
     internal var confirmedChanges = 0
         private set
-    val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery, project?.basePath) { confirmedChanges }
+    val timings = ToolTimings()
+    val searches = ParentSearchProgress({ searchRevision(project) }, taskRecovery, project?.basePath,
+        permitFollow = { path ->
+            project != null && !project.isDisposed &&
+                service<ee.carlrobert.codegpt.integrations.LocalWorkflows>().forProject(project).followSearch &&
+                ee.carlrobert.codegpt.agent.context.unattended(project, path, true)
+        }) { confirmedChanges }
 
     fun newInput() {
         searches.reset()
@@ -328,7 +362,9 @@ internal class ToolRunProgress(
             }
         }
         val pending = calls.filterIndexed { index, _ -> skipped[index] == null }
-        val executed = if (pending.isEmpty()) emptyList() else environment.executeCheckedTools(pending, readers)
+        val executed = if (pending.isEmpty()) emptyList() else kotlinx.coroutines.withContext(timings) {
+            environment.executeCheckedTools(pending, readers)
+        }
         currentCoroutineContext().ensureActive()
         val remaining = executed.iterator()
         var progress = false

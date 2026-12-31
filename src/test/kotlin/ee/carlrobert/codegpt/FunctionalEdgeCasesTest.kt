@@ -2697,6 +2697,18 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
+    fun testVerificationUsesOnlyTheRequestedProjectPom() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "pom.xml", "<project/>")
+        addSearchFile(root, "app/pom.xml", "<project/>")
+        fun module(path: String) = ee.carlrobert.codegpt.integrations.VerificationCycle.mavenModule(root.toString(), path)
+        assertEquals(root, module("pom.xml"))
+        assertEquals(root.resolve("app"), module("app/pom.xml"))
+        assertEquals(root.resolve("app"), module("app"))
+        for (invalid in listOf("/pom.xml", "\\pom.xml", "C:\\pom.xml", "../pom.xml", "missing", "app//pom.xml"))
+            assertTrue(invalid, runCatching { module(invalid) }.isFailure)
+    }
+
     fun testActionArgumentsAndVerificationCycle() {
         fun call(tool: String, raw: String) = (ee.carlrobert.codegpt.agent.prepareToolCall(
             PromptMessage.Tool.Call("id", tool, raw, ResponseMetaInfo.Empty)) as PromptMessage.Tool.Call).content
@@ -2732,6 +2744,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             java.nio.file.Files.createFile(folder.resolve("gradlew.bat"))
             assertEquals(".\\gradlew.bat --offline --no-daemon test --tests sample.CalculatorTest", command("gradle", test.job))
             assertTrue(command("maven", "").startsWith("mvn -o"))
+            val runner = ee.carlrobert.codegpt.integrations.VerificationCycle
+            assertEquals("mvn -o -B -Pqa,region-1 test -Dtest=sample.CalculatorTest",
+                runner.command(folder, "maven", test.job, true, "qa,region-1"))
+            for (input in listOf("qa;echo", "qa,qa", "../qa", "qa -X", "!other", "-Doverride", "qa,")) {
+                assertTrue(runCatching { runner.command(folder, "maven", "", false, input) }.isFailure)
+            }
+            assertTrue(runCatching { runner.command(folder, "gradle", "", false, "qa") }.isFailure)
             assertTrue(command("junit", test.job).contains("--select-class sample.CalculatorTest"))
             assertTrue(runCatching { command("maven", "Test && exit") }.isFailure)
         } finally {
@@ -6435,6 +6454,26 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             .contains("No matching lines").doesNotContain("Invented")
     }
 
+    fun testNaturalWebTraceUsesOneScopedImpactAndRejectsAmbiguity() {
+        val request = "Trace the shipment lookup from the screen to the backing query. Inspect the code and cite exact file paths and line numbers. Read only."
+        val root = useSearchContentRoot()
+        addSearchFile(root, "client/shipments.js", "fetch('/shipment/load');")
+        addSearchFile(root, "server/ShipmentController.java",
+            """@RequestMapping("/shipment") class ShipmentController { @GetMapping("/load") void load() {} }""")
+        val output = runParentFixture(input = request) { _, _ -> error("Static evidence needs no extra model request") }
+        assertThat(output).contains("shipments.js:1", "ShipmentController.java:1", "No mapper binding",
+            "No configuration binding", "active profile are unverified").doesNotContain("Static route only.")
+        assertThat(output).contains("Partial coverage")
+        addSearchFile(root, "other/shipments.js", "fetch('/other');")
+        assertTrue(runSearch(IntelliJSearchTool.Args("web:?shipment", mode = "impact")).matches.isEmpty())
+        val ambiguous = runParentFixture(input = request) { _, _ -> error("Do not guess an ambiguous route") }
+        assertThat(ambiguous).contains("could not verify").doesNotContain("ShipmentController.java")
+        for (suffix in listOf(" Only inspect server.", " Do not search.", " Change it.", " Under api/src.")) {
+            assertNull(ee.carlrobert.codegpt.agent.strategy.ExplicitInspection.select(MessageWithContext(request + suffix),
+                listOf(IntelliJSearchTool.NAME)))
+        }
+    }
+
     fun testNaturalSearchReachesOnlyRequestedFileAndOneAnswer() {
         val root = useSearchContentRoot()
         addSearchFile(root, "docs/Intro.md", "A small example lives here.")
@@ -6874,6 +6913,21 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertTrue(generateSequence(failure) { it.cause }.any { it is java.util.concurrent.CancellationException })
         assertEquals(0, approvals)
         assertEquals("before", Files.readString(root.resolve("steps/cancel.txt")))
+    }
+
+    fun testSlowPagesShortenWorkWithoutExtendingDeadlines() {
+        val root = useSearchContentRoot()
+        val file = addSearchFile(root, "clock/Adaptive.txt", "test")
+        var now = 0L
+        val scan = IntelliJSearchTool.ScanWindow(0, 30_000) { now * 1_000_000 }
+        val first = scan.Page()
+        assertTrue(first.accept(file))
+        now = 1800
+        assertTrue(scan.advance(first.files))
+        assertTrue(scan.sliceMillis in 250..749)
+        now = 32_000
+        assertFalse(scan.advance(emptySet()))
+        assertTrue(scan.nearDeadline())
     }
 
     fun testSearchExtendsOnlyOnCompletedPagesWithinAbsoluteLimit() {

@@ -87,6 +87,7 @@ private fun normalizedLookup(raw: String, search: Boolean): String? {
         val key = when (name) {
             "file_path", "filePath", "path" -> if (search) "path" else "file_path"
             "file" -> if (!search) "file_path" else return null
+            "line", "line_number", "lineNumber" -> if (!search) "offset" else return null
             "start_line", "startLine" -> if (!search) "offset" else return null
             "end_line", "endLine" -> if (!search) "end_line" else return null
             "case_sensitive" -> "caseSensitive"
@@ -112,6 +113,10 @@ private fun normalizedLookup(raw: String, search: Boolean): String? {
         }
     }
     if (!search) {
+        if (args.keys.any { it in setOf("line", "line_number", "lineNumber") }) {
+            if ("end_line" in fields || ("limit" in fields && fields["limit"] != JsonPrimitive(1))) return null
+            fields["limit"] = JsonPrimitive(1)
+        }
         if ("end_line" in fields) {
             val end = fields.remove("end_line")?.whole() ?: return null
             val start = fields["offset"]?.whole() ?: return null
@@ -184,6 +189,7 @@ private fun actionArguments(tool: String, raw: String): String? = runCatching {
     if (workflow) {
         val call = json.decodeFromString(ee.carlrobert.codegpt.integrations.WorkflowTool.Args.serializer(), normalized)
         require(call.action.isNotBlank())
+        require(call.profiles.isEmpty() || call.action == "verify" && call.name == "maven")
     } else {
         val call = json.decodeFromString(ee.carlrobert.codegpt.agent.tools.IdeTool.Args.serializer(), normalized)
         call.operation()

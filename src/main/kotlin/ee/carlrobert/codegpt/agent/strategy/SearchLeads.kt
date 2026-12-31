@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
 /** Turn-local navigation hints. Only coordinates already shown in a tool result are eligible. */
 internal class SearchLeads(base: String?) {
     private val prefix = base?.replace('\\', '/')?.trimEnd('/')?.plus("/")
-    private data class Location(val path: String, val line: Int)
+    private data class Location(val path: String, val line: Int, val from: IntelliJSearchTool.Args?)
     private val candidates = linkedMapOf<Location, Int>()
     private val covered = ArrayDeque<Pair<String, IntRange>>()
 
@@ -18,7 +18,7 @@ internal class SearchLeads(base: String?) {
         covered.clear()
     }
 
-    private fun relative(path: String): String? {
+    fun relative(path: String): String? {
         val root = prefix ?: return null
         val name = path.replace('\\', '/').removePrefix(root).removePrefix("./")
         return name.takeIf { it.length <= 300 && directRelative(it) && !ProjectFileAccess.protectedSegment(it) }
@@ -52,7 +52,10 @@ internal class SearchLeads(base: String?) {
                 else -> continue
             }
             if (covered.any { (path, range) -> path == file && line in range }) continue
-            val key = Location(file, line)
+            val origin = query.takeIf { row != null && query.mode in setOf("text", "callers", "usages", "implementations") &&
+                query.outputMode == "content" && file.substringAfterLast('.').lowercase() in sourceTypes }
+            candidates.keys.removeAll { it.path == file && it.line == line && it.from != origin }
+            val key = Location(file, line, origin)
             val score = when {
                 row == null -> 0
                 result.evidence == IntelliJSearchTool.Evidence.RESOLVED -> 3
@@ -69,6 +72,10 @@ internal class SearchLeads(base: String?) {
 
     fun available() = candidates.isNotEmpty()
 
+    fun best(query: IntelliJSearchTool.Args): ReadTool.Args? = candidates.keys.filter { it.from == query }
+        .asReversed().maxByOrNull { candidates.getValue(it) }
+        ?.let { ReadTool.Args(it.path, offset = it.line, limit = 16) }
+
     fun hint(): String {
         if (!available()) return ""
         val choices = candidates.keys.toList().asReversed().sortedByDescending { candidates[it] }
@@ -79,6 +86,7 @@ internal class SearchLeads(base: String?) {
     }
 
     private companion object {
+        val sourceTypes = setOf("java", "kt", "js", "ts", "tsx", "jsx", "py", "go", "rs", "cs")
         val definition = Regex("""^\s*(?:(?:public|private|protected|static|final|export|default|async|abstract)\s+)*(?:(?:class|interface|enum|record|function|fun|const|let|var)\s+|[\w$.<>?]+\s+\w+\s*\([^;]*\)\s*\{|[\w$.]+\s*[:=]\s*(?:async\s+)?function\b|(?i:create\s+(?:or\s+replace\s+)?(?:table|view|procedure|function)\s+))""")
     }
 }

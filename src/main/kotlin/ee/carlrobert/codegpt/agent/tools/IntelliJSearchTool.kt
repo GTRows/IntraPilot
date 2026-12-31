@@ -69,7 +69,9 @@ class IntelliJSearchTool(
         Results stay inside the requested scope. All overloads of the specified method are considered.
         Use 'map' with * or a keyword for a bounded local module, file and Java symbol map with inferred calls.
         Use 'impact' with web:project/relative/page.jsp or web:project/relative/app.js to follow local scripts,
-        static Spring routes and resolved Java calls. Omit fileType, and use a scope containing both client and server.
+        static Spring routes, resolved Java calls, Mapper XML statements and application property candidates.
+        For a screen name use web:?name, which needs one matching JS or JSP file.
+        Omit fileType and use a scope containing client, server and resources. Verify profile activation independently.
         Use 'impact' with package.Class#method or package.Class#method:declarationLine for resolved Java references up to three hops.
         Empty text searches may try up to two user dictionary alternatives, reported separately.
         For a phrase in one file use {"pattern":"example","mode":"text","scope":"file","path":"src/Example.kt"}.
@@ -239,7 +241,10 @@ class IntelliJSearchTool(
         val contextClipped: Boolean = false
     )
 
-    override suspend fun doExecute(args: Args): Result {
+    override suspend fun doExecute(args: Args): Result =
+        ee.carlrobert.codegpt.agent.timedLookup { lookup(args) }
+
+    private suspend fun lookup(args: Args): Result {
         currentCoroutineContext().ensureActive()
         args.validationError()?.let { return failedSearch(it) }
         val mode = args.mode.lowercase()
@@ -360,6 +365,9 @@ class IntelliJSearchTool(
         var revision: Any? = null
         var passes = 0
         val ceilingMillis = minOf(120_000L, budgetMillis * 3)
+        var sliceMillis = 750L
+            private set
+        private var previousPageMillis = 0L
         private var deadlineMillis = minOf(budgetMillis, ceilingMillis)
         private fun elapsedMillis() = (clock() - started) / 1_000_000L
         fun nearDeadline() = elapsedMillis() >= deadlineMillis - 300
@@ -369,6 +377,13 @@ class IntelliJSearchTool(
             val now = elapsedMillis()
             val progressed = completed.addAll(files)
             if (!progressed || now >= deadlineMillis || now >= ceilingMillis - 300) return false
+            val elapsed = now - previousPageMillis
+            previousPageMillis = now
+            sliceMillis = when {
+                elapsed > sliceMillis * 2 -> (sliceMillis / 2).coerceAtLeast(250L)
+                elapsed < sliceMillis -> (sliceMillis + 125).coerceAtMost(750L)
+                else -> sliceMillis
+            }
             deadlineMillis = minOf(ceilingMillis, now + budgetMillis)
             return true
         }
@@ -383,7 +398,7 @@ class IntelliJSearchTool(
             fun seen(file: VirtualFile) = file in completed || file in files
 
             fun accept(file: VirtualFile): Boolean {
-                if (files.isNotEmpty() && (clock() - start >= 750_000_000L || files.size >= 4096 || nearDeadline())) {
+                if (files.isNotEmpty() && (clock() - start >= sliceMillis * 1_000_000L || files.size >= 4096 || nearDeadline())) {
                     paused = true
                     return false
                 }
@@ -446,7 +461,12 @@ class IntelliJSearchTool(
             searchContext.ensureActive()
             ProgressManager.checkCanceled()
         }
+        val metrics = searchContext[ee.carlrobert.codegpt.agent.ToolTimings]
+        val waiting = System.nanoTime()
+        val indexing = window == null && mode != "list" && com.intellij.openapi.project.DumbService.isDumb(project)
+        val started = java.util.concurrent.atomic.AtomicBoolean()
         val promise = ReadAction.nonBlocking<Step> {
+            if (started.compareAndSet(false, true)) metrics?.add(if (indexing) "Index wait" else "Search wait", waiting)
             check()
             if (window != null && window.revision != ee.carlrobert.codegpt.agent.searchRevision(project))
                 return@nonBlocking Step(failedSearch("Project or access rules changed during the scan."))

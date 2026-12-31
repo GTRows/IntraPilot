@@ -208,6 +208,53 @@ class ResolvedProjectMapTest : BasePlatformTestCase() {
         println("LargeProject files=1002 lines=102002 searchUs=$timings mapUs=$maps")
     }
 
+    fun testImpactFollowsOnlyBoundResourcesAndHidesValues() {
+        val root = fixtureRoot("orders")
+        add(root, "client/orders.js", """fetch('/orders/find');""")
+        add(root, "server/OrderController.java", """
+            package server;
+            @RequestMapping("/orders") class OrderController {
+                @GetMapping("/find") void find() { new OrderDao().lookup(); }
+            }
+        """.trimIndent())
+        add(root, "server/OrderDao.java", """package server; class OrderDao {
+            void lookup() { System.getProperty("orders.region"); }
+        }""")
+        add(root, "data/OrderMapper.xml", """<mapper namespace="server.OrderDao">
+            <select id="lookup">select * from orders where code = 12</select>
+            </mapper>""")
+        add(root, "decoy/Other.xml", """<mapper namespace="other.OrderDao"><select id="lookup"/></mapper>""")
+        add(root, "other/application.properties", "spring.profiles.active=other")
+        add(root, "other/application-other.properties", "another.key=unrelated")
+        add(root, "config/application.properties", "orders.region=hiddenValue\nspring.profiles.active=local")
+        add(root, "config/application-local.properties", "orders.region=otherValue")
+        val args = Args("web:orders/client/orders.js", mode = "impact", path = "orders")
+        val result = run(args)
+        val byName = run(args.copy(pattern = "web:?order"))
+        assertEquals(result.matches, byName.matches)
+        assertTrue(result.output, "WHERE code" in result.output && "application-local.properties" in result.output)
+        for (expected in listOf("OrderMapper.xml:2", "application.properties:1", "application.properties:2",
+            "application-local.properties:1", "orders.region")) assertTrue(result.output, expected in result.output)
+        for (secret in listOf("Other.xml", "other/application", "hiddenValue", "otherValue", "code = 12"))
+            assertFalse(result.output, secret in result.output)
+        assertFalse(run(args.copy(path = "orders/client")).output.contains("OrderMapper"))
+    }
+
+    fun testConfigurationBudgetCannotStarveSqlOrInferAnUnrelatedProfile() {
+        val root = fixtureRoot("bulk")
+        add(root, "screen.js", """fetch('/find');""")
+        add(root, "Controller.java", """
+            class Controller {
+                @GetMapping("/find") void find() { System.getProperty("sample.flag"); }
+            }
+        """.trimIndent())
+        add(root, "Mapper.xml", """<mapper namespace="Controller"><select id="find">select * from t</select></mapper>""")
+        repeat(100) { add(root, "app$it/application.properties", "spring.profiles.active=dev") }
+        val result = run(Args("web:bulk/screen.js", mode = "impact", path = "bulk"))
+        assertTrue(result.output, "Mapper.xml:1" in result.output)
+        assertFalse(result.output, "spring.profiles.active" in result.output)
+    }
+
     fun testWebImpactFollowsScriptsAndResolvedCallsWithinScope() {
         val root = fixtureRoot("web-src")
         add(root, "webapp/view.jsp", """<script src="/js/widget.js?v=2"></script>""")

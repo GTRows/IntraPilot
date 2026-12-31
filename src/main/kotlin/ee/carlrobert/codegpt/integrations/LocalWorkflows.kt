@@ -132,7 +132,8 @@ internal data class WorkflowOptions(
     val localGit: Boolean = false,
     val refactoring: Boolean = false,
     val chains: Boolean = false,
-    val isolated: Boolean = false
+    val isolated: Boolean = false,
+    val followSearch: Boolean = false
 ) {
     fun signature() = copy(jobs = emptyList())
 }

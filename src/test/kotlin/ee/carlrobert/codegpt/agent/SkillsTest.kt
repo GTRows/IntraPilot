@@ -663,6 +663,15 @@ class SkillsTest : BasePlatformTestCase() {
         assertEquals("{}", normalized("""{"file_path":"x","path":"y"}""", "Read"))
     }
 
+    fun testSingleLineRecoveryAndReviewedLogpoint() {
+        fun clean(tool: String, json: String) = prepareToolCall(Message.Tool.Call("x", tool, json, ResponseMetaInfo.Empty)).content
+        assertEquals("""{"file_path":"Thing.java","offset":17,"limit":1}""",
+            clean("Read", """{"file":"Thing.java","line":17}"""))
+        assertEquals("{}", clean("Read", """{"file":"Thing.java","line":17,"offset":4}"""))
+        assertEquals("{}", clean("Read", """{"file":"Thing.java","line":17,"limit":20}"""))
+        assertTrue(clean("IntelliJ", """{"action":"add_logpoint","file":"Thing.java","line":17}""").contains("add_logpoint"))
+    }
+
     fun testReadOnlyNormalizesExactIntegralRanges() {
         fun read(value: String): String {
             val call = Message.Tool.Call("range", "Read",
@@ -791,6 +800,44 @@ class SkillsTest : BasePlatformTestCase() {
         leads.observe(ReadTool.Result.Success("module.js", "lookup\nlook", 2, false, "js",
             startLine = 11, clipped = true, clippedLine = 12))
         assertThat(leads.hint()).contains("\"offset\":12").doesNotContain("\"offset\":11")
+    }
+
+    fun testFollowRequiresVisibleMatchLiveApprovalAndReadToolOnce() {
+        var revision = 1
+        var allowed = false
+        val guard = ee.carlrobert.codegpt.agent.strategy.ParentSearchProgress({ revision }, true, "/workspace",
+            permitFollow = { allowed && it == "api/Client.js" })
+        val hit = IntelliJSearchTool.SearchMatch("/workspace/api/Client.js", 15, 1, "sample", null)
+        val result = IntelliJSearchTool.Result("slow", "project", null, listOf(hit),
+            "api/Client.js:15 (literal match)", IntelliJSearchTool.Status.TIMED_OUT)
+        val calls = listOf(searchCall("slow"))
+        guard.record(calls, listOf(observation("slow", result)))
+        val actual = ToolRunProgress(project = project, taskRecovery = true).searches
+        actual.record(calls, listOf(observation("slow", result.copy(matches = listOf(hit.copy(file = "api/Client.js"))))))
+        assertEquals(calls.single(), actual.redirectRepeated(calls, true))
+        assertEquals(calls.single(), guard.redirectRepeated(calls, true))
+        allowed = true
+        val other = searchCall("other")
+        guard.record(listOf(other), listOf(observation("other", result.copy(matches = emptyList(), output = "Timeout"))))
+        assertEquals(other, guard.redirectRepeated(listOf(other), true))
+        assertEquals(calls.single(), guard.redirectRepeated(calls, false))
+        val next = requireNotNull(guard.redirectRepeated(calls, true))
+        assertEquals("Read", next.tool)
+        assertEquals(calls.single().id, next.id)
+        assertThat(next.content).contains("Client.js", "\"offset\":15")
+        assertEquals(calls.single(), guard.redirectRepeated(calls, true))
+        revision++
+        assertNull(guard.redirectRepeated(calls, true))
+    }
+
+    fun testAutomaticFollowCannotExpandResourceMetadata() {
+        val leads = ee.carlrobert.codegpt.agent.strategy.SearchLeads("/workspace")
+        val query = IntelliJSearchTool.Args("key", mode = "text", outputMode = "content")
+        val match = IntelliJSearchTool.SearchMatch("/workspace/config/application.properties", 2, null, "key", null)
+        val result = IntelliJSearchTool.Result("key", "project", 1, listOf(match), "config/application.properties:2: key")
+        leads.observe(query, result, result.output)
+        assertNull(leads.best(query))
+        assertTrue(leads.available())
     }
 
     fun testRecoveryUsesOnlyVisibleFileLeadsAndRetiresThemOnRevision() {
