@@ -37,6 +37,15 @@ object GitUtil {
         ModelFileAccess.requireAllowed(files.configFile.path)
     }
 
+    internal fun onRevision(
+        connection: com.intellij.util.messages.MessageBusConnection,
+        changed: (String, String?, String?) -> Unit
+    ) {
+        connection.subscribe(GitRepository.GIT_REPO_CHANGE, git4idea.repo.GitRepositoryChangeListener { repo ->
+            changed(repo.root.path, repo.currentBranchName, repo.currentRevision)
+        })
+    }
+
     internal fun roots(project: Project): Map<String, GitRepository> {
         val base = project.basePath?.toNioPathOrNull() ?: return emptyMap()
         return project.service<GitRepositoryManager>().repositories.mapNotNull { repo ->

@@ -133,6 +133,8 @@ internal class IndexCoordinator(private val project: Project, private val scope:
 
     private val listeners by lazy {
         val connection = project.messageBus.connect(this)
+        if (ee.carlrobert.codegpt.ui.textarea.GitFeatureAvailability.isAvailable)
+            GitUtil.onRevision(connection, ::repositoryChanged)
         connection.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
             override fun rootsChanged(event: ModuleRootEvent) = stop()
         })
@@ -153,6 +155,18 @@ internal class IndexCoordinator(private val project: Project, private val scope:
                 changed(state, file.path, false, false)
             }
         }, this)
+    }
+
+    internal fun repositoryChanged(path: String, branch: String?, commit: String?) {
+        val state = active ?: return
+        val root = if (path == base) "." else relative(path) ?: return
+        if (state.membership.heads[root] == (branch to commit)) return
+        synchronized(lock) {
+            if (active === state) {
+                stop()
+                project.getServiceIfCreated(LessonPromotion::class.java)?.revoke()
+            }
+        }
     }
 
     private fun relative(path: String): String? {
