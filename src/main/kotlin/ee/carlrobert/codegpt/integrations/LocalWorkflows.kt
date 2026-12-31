@@ -133,7 +133,10 @@ internal data class WorkflowOptions(
     val refactoring: Boolean = false,
     val chains: Boolean = false,
     val isolated: Boolean = false,
-    val followSearch: Boolean = false
+    val followSearch: Boolean = false,
+    val terminalBlocks: Boolean = false,
+    val databaseObjects: Boolean = false,
+    val mavenProfiles: Boolean = false
 ) {
     fun signature() = copy(jobs = emptyList())
 }

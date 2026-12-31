@@ -88,6 +88,25 @@ dependencies {
         testFramework(TestFrameworkType.JUnit5)
     }
 
+    // Optional module APIs come from the local Ultimate SDK, never from the distribution.
+    val nativeSdk = providers.gradleProperty("intrapilotNativeSdk")
+        .orElse(providers.environmentVariable("INTRAPILOT_NATIVE_SDK"))
+        .orElse(providers.provider { customIdePath ?: validationIdePath })
+    compileOnly(files(nativeSdk.map { sdk ->
+        fileTree("$sdk/plugins") {
+            include("terminal/lib/*.jar", "terminal/lib/modules/*.jar",
+                "DatabaseTools/lib/*.jar", "DatabaseTools/lib/modules/*.jar",
+                "maven*/lib/*.jar", "maven*/lib/modules/*.jar")
+        }
+    }))
+    tasks.named("compileKotlin") {
+        doFirst {
+            check(nativeSdk.orNull?.let { file("$it/plugins/DatabaseTools/lib").isDirectory } == true) {
+                "Set intrapilotNativeSdk to a local IntelliJ IDEA Ultimate 2026.3.2 SDK (Contents on macOS)."
+            }
+        }
+    }
+
     implementation(project(":proxyai-treesitter"))
 
     implementation(platform(libs.slf4j.bom))

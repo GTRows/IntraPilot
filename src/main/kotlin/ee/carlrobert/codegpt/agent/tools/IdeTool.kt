@@ -24,6 +24,7 @@ import com.intellij.xdebugger.breakpoints.XLineBreakpoint
 import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import ee.carlrobert.codegpt.agent.ProjectGuidance
 import ee.carlrobert.codegpt.integrations.LocalWorkflows
+import ee.carlrobert.codegpt.integrations.NativeWorkspace
 import ee.carlrobert.codegpt.integrations.WorkflowTool
 import ee.carlrobert.codegpt.settings.ProxyAISettingsService
 import ee.carlrobert.codegpt.settings.ToolPermissionPolicy.Decision
@@ -43,6 +44,9 @@ internal class IdeTool(
 ) : BaseTool<IdeTool.Args, String>(
     "IntelliJ",
     "Inspect this project using action=configurations, status, breakpoints, or git (all roots, optional exact root filter). " +
+        "When requested, terminal_blocks lists completed blocks in the selected terminal. terminal_output or terminal_select uses name=block ID. " +
+        "database_objects lists loaded tables/views with optional name filter. database_columns or database_select uses name=object ID. Never execute SQL. " +
+        "maven_profiles takes file=module/pom.xml to inspect IDEA profile choices. " +
         "Use show_shelf, show_changes or show_log to display a native IDE tab. Use changelists or shelves to get exact IDs. shelf_files needs shelf ID. shelf_diff needs shelf ID and file. Unshelve an entire shelf by ID with optional destination changelist ID, or specify file for one saved text modification. " +
         "local_diff needs file. shelve (move) or shelf_copy (keep local) needs name and either changelist ID (all changes including binary and rename), or file for one saved text modification. " +
         "Unshelve retains the shelf. On conflict ask the user before retrying with resolution keep_local (skip conflicting changes) or merge (interactive IntelliJ text merge). Use create_changelist with name, activate_changelist with changelist ID, move_change with file and destination changelist ID. " +
@@ -58,6 +62,8 @@ internal class IdeTool(
                     val expression: String = "", val root: String = "", val shelf: String = "",
                     val changelist: String = "", val name: String = "", val resolution: String = "", val column: Int = 1, val endLine: Int = 0) {
         fun operation() = when (action) {
+            "terminal_select", "database_select" -> AgentOperation.IDE_NAVIGATE
+            in NativeWorkspace.actions -> AgentOperation.IDE_INSPECT
             "configurations", "status", "breakpoints", "git" -> AgentOperation.IDE_INSPECT
             "shelves", "shelf_files", "changelists" -> AgentOperation.VCS_INSPECT
             "shelf_diff", "local_diff" -> AgentOperation.VCS_SHARE
@@ -90,7 +96,9 @@ internal class IdeTool(
     override suspend fun doExecute(args: Args): String = withContext(Dispatchers.IO) {
         try {
             val op = args.operation()
-            val target = when (op) {
+            val target = if (args.action in NativeWorkspace.actions) {
+                NativeWorkspace.target(args)
+            } else when (op) {
                 AgentOperation.REFACTOR, AgentOperation.BREAKPOINT, AgentOperation.IDE_NAVIGATE -> if (args.action in VcsViews.labels) args.action else args.file
                 AgentOperation.VCS_CHANGE, AgentOperation.VCS_SHARE, AgentOperation.VCS_INSPECT ->
                     listOf(args.action, args.file, args.name, args.changelist, args.shelf, args.root, args.resolution).joinToString(" ")
@@ -106,6 +114,9 @@ internal class IdeTool(
                     check(WorkflowTool.unmanaged())
             }
             live()
+            if (args.action in NativeWorkspace.actions) {
+                return@withContext NativeWorkspace.run(project, session, args, ::live, approve)
+            }
             if (args.action in VcsViews.labels || op in setOf(AgentOperation.VCS_INSPECT, AgentOperation.VCS_SHARE, AgentOperation.VCS_CHANGE)) {
                 return@withContext IdeChanges(project, session, hooks, { visible(it, historical = true) }).execute(args, {
                     live()
@@ -247,8 +258,8 @@ internal class IdeTool(
                     "\nReview the IDE preview. Refactoring may affect other files.") {
                     check(file.isValid && doc.modificationStamp == stamp && !com.intellij.openapi.project.DumbService.isDumb(project))
                     val descriptor = OpenFileDescriptor(project, file, offset + args.column - 1)
-                    val editor = requireNotNull(com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
-                        .openTextEditor(descriptor, true))
+                    check(descriptor.navigateInEditor(project, true))
+                    val editor = requireNotNull(com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedTextEditor)
                     check(editor.document === doc && doc.modificationStamp == stamp)
                     editor.selectionModel.removeSelection()
                     editor.caretModel.moveToOffset(offset + args.column - 1)
@@ -268,8 +279,9 @@ internal class IdeTool(
                 check(file.isValid && doc.modificationStamp == stamp && FileDocumentManager.getInstance().getFile(doc) == file)
                 when (action) {
                     "open" -> {
-                        val editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
-                            .openTextEditor(OpenFileDescriptor(project, file, line, 0), true)
+                        if (!OpenFileDescriptor(project, file, line, 0).navigateInEditor(project, true))
+                            return@Plan "Navigation unconfirmed."
+                        val editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedTextEditor
                             ?: return@Plan "No text editor available. Navigation unconfirmed."
                         if (editor.document !== doc || editor.caretModel.logicalPosition.line != line)
                             return@Plan "Editor did not reach $location. Navigation unconfirmed."

@@ -10,7 +10,9 @@ import kotlinx.serialization.json.Json
 
 internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<VerificationCycle> {
-        fun mavenModule(root: String, raw: String): Path {
+        val profileId = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
+
+        fun mavenPom(raw: String): String {
             val name = raw.replace('\\', '/')
             require(!name.startsWith('/') && ':' !in name)
             val pom = when {
@@ -19,17 +21,24 @@ internal class VerificationCycle : AbstractCoroutineContextElement(Key) {
                 else -> "$name/pom.xml"
             }
             require(pom.split('/').none { it.isBlank() || it == "." || it == ".." })
-            val path = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(root).resolve(pom)
+            return pom
+        }
+
+        fun mavenModule(root: String, raw: String): Path {
+            val path = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(root).resolve(mavenPom(raw))
             check(java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
             return path.parent
         }
 
-        fun command(folder: Path, runner: String, test: String, windows: Boolean, profiles: String = ""): String {
-            val switches = if (profiles.isEmpty()) "" else {
+        fun command(folder: Path, runner: String, test: String, windows: Boolean, profiles: String = "",
+                    selection: MavenSelection? = null): String {
+            if (selection != null) require(runner == "maven" && profiles == "ide:explicit")
+            val switches = if (selection != null) selection.switches().let { if (it.isEmpty()) "" else " -P$it" }
+            else if (profiles.isEmpty()) "" else {
                 require(runner == "maven" && profiles.length <= 256)
                 val ids = profiles.split(',')
                 require(ids.size in 1..8 && ids.distinct().size == ids.size &&
-                    ids.all { it.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")) })
+                    ids.all(profileId::matches))
                 " -P$profiles"
             }
             require(test.isEmpty() || test.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(?:[.][A-Za-z_][A-Za-z0-9_]*){0,32}")))

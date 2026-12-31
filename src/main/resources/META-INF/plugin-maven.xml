@@ -1,0 +1,6 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceInterface="ee.carlrobert.codegpt.integrations.NativeMaven"
+                    serviceImplementation="ee.carlrobert.codegpt.integrations.MavenProfilesAdapter"/>
+  </extensions>
+</idea-plugin>

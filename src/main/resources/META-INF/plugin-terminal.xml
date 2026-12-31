@@ -1,0 +1,6 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceInterface="ee.carlrobert.codegpt.integrations.NativeTerminal"
+                    serviceImplementation="ee.carlrobert.codegpt.integrations.TerminalBlocksAdapter"/>
+  </extensions>
+</idea-plugin>

@@ -6,6 +6,9 @@
   <vendor url="https://github.com/GTRows/IntraPilot">GTRows</vendor>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lang</depends>
+  <depends optional="true" config-file="plugin-maven.xml">org.jetbrains.idea.maven</depends>
+  <depends optional="true" config-file="plugin-database.xml">com.intellij.database</depends>
+  <depends optional="true" config-file="plugin-terminal.xml">org.jetbrains.plugins.terminal</depends>
   <depends optional="true" config-file="plugin-kotlin.xml">org.jetbrains.kotlin</depends>
   <depends optional="true" config-file="plugin-java.xml">com.intellij.modules.java</depends>
   <depends optional="true" config-file="plugin-javascript.xml">JavaScript</depends>

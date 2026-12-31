@@ -25,6 +25,9 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     private val gitOps = JCheckBox("Review local Git operations per repository")
     private val nativeEdits = JCheckBox("Open native refactoring actions for review")
     private val chains = JCheckBox("Allow multi-step app requests with individual previews")
+    private val terminalBlocks = JCheckBox("Inspect completed commands in the selected IDE terminal with review")
+    private val databaseObjects = JCheckBox("Browse project database metadata with review (no SQL execution)")
+    private val mavenProfiles = JCheckBox("Read IDE Maven profiles and offer them for reviewed tests")
     private val followSearch = JCheckBox("On repeated searches, follow one visible match with an already permitted Read")
     private val isolated = JCheckBox("Launch independent tasks in new worktrees")
     private val writers = JCheckBox("Include coding agents on separate files. Review each change in order.")
@@ -60,6 +63,7 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         return FormBuilder.createFormBuilder()
             .addComponent(JLabel("IntelliJ IDEA", com.intellij.icons.AllIcons.Actions.StartDebugger, SwingConstants.LEADING))
             .addComponent(ide)
+            .addComponent(terminalBlocks).addComponent(databaseObjects).addComponent(mavenProfiles)
             .addComponent(nativeEdits).addComponent(gitOps)
             .addComponent(worktrees).addComponent(isolated).addComponent(followSearch)
             .addLabeledComponent("Parallel subagents", readers)
@@ -290,7 +294,8 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
     override fun isModified() = worktrees.isSelected != initial.worktrees || background.isSelected != initial.background ||
         checks.isSelected != initial.verification || gitOps.isSelected != initial.localGit ||
         nativeEdits.isSelected != initial.refactoring || chains.isSelected != initial.chains || isolated.isSelected != initial.isolated ||
-        followSearch.isSelected != initial.followSearch ||
+        terminalBlocks.isSelected != initial.terminalBlocks || databaseObjects.isSelected != initial.databaseObjects ||
+        mavenProfiles.isSelected != initial.mavenProfiles || followSearch.isSelected != initial.followSearch ||
         writers.isSelected != initial.parallelWriters || readers.selectedItem != initial.parallelReaders || ide.isSelected != initial.ide || terminal.isSelected != initial.terminal || scheduling.isSelected != initial.scheduling ||
         apps.items() != initial.apps || jobs.items() != initial.jobs || tokens.isNotEmpty()
 
@@ -314,7 +319,8 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
             if (it != current) throw ConfigurationException("Workflow state changed. Reset to reload it.")
             WorkflowOptions(terminal.isSelected, scheduling.isSelected, approved, jobs.items(), ide.isSelected,
                 worktrees.isSelected, terminal.isSelected && background.isSelected, readers.selectedItem as Int, writers.isSelected,
-                checks.isSelected, gitOps.isSelected, nativeEdits.isSelected, chains.isSelected, isolated.isSelected, followSearch.isSelected)
+                checks.isSelected, gitOps.isSelected, nativeEdits.isSelected, chains.isSelected, isolated.isSelected, followSearch.isSelected,
+                terminalBlocks.isSelected, databaseObjects.isSelected, mavenProfiles.isSelected)
         }
         if (!terminal.isSelected || !background.isSelected) project.getServiceIfCreated(TerminalJobs::class.java)?.stopAll()
         current.jobs.mapNotNull { it.fixed }.filter { request -> jobs.items().none { it.fixed == request } }.forEach {
@@ -336,6 +342,9 @@ class WorkflowConfigurable(private val project: Project) : Configurable {
         nativeEdits.isSelected = initial.refactoring
         chains.isSelected = initial.chains
         isolated.isSelected = initial.isolated
+        terminalBlocks.isSelected = initial.terminalBlocks
+        databaseObjects.isSelected = initial.databaseObjects
+        mavenProfiles.isSelected = initial.mavenProfiles
         followSearch.isSelected = initial.followSearch
         writers.isSelected = initial.parallelWriters
         readers.selectedItem = initial.parallelReaders.coerceIn(1, 3)

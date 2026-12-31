@@ -323,6 +323,10 @@ internal object ExplicitInspection {
         val text = message.text.trim()
         val id = "call_inspect_" + java.util.UUID.randomUUID()
         if ("IntelliJ" in registered) {
+            val native = ee.carlrobert.codegpt.integrations.NativeWorkspace.request(text.removeSuffix("."))
+            if (native != null) return Message.Tool.Call(id, "IntelliJ", kotlinx.serialization.json.Json.encodeToString(
+                ee.carlrobert.codegpt.agent.tools.IdeTool.Args.serializer(), native),
+                ai.koog.prompt.message.ResponseMetaInfo.Empty)
             val match = navigate.matchEntire(text) ?: navigateLast.matchEntire(text)
             if (match != null) {
                 val args = ee.carlrobert.codegpt.agent.tools.IdeTool.Args(
@@ -432,9 +436,26 @@ internal class InspectionLines private constructor(
     companion object {
         private val unavailable = InspectionLines(emptyList())
 
+        internal fun native(content: String): InspectionLines {
+            val text = if (content.startsWith('"')) runCatching {
+                kotlinx.serialization.json.Json.decodeFromString<String>(content)
+            }.getOrNull() else content
+            val header = ee.carlrobert.codegpt.integrations.NativeWorkspace.HEADER
+            if (text != null && text.startsWith(header) && text.length > header.length) {
+                return InspectionLines(listOf(text.removePrefix(header)))
+            }
+            return InspectionLines(emptyList(), when {
+                text == "Declined. Do not retry." -> "IDE snapshot declined."
+                text?.startsWith("Native integration disabled") == true -> "Native integration disabled in Workflows."
+                text?.startsWith("IDE data changed.") == true -> "IDE data changed. Review the new snapshot."
+                else -> "No verified IDE snapshot available. Check the module, selected tab or object ID."
+            })
+        }
+
         fun from(base: String?, call: Message.Tool.Call, result: ReceivedToolResult): InspectionLines {
             if (call.id.isNullOrBlank() || result.id != call.id || result.tool != call.tool ||
                 result.resultKind !is ToolResultKind.Success) return unavailable
+            if (call.tool == "IntelliJ") return native(result.content)
             val data = result.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) } ?: return unavailable
             return when (val args = ToolSpecs.decodeArgsOrNull(call.tool, call.content)) {
                 is ReadTool.Args -> read(args, data as? ReadTool.Result.Success ?: return unavailable)
@@ -591,7 +612,9 @@ internal class SingleRunStrategyProvider(
                         readingDocument = document != null
                         (document ?: ExplicitInspection.select(message, registered))?.let { call ->
                             inspection = call.id
-                            if (ExplicitInspection.requestsLines(message) || searchKey(call)?.mode == "impact") inspectionRequest = call
+                            if (ExplicitInspection.requestsLines(message) || searchKey(call)?.mode == "impact" ||
+                                call.tool == "IntelliJ" && ee.carlrobert.codegpt.integrations.NativeWorkspace
+                                    .request(message.text.trim().removeSuffix(".")) != null) inspectionRequest = call
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)
                         }
