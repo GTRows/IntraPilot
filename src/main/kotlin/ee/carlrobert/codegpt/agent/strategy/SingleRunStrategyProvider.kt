@@ -193,6 +193,10 @@ internal object ExplicitInspection {
         """(?:find|search for) $TERM (?:in|under) (?:the )?(?:directory|folder) ([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)""",
         RegexOption.IGNORE_CASE
     )
+    private val matchingLines = Regex(
+        """(?:show|quote|list) (?:the )?matching lines? for $TERM (?:in|within) (?:the file )?($FILE)""",
+        RegexOption.IGNORE_CASE
+    )
     private val find = Regex(
         """(?:(?:find|search for|locate) (?:the (?:word|text|phrase) )?$TERM (?:in|within)|""" +
             """where (?:does $TERM (?:appear|occur)|is $TERM) in) (?:the file )?($FILE)(?: and (?:show|quote) the matching (?:line|sentence))?""",
@@ -210,7 +214,7 @@ internal object ExplicitInspection {
         if (documentQuestion.matches(message.text.trim())) {
             return text.substringAfter("? ", "").contains("sentence", ignoreCase = true)
         }
-        return range.matches(text) || rangeLast.matches(text) ||
+        return range.matches(text) || rangeLast.matches(text) || matchingLines.matches(text) ||
             find.matches(text) && (text.endsWith(" the matching line", true) || text.endsWith(" the matching sentence", true)) ||
             findLast.matches(text) && text.substringAfterLast(' ').lowercase() in setOf("g\u00f6ster", "bul", "yaz") &&
                 text.substringBeforeLast(' ').endsWith(" sat\u0131r\u0131", true)
@@ -234,7 +238,7 @@ internal object ExplicitInspection {
         }
         if (IntelliJSearchTool.NAME !in registered) return null
         val directory = directorySearch.matchEntire(text)
-        val first = find.matchEntire(text)
+        val first = find.matchEntire(text) ?: matchingLines.matchEntire(text)
         val (path, term) = if (directory != null) {
             directory.groupValues[2] to directory.groupValues[1]
         } else if (first != null) {

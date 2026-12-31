@@ -6544,6 +6544,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertEquals(1, prompt.messages.filterIsInstance<PromptMessage.Tool.Result>().size)
             listOf(PromptMessage.Assistant(draft, ResponseMetaInfo.Empty))
         }
+        addSearchFile(root, "docs/Matches.md", "Match one\nOther line\nMatch two")
+        assertThat(ask("Show matching lines for 'Match' in docs/Matches.md."))
+            .contains("Match one\nMatch two").doesNotContain("Other line", "Invented")
         val original = "Original  text."
         assertEquals(original, ask("What is on line 2 of docs/Lines.md?", original))
         assertEquals("```\n$original\n```", ask("docs/Lines.md'de 2. sat\u0131rda ne yaz\u0131yor?"))
