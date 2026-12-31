@@ -7102,6 +7102,123 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals(listOf(top.path), lead.matches.map { it.file })
     }
 
+    fun testFreshEmptyScopesKeepInteractiveSearchRecoveryAvailable() {
+        val root = useSearchContentRoot()
+        repeat(6) { addSearchFile(root, "scope$it/entry.txt", "different") }
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, timeoutMillis = 30000) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            if (turn == 31) {
+                assertEquals(6, results.count { it.content.startsWith("Previous completed search") })
+                assertEquals(18, results.count { it.content.contains("Skipped") })
+                listOf(PromptMessage.Assistant("All scopes checked", ResponseMetaInfo.Empty))
+            } else {
+                if (turn > 1 && turn % 5 == 1) assertThat(prompt.messages.last().content).contains("lookup is unresolved")
+                listOf(searchCall("q$turn", "unresolved", "scope" + (turn - 1) / 5))
+            }
+        }
+        assertEquals("All scopes checked", output)
+    }
+
+    fun testStreamingLookupRecoversAcrossDistinctReadPages() {
+        addSearchFile(useSearchContentRoot(), "library/notes.txt", (1..6).joinToString("\n") { "line $it" })
+        var turn = 0
+        val frames = kotlinx.coroutines.flow.flow<StreamFrame> {
+            when (++turn) {
+                6, 10, 14, 18, 22, 26 -> {
+                    val offset = (turn - 2) / 4
+                    emit(StreamFrame.ToolCallComplete("r$turn", "Read",
+                        """{"file_path":"library/notes.txt","offset":$offset,"limit":1}""", 0))
+                    emit(StreamFrame.End("tool_calls"))
+                }
+                27 -> {
+                    emit(StreamFrame.TextDelta("All pages checked", 0))
+                    emit(StreamFrame.TextComplete("All pages checked", 0))
+                    emit(StreamFrame.End("stop"))
+                }
+                in 1..25 -> {
+                    emit(StreamFrame.ToolCallComplete("q$turn", "IntelliJSearch",
+                        searchCall("q$turn", "missing", "library").content, 0))
+                    emit(StreamFrame.End("tool_calls"))
+                }
+                else -> error("Unexpected retry")
+            }
+        }
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, frames = frames, timeoutMillis = 30000,
+            inspectStream = { prompt, _ ->
+                if (turn == 26) {
+                    val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+                    assertEquals(18, results.count { it.content.contains("Skipped") })
+                    assertThat(results.last().content).contains("line 6")
+                }
+            }) { _, _ -> error("Expected streaming") }
+        assertEquals("All pages checked", output)
+    }
+
+    fun testSearchLoopTriesKnownResultsBeforeGivingUp() {
+        addSearchFile(useSearchContentRoot(), "leads/api.txt", "sample call\nsecond line")
+        var offered = emptySet<String>()
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, offered = { offered = it.map { t -> t.name }.toSet() }) { turn, prompt ->
+            val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+            assertEquals(prompt.messages.filterIsInstance<PromptMessage.Tool.Call>().map { it.id }, results.map { it.id })
+            when (turn) {
+                1 -> listOf(searchCall("lead", "sample", "leads"), searchCall("q1", "absent", "leads"))
+                in 2..6 -> listOf(searchCall("q$turn", "absent", "leads"))
+                7 -> {
+                    assertEquals(setOf("Read"), offered)
+                    assertThat(prompt.messages.last().content).contains("Read").doesNotContain("sample call")
+                    listOf(searchCall("no", "absent", "leads"), PromptMessage.Tool.Call("read", "Read",
+                        """{"file_path":"leads/api.txt","offset":2,"limit":1}""", ResponseMetaInfo.Empty))
+                }
+                8 -> {
+                    assertEquals("read", results.last().id)
+                    assertThat(results.last().content).contains("second line")
+                    assertThat(results.single { it.id == "q6" }.content).contains("Skipped")
+                    assertTrue(results.none { it.id == "no" })
+                    listOf(PromptMessage.Assistant("Used the lead", ResponseMetaInfo.Empty))
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        assertEquals("Used the lead", output)
+    }
+
+    fun testSearchLoopEndsWithOneToolFreeQuestion() {
+        addSearchFile(useSearchContentRoot(), "no-results/sample.txt", "unrelated")
+        var tools = -1
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE, offered = { tools = it.size }) { turn, prompt ->
+            when (turn) {
+                in 1..6 -> listOf(searchCall("q$turn", "unresolved", "no-results"))
+                7 -> {
+                    assertEquals(0, tools)
+                    assertThat(prompt.messages.last().content).contains("question")
+                    val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+                    assertEquals(6, results.size)
+                    assertThat(results.last().content).contains("Skipped")
+                    listOf(PromptMessage.Assistant("No declaration found. Which module owns it?", ResponseMetaInfo.Empty))
+                }
+                else -> error("Must stop after the question")
+            }
+        }
+        assertEquals("No declaration found. Which module owns it?", output)
+    }
+
+    fun testRepeatedSearchCannotExecuteActionsDuringFinalRecovery() {
+        val root = useSearchContentRoot()
+        addSearchFile(root, "bounded/example.txt", "private marker")
+        val output = runParentFixture(maxSteps = Int.MAX_VALUE) { turn, _ ->
+            when (turn) {
+                in 1..6 -> listOf(searchCall("q$turn", "unknown", "bounded"))
+                7 -> listOf(searchCall("last", "unknown", "bounded"), PromptMessage.Tool.Call("unsafe", "Write",
+                    """{"file_path":"bounded/unsafe.txt","content":"blocked"}""", ResponseMetaInfo.Empty))
+                else -> error("Unbounded recovery")
+            }
+        }
+        assertThat(output).startsWith("Incomplete:").contains("Confirmed file changes: 0", "?")
+            .doesNotContain("private marker", "bounded/", "unknown")
+        assertFalse(Files.exists(root.resolve("bounded/unsafe.txt")))
+    }
+
     fun testStalledLookupMovesToIndependentTaskWithoutWrite() {
         val root = useSearchContentRoot()
         addSearchFile(root, "recovery/Second.txt", "second item")

@@ -708,7 +708,7 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
     config: AIAgentConfig,
     events: AgentEvents,
     answerOnly: Boolean,
-    recovery: Boolean,
+    recovery: ParentSearchProgress.Recovery?,
     bufferText: Boolean,
     editing: Boolean
 ): List<Message.Response> {
@@ -719,11 +719,11 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
         val available = when {
             editing -> tools.filter { it.name == EditTool.NAME }
             answerOnly -> emptyList()
-            recovery -> tools.filter { it.name in recoveryTools }
+            recovery != null -> tools.filter { it.name in recovery.tools }
             else -> tools
         }
         if (!stream) {
-            val preparedPrompt = if (answerOnly || recovery || editing) prompt else config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
+            val preparedPrompt = if (answerOnly || recovery != null || editing) prompt else config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
             val responses = executor.execute(preparedPrompt, model, available)
             currentCoroutineContext()[TurnEvidence]?.let {
                 if (!cleanResponse(responses)) it.reject()
@@ -733,7 +733,7 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
             return responses
         }
         val streamFrames = mutableListOf<StreamFrame>()
-        val direct = answerOnly || recovery || editing
+        val direct = answerOnly || recovery != null || editing
         val frames = if (direct) executor.executeStreaming(prompt, model, available) else requestLLMStreaming()
         // Direct executor streams skip the graph's onLLMStreamingFrameReceived callback.
         val text = if (direct && !bufferText) ee.carlrobert.codegpt.util.ReasoningFrameTextAdapter() else null
@@ -849,7 +849,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     if (pinned) rewritePrompt { original.copy(messages = outgoing) }
     val modelResponses = try {
         discardPrematureAgentExit(requestResponses(stream, executor, config, events,
-            answerOnly || contextOnly, recovery != null, lines != null || focused, focused)).map(::prepareToolCall)
+            answerOnly || contextOnly, recovery, lines != null || focused, focused)).map(::prepareToolCall)
     } finally {
         if (pinned) rewritePrompt { original }
     }
@@ -868,14 +868,18 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
             draft?.metaInfo ?: ai.koog.prompt.message.ResponseMetaInfo.Empty))
     } else if (recovery != null) {
         val allowed = modelResponses.filter { response ->
-            response !is Message.Tool.Call || response.tool == ExitTool.name ||
-                response.tool in recoveryTools && tools.any { it.name == response.tool } &&
+            response !is Message.Tool.Call || (response.tool == ExitTool.name && !recovery.finalLookup) ||
+                response.tool in recovery.tools && tools.any { it.name == response.tool } &&
                     recovery.accepts(response, searches)
         }.let { if (it.size == modelResponses.size) modelResponses else it }
-        if (allowed.isEmpty()) listOf(recovery.fallback ?: Message.Assistant(
-            "Incomplete: the lookup is unresolved. No additional actions ran. Continue with a known file or a narrower scope.",
-            ai.koog.prompt.message.ResponseMetaInfo.Empty))
-        else searches.select(limitAgentClarifications(allowed, clarificationAttempts))
+        val blocked = if (recovery.lookup && config.maxAgentIterations == Int.MAX_VALUE &&
+            allowed.none { it is Message.Tool.Call }) searches.redirectRepeated(modelResponses) else null
+        when {
+            blocked != null -> listOf(blocked)
+            allowed.none { it is Message.Tool.Call } && assistantText(allowed).isBlank() ->
+                listOf(recovery.fallback ?: searches.lookupStop())
+            else -> searches.select(limitAgentClarifications(allowed, clarificationAttempts))
+        }
     } else if (contextOnly && modelResponses.any { it is Message.Tool.Call }) {
         listOf(Message.Assistant("The model requested a tool. No action was taken.",
             ai.koog.prompt.message.ResponseMetaInfo.Empty))
@@ -889,7 +893,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     if (turn != null && response.none { it is Message.Tool.Call }) {
         turn.finish(when {
             lines != null -> if (lines.verified(assistantText(response))) TerminalOutcome.ANSWER else TerminalOutcome.INCOMPLETE
-            finalOnly != null || limited !== modelResponses -> TerminalOutcome.INCOMPLETE
+            finalOnly != null || recovery?.finalLookup == true || limited !== modelResponses -> TerminalOutcome.INCOMPLETE
             exitResponse != null -> TerminalOutcome.EXIT
             assistantText(response).isNotBlank() -> TerminalOutcome.ANSWER
             else -> TerminalOutcome.INCOMPLETE
@@ -957,11 +961,16 @@ internal class ParentSearchProgress(
     private var stalled = 0
     private var activeTask: String? = null
     private var unfinished = 0
-    private val redirects = mutableSetOf<Pair<String?, Int>>()
+    private val redirects = mutableSetOf<String?>()
+    private var hasLeads = false
+
     internal data class Recovery(
         val guidance: String,
         val fallback: Message.Assistant? = null,
-        val reads: Set<ReadTool.Args> = emptySet()
+        val reads: Set<ReadTool.Args> = emptySet(),
+        val tools: Set<String> = recoveryTools,
+        val lookup: Boolean = false,
+        val finalLookup: Boolean = false
     ) {
         fun accepts(call: Message.Tool.Call, searches: ParentSearchProgress): Boolean {
             if (call.content == "{}") return false
@@ -1013,12 +1022,38 @@ internal class ParentSearchProgress(
         return true
     }
 
+    fun lookupStop() = Message.Assistant(
+        "Incomplete: the lookup is unresolved. Open tasks: $unfinished. " +
+            "Confirmed file changes: " + confirmedChanges() + ". Which file or module should I check next?",
+        ai.koog.prompt.message.ResponseMetaInfo.Empty
+    )
+
+    fun redirectRepeated(responses: List<Message.Response>): Message.Tool.Call? {
+        val calls = responses.filterIsInstance<Message.Tool.Call>()
+        val call = calls.firstOrNull() ?: return null
+        refresh()
+        if (call.id.isNullOrBlank() || calls.any { lookupKey(it) !in previous }) return null
+        val available = buildSet {
+            if (hasLeads || unfinished > 0) add(ReadTool.NAME)
+            if (unfinished > 0) add(TodoWriteTool.NAME)
+        }
+        recovery = Recovery(
+            (if (available.isEmpty()) "No further tools are available. "
+             else "Use Read on a known match or file, or continue an independent open task. ") +
+                "Do not search again or replay changes. If blocked, summarize verified findings and remaining gaps, " +
+                "then ask one focused question in the user's language.",
+            tools = available, finalLookup = true
+        )
+        return call
+    }
+
     private fun noteEvidence(content: String) {
         if (content.isBlank()) return
         val key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray()))
         if (evidence.add(key)) {
             if (evidence.size > 512) evidence.remove(evidence.first())
             stalled = 0
+            redirects.clear()
             if (taskRecovery) recoveryQueries.clear()
             else recoveryQueries.removeAll { previous[it] != IntelliJSearchTool.TIMEOUT_MESSAGE }
         }
@@ -1028,7 +1063,6 @@ internal class ParentSearchProgress(
         stalled = 0
         recoveryQueries.clear()
         evidence.clear()
-        redirects.clear()
         activeTask = null
         unfinished = 0
         recovery = null
@@ -1036,6 +1070,8 @@ internal class ParentSearchProgress(
     }
 
     private fun clearResults() {
+        redirects.clear()
+        hasLeads = false
         previous.clear()
         repeated.clear()
         resumed.clear()
@@ -1097,7 +1133,13 @@ internal class ParentSearchProgress(
                 else -> "observed:" + (decoded?.matches?.toString() ?: result.content)
             }
             if (!denied && decoded != null && decoded.matches.isNotEmpty()) {
+                hasLeads = true
                 noteEvidence(decoded.matches.toString())
+            }
+            // Ruling out a new scope advances discovery. Formatting and limit changes do not.
+            if (empty && redirects.isNotEmpty()) {
+                val scope = anyFormat.copy(limit = null)
+                if (previous.keys.none { it.copy(limit = null, outputMode = null) == scope }) redirects.clear()
             }
             if (previous.size >= 64 && query !in previous) {
                 val oldest = previous.keys.first()
@@ -1132,7 +1174,8 @@ internal class ParentSearchProgress(
         if (call.tool != IntelliJSearchTool.NAME) return null
         refresh()
         val query = lookupKey(call) ?: return null
-        if (query !in repeated) return null
+        // A rejected recovery call stays a paired skip even if the project changed meanwhile.
+        if (query !in repeated && recovery?.finalLookup != true) return null
         val reason = when (previous[query]) {
             "denied" -> return ReceivedToolResult(call.id, call.tool, JSONObject(emptyMap()), call.tool,
                 "Search denied. Respect the current permissions. Do not retry.",
@@ -1170,14 +1213,15 @@ internal class ParentSearchProgress(
             }
         }
         // A timed-out lookup never authorizes another scan. Give independent work a bounded turn.
-        if (taskRecovery && redirects.size < 4 &&
-            redirects.add(activeTask to evidence.size)) {
+        if (taskRecovery && redirects.size < 4 && redirects.add(activeTask)) {
             recovery = Recovery("This lookup is unresolved. Do not repeat it or infer absence. " +
                 "Open tasks: $unfinished. Distinct observations: " + evidence.size +
-                ". Use a new scoped search, Read a known file or move to an independent task with TodoWrite. " +
-                "If neither is useful, summarize verified findings and identify missing evidence. Do not replay changes.")
+                ". Prefer Read at a known match, including partial results, or use a new scoped search. " +
+                "Move to an independent task with TodoWrite if possible. Otherwise summarize verified findings " +
+                "and ask one focused question in the user's language. Do not replay changes.", lookup = true)
             return listOf(blocked.first())
         }
+        if (taskRecovery) return listOf(lookupStop())
         return listOf(Message.Assistant(
             "Incomplete: repeated searches made no progress. Some tasks may remain unfinished. " +
                 "Confirmed file changes: ${confirmedChanges()}. Do not replay changes.",

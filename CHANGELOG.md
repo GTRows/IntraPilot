@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep Agent discovery moving after new matches, newly ruled-out scopes and reads of different files or ranges. If the interactive agent repeats a blocked search, give it one turn without search to follow existing leads, move to independent work or ask a focused question.
+
 - Support workflow v3 Context 06 with separate consent for persistent local Java evidence, scoped Build hints, change detection and cleanup.
 
 - Leave slash command parameters blank to skip them in Agent and Chat. Cancel still preserves the original draft.
