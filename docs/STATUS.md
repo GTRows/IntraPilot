@@ -1,5 +1,13 @@
 # Project status
 
+## 0.8.0 assigned PR review candidate
+
+Local development only. [Setup and limits](PR_REVIEWS.md). No release or distribution. Managed inbox scope, matching credentials, trusted project, approved internal model and project opt-in are required. The server administrator must verify participant revision checks before enabling decisions.
+
+The Mac synthetic validation overlay used 174 matching inputs and the approved offline foundation. The local ZIP SHA-256 was c49799e5d45b32578a634beb4579fdae8578dab2737d1832133262475a8b0eff. All 717 tests passed with none skipped or aborted. Offline Plugin Verifier reported compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API usage remains.
+
+IntelliJ IDEA Ultimate 2026.3.2 on Mac opened the tab and finding editor. Checked disabled startup, drafts, dismissal and settings XML round-trip. An internal model ran two passes each on a synthetic count adjustment and a division by zero. Simulated Bitbucket assignment, summary, inline comment and decision transport produced zero preview writes, two automatic writes for the clean case and three for the defect. Duplicate and stale attempts produced no additional writes. These tests used the review engine and a fixture transport. They did not exercise an authenticated Bitbucket or Jira server, a deployed polling cycle, Windows UI, or independent process and network confinement. Both blockers remain.
+
 ## Composer file selection
 
 The direct file lookup regression at d8b7cfb6 was reproduced on the minimum IDE test platform. Inserting the item label removed the mention prefix and closed global search before the attachment callback. Identically named files also collapsed to one lookup entry. Final selections now consume the exact active token without inserting a label. File lookup identity includes the path.

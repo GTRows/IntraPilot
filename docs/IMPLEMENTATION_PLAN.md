@@ -32,6 +32,14 @@
 4. Symlinks/junctions, source instructions, and shell/run tools must not bypass tool boundaries.
 5. Delayed startup/update/background behavior and libraries must not send telemetry or project content.
 
+## 0.8.0 assigned reviews
+
+- [x] Bind opt-in discovery to project, approved Agent route, Bitbucket account and repository list.
+- [x] Reuse the review engine for assignment polling, corroboration, changed-line evidence, acceptance checks and local comparisons.
+- [x] Add preview, edited comment batches, separate confirmed votes and explicitly authorized automatic actions.
+- [x] Check synthetic pagination, reassignment, stale revisions, ambiguous delivery, missing scope, settings migration and changed coverage.
+- [ ] Validate the actual managed server versions, user mapping, revocation, Jira integration and deployment network controls before production use.
+
 ## 0.7.0 development sequence
 
 Target IntelliJ IDEA Ultimate 2026.3.2 (IU-263.9005.84) on Windows VDI. Retain the five supported platform lines. These work items refine the tool, context and validation tasks below. Each change keeps the existing trust, scope, hook, model and approval checks. No release exception is implied.

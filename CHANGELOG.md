@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.8.0 assigned PR reviews
+
+- Add a project PR Reviews tab, managed multi-repository reviewer discovery, local review history, revision-specific suppression and changed-hunk diff previews.
+- Add opt-in read-only review with confirmed publication and a separate full-auto mode for eligible Bitbucket comments and decisions. Keep manual review prompts independent.
+- Add optional linked Jira criteria, path exclusions, verified finding filters and scoped cross-repository Java caller hints.
+
 - Attach a file chosen from direct @ search just like a file chosen through the Files group. Preserve text on either side of the mention and keep files with identical names selectable by path.
 
 - Keep short goals, questions and pending items across Agent compaction. Retire active context when a Git branch or revision changes.

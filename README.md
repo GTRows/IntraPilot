@@ -4,6 +4,7 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+- In **PR Reviews**, choose **Settings** to review your assigned Bitbucket Data Center PRs every five minutes while the project is open. Start with **Auto-review, ask before publishing**. Use **Quick** for remote diffs without a local checkout. See [review permissions and limits](docs/PR_REVIEWS.md).
 - Edit shows the reason for a mismatch. When only indentation or verified Read labels differ, review the matched lines before applying. These adjusted edits always require a fresh approval.
 - Ask about your code in Chat and continue previous conversations.
 - Type @ followed by a filename or use the plus button and choose Files. Selecting a result adds it above the prompt. Check the path in the results when several files share a name.
@@ -148,7 +149,7 @@ For a relevant Build, the plugin checks the current permissions, project, branch
 - **Workspace** also offers a rule directory, source and token preview, permission checks without execution, and optional local memory per profile. Temporary sessions exclude memory. Commands accept named placeholders such as `{{module}}`. A skill with `manual-only: true` is available for explicit selection only.
 - **Tasks** imports Markdown, tracks requirements, test steps, exclusions and dependencies, and prepares handoff drafts. **Feedback** offers Git changes for Plan, diagnostic comparisons, Java rename and signature previews, filtered test statuses and selected console locations. Review drafts before sending. The timeline can compare turns and offers restoration only for supported snapshots. Recheck files after a conflict.
 - **Check model skills** sends synthetic requests only when clicked, using the configured internal model. Results describe the tested cases. They cannot authorize new tools, credentials or destinations.
-- Bitbucket review adds reading order, acceptance evidence, confidence filters, human attention markers and revision-specific local notes. A finding can seed a fix draft. Posting still requires explicit approval.
+- Bitbucket review adds reading order, acceptance evidence, confidence filters, human attention markers and revision-specific local notes. A finding can seed a fix draft. Manual review still asks before posting. Assigned PR reviews have separate project settings.
 
 ## License
 
