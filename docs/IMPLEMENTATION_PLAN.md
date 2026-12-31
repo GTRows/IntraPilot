@@ -43,6 +43,9 @@ Target IntelliJ IDEA Ultimate 2026.3.2 (IU-263.9005.84) on Windows VDI. Retain t
 
 The following list tracks behavior in the local test candidate. The checklists that follow also include licensed IDE and deployment acceptance. A checked implementation item does not close those checks.
 
+- [x] P0. Retain concise historical goals and questions through repeated compaction. Keep a bounded open task list. Reduce default read page sizes on slow storage, recover on fast reads and surface incomplete searches.
+- [x] P1. Invalidate active context on a Git repository change event. Check a real branch change in a second synthetic Git root.
+- [x] P2. Show a live task tree and selected child or command controls. Review one repository at a time, keep selected hunks without editing the source, and check the remaining undo baseline.
 - [x] P0. Invalidate suggestions when a known Git revision changes. Only follow one visible same-query source hit after a repeated lookup, with opt-in, live access checks and a registered Read tool. Keep mutation barriers.
 - [x] P0. Record peak lookups and stage times. Shorten pages when scans are slow. Use a cancellable IDE read for file classification. Exercise delayed reads and approval waits with two processors.
 - [x] P1. Resolve a unique indexed JS or JSP screen, literal HTTP route, Spring handler and Java calls. Check XML namespace and statement ID, simple predicate, matching property keys and profile override candidates. Show gaps and static coverage locally. Avoid unrelated configuration selectors.
@@ -66,6 +69,12 @@ The following list tracks behavior in the local test candidate. The checklists t
 - [ ] Record a repeatable synthetic multi-root task from a JavaScript call through a Java handler to SQL and configuration. Include decoy modules, excluded roots, partial scans, edits, cancellation and resume. Compare against dev7 on the same hardware and model. Track correct source locations, completion, elapsed time, redundant calls, human interventions and reported tokens. Mark missing usage as unknown.
 - [ ] Compare the same public synthetic tasks with available coding agents under equivalent permissions. Record model differences and unsupported features. Keep external agents out of the plugin.
 
+Run `python scripts/compare-synthetic-runs.py < runs.jsonl` on reviewed synthetic measurements. Each JSON line must contain the following fields. Supply only short experiment labels and counts. Never supply a prompt, an endpoint or a project path.
+
+- Identify the experiment with fixture, case, hardware, permissions, model, state and agent. Include the version in the agent label. Distinguish local deterministic results from model work. Compare agents only when all other labels match.
+- Set outcome to pass, fail, incomplete or unsupported after checking the expected evidence. Report elapsed_ms from submit to idle, calls, redundant, interventions, tokens and locations. Use null for unreported counts.
+- The report separates failures and unsupported runs. Only passed measurements contribute to medians. Inspect the reported sample counts before comparing results.
+
 #### First end-to-end acceptance case
 
 Ask the agent to trace a fictional order lookup from a screen to the backing query and explain which profile selects it. Do not supply paths or tool arguments. Use these isolated repositories in a single IDE project.
@@ -84,20 +93,20 @@ Run cold, warm, during indexing and after switching branches. Repeat each case w
 
 - [x] Suggest up to three visible unread locations from different files in this turn. Prefer resolved references and likely declarations, and retire positions covered by successful reads.
 - [ ] Exercise recovery across independent Git roots, closed tabs and live permission changes. A partial scan never proves absence.
-- [ ] Follow a permitted lead using the normal Read path when the task permits it. Recover from invalid arguments without guessing ambiguous paths. Change search strategy after an unproductive lookup. Preserve the original goal, confirmed edits and outstanding questions across compression and resume.
+- [x] Follow a permitted lead using the normal Read path when the task permits it. Recover from invalid arguments without guessing ambiguous paths. Change search strategy after an unproductive lookup. Preserve the original goal, confirmed edits and outstanding questions across compression and resume.
 - [ ] Measure concurrent read batches and serialize approval or mutation barriers. Profile settings reads, path checks, IDE indexing and model wait separately. Measure blocking read actions before migrating hot paths to cancellable reads. The dev7 verifier found 68 deprecated runReadAction usages. Tune page size and timeout against measured VDI progress. Keep cancellation prompt and permission revocation effective.
 
 ### P1. Project understanding and native IDE workflows
 
-- [ ] Extend existing web impact and Java reference searches across roots to configuration and SQL. Track evidence per edge, distinguish static hints from runtime proof and invalidate affected entries on edits, branch switches or changes to scope.
+- [x] Extend existing web impact and Java reference searches across roots to configuration and SQL. Track evidence per edge, distinguish static hints from runtime proof and invalidate affected entries on edits, branch switches or changes to scope.
 - [ ] Reuse verified findings within the authorized scope after restart. Compact duplicate observations while keeping unresolved dependencies and references. Test revocation, exclusions and stale source evidence.
 - [x] Audit Ultimate run and test configurations, delegated Maven profiles and multi-POM module selection. Add reviewed logpoints and bounded runtime diagnostics. Verify step, evaluation and cleanup on a synthetic debugger session.
 - [x] Evaluate native worktree settings, terminal blocks and SQL navigation. Record the optional-module boundary in STATUS.md. Avoid automatic copying of credentials or trust and keep query execution separate from source navigation.
 
 ### P2. Supervision and review
 
-- [ ] Unify parent and child tasks, background jobs, progress, approvals and cancellation in a live task tree. Show scan coverage and elapsed time, including indexing and model waits, in compact and expanded chat.
-- [ ] Review changes by repository, file and hunk. Require fresh diff checks before accept or revert. Test conflicting external edits, renames and binary changes.
+- [x] Unify parent and child tasks, background jobs, progress, approvals and cancellation in a live task tree. Show scan coverage and elapsed time, including indexing and model waits, in compact and expanded chat.
+- [x] Review changes by repository, file and hunk. Require fresh diff checks before accept or revert. Test conflicting external edits, renames and binary changes.
 - [ ] Verify narrow, wide and detached layouts in dark and light themes, keyboard navigation, first prompt latency and history load. Capture screenshots in a synthetic IDE. Keep Windows foreground testing subject to user availability.
 
 ### Candidate acceptance

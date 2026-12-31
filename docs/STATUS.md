@@ -1,5 +1,17 @@
 # Project status
 
+## 0.7.0 task and review candidate
+
+The test archive at f995bc75 had SHA-256 a0b6f7d597f512f4fad3f8a5367af852c16a66053f69e4a59e9d7da267ff6ee4. All 150 supplied inputs matched. The Mac suite passed 707 of 707 tests on the minimum SDK with two processors. The first run caught a long historical input being repeated after compaction. The corrected version keeps a short first line and a short recent question as historical context when space permits. The existing summary handles longer text. Up to four additional unfinished items fit in the search checkpoint. The delayed file and approval test held for 16 seconds. No VDI speed estimate follows from these results.
+
+On licensed Ultimate IU-263.9005.84, four separate synthetic requests to the approved internal model returned the correct initial context, a different module after restart, one exact line and the requested matching lines. Submit to idle took 5040, 1367, 1961 and 1921 ms respectively. Each value is a single observation. The initial task required no setup or persistent learning. A full IDE restart restored 40 of 41 roots and six preferences.
+
+The local trace, missing binding and restored binding used one tool per request and no model calls. They returned nine, seven and nine source references respectively. The initial and repeated local lookups took 175 and 21 ms. The XML changes preserved size and timestamp. Dark and light captures include three floating widths, the docked view and Task center. The keyboard checks cover focus traversal and the tree Enter binding.
+
+A separate IDE run changed the branch name in one of two synthetic Git repositories without a commit. The other branch remained unchanged. Active context expired, restoration with the stale approval failed and the excluded module stayed inaccessible. The native diff preview selected both repositories, neither, one and then a single hunk. The dialog was cancelled. Automated file tests checked partial acceptance, keeping all, external edits and undoing the remainder. Text review and the existing Shelf binary and rename paths have separate coverage.
+
+The same five Plugin Verifier targets below returned Compatible with experimental usage counts of 25, 25, 93, 91 and 91 in ascending platform order. No deprecated or removal findings were reported. The offline comparison script was exercised with all seven measurements. Equivalent external-agent data and a matching dev7 fixture remain unavailable. Windows foreground and VDI, a full branch and indexing matrix, independent network and process acceptance and distribution remain open.
+
 ## Project history and new tabs
 
 The local history build at 7370c080 uses 146 verified inputs. The offline suite passed 704 of 704 tests on each of macOS and Windows. The 18 focused Windows checks include a conversation competing with 120 matching filenames. Project paths scope Chat navigation, archives, clearing history, category catalogs and attachments. Labels from the shared legacy store migrate only with a known conversation. Empty legacy folders have no owner and are not copied into every project. Explicit trusted-project title search remains separate.

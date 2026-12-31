@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep short goals, questions and pending items across Agent compaction. Retire active context when a Git branch or revision changes.
+- Reduce default page sizes on slow reads. Show incomplete scans, hit counts and index waits in progress details.
+- Group child tasks, commands, queue and approval status in Task center. Keep or undo selected changes by repository, file or text hunk after rechecking the preview.
+
 - Scope Chat history, archives, navigation, history attachments and category lists to the current project. Keep existing labels with their conversations.
 - Keep a matching project conversation visible when file results fill the search popup.
 - Show new Agent tabs in Previous Chats before the first message. Keep open empty Chat tabs visible in Chat History and omit closed empty tabs.
