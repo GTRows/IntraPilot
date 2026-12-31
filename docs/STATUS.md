@@ -1,5 +1,11 @@
 # Project status
 
+## 0.7.0 baseline on IntelliJ IDEA Ultimate 2026.3.2
+
+The published dev7 ZIP at commit 29ab72cc passed offline Plugin Verifier 1.411 against IU-263.9005.84. The vendor archive checksum and published plugin digest were checked. The verifier found 28 usages scheduled for removal, 130 deprecated, 23 experimental and 10 internal API usages. All 10 internal references involve ShelvedBinaryFile. This verifies compatibility of dev7 only. It does not establish desktop or production acceptance.
+
+Existing tools cover scoped search, usages, run configurations, breakpoints, evaluation, debugger controls, worktrees and Shelf. Dedicated logpoints, native terminal block navigation, delegated Maven profile coverage and SQL object navigation are gaps to investigate. No integration with Air or external agents was enabled. See the [0.7.0 development sequence](IMPLEMENTATION_PLAN.md#070-development-sequence) and the [IDE fixes for this build](https://youtrack.jetbrains.com/articles/IDEA-A-2100662798).
+
 ## Workflow v3 and Context 06 development
 
 Context 06 validates the profile and nine command headers, adds separate approval for local source evidence and rechecks scoped declarations on later Builds. Older context versions keep their existing permissions. Evidence can describe supported Java and Spring declarations. It supplies no runtime or user attestation and cannot promote a catalog decision.
