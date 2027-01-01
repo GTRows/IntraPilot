@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.12.0 development
+
+- Extract targets from the expanded composer text when a multi-line paste is displayed as a placeholder. Keep attached site excerpts outside target selection.
+- Preserve up to 64 submitted Agent tree links and process them in groups of eight under the original request approval. Retain separate permission for title resolution.
+- Continue native paginated traversal across slices, reporting root counts, page versions, relationships, text ranges and gaps.
+- Send small scans inline. Analyze larger sections with the selected internal model and expose numbered source sections for same-turn inspection without persisting the raw evidence cache.
+- Support explicit `resume confluence` for pending numeric roots in an indexed project. Keep temporary sessions in memory and recheck access on resume.
+
 ## [0.11.0] - 2027-01-01 (GitHub pre-release)
 
 - Configure project Research beside the shared Confluence connection. Confirm token-based local roots without maintaining individual page lists. Preserve explicit managed restrictions and existing single-scope records.

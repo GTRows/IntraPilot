@@ -4,6 +4,10 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+## 0.12.0 development
+
+In Agent, paste up to 64 approved Confluence root links in a single message with Research and **Include children and descendants** enabled. The IDE processes groups of eight, continues through paged child listings and reports each root separately. Keep the optional project index enabled to recover interrupted numeric roots by sending `resume confluence` in a regular session. See [tree limits and evidence handling](docs/CONFLUENCE.md). The 0.11.0 download below still uses eight links and manual continuation.
+
 ## 0.11.0 GitHub preview
 
 [Download the unsigned 0.11.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.11.0-252.27397.103/IntraPilot-0.11.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In **Settings > Plugins**, open the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart IntelliJ IDEA.
