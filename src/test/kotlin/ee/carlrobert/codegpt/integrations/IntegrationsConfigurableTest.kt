@@ -18,10 +18,10 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         val settings = service<IntegrationSettings>()
         val original = IntegrationProvider.entries.associateWith(settings::connection)
         settings.save(IntegrationProvider.entries.associateWith { IntegrationConnection() })
-        val configurable = IntegrationsConfigurable()
+        val configurable = IntegrationsConfigurable(project)
         try {
             val tabs = configurable.createComponent() as JTabbedPane
-            assertEquals(listOf("Bitbucket", "Confluence", "GitHub", "GitLab"),
+            assertEquals(listOf("Bitbucket", "Confluence", "GitHub", "GitLab", "Other"),
                 (0 until tabs.tabCount).map(tabs::getTitleAt))
             assertFalse(IntegrationContextAction().enabled)
             for (index in 0 until tabs.tabCount) {
@@ -58,7 +58,7 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         val settings = service<IntegrationSettings>()
         val original = settings.state
         val providers = listOf(IntegrationProvider.BITBUCKET, IntegrationProvider.CONFLUENCE)
-        val configurable = IntegrationsConfigurable()
+        val configurable = IntegrationsConfigurable(project)
         val secret = java.util.UUID.randomUUID().toString()
         check(providers.all { CredentialsStore.bindingId(it.credentialKey) == null })
         try {
@@ -105,10 +105,83 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         }
     }
 
+    fun testResearchAndTokenApplyTogetherWithNoManagedList() {
+        val settings = service<IntegrationSettings>()
+        val wiki = service<WikiLibrary>()
+        val original = settings.state
+        val previous = wiki.state
+        val provider = IntegrationProvider.CONFLUENCE
+        val form = IntegrationsConfigurable(project)
+        check(CredentialsStore.bindingId(provider.credentialKey) == null)
+        try {
+            settings.loadState(IntegrationSettingsState())
+            wiki.loadState(WikiLibrary.Data())
+            val tabs = form.createComponent() as JTabbedPane
+            val ui = UIUtil.uiTraverser(tabs.getComponentAt(1))
+            ui.filter(JBTextField::class.java).toList().first().text = "https://docs.invalid/wiki"
+            ui.filter(JPasswordField::class.java).toList().single().text = java.util.UUID.randomUUID().toString()
+            val boxes = ui.filter(JCheckBox::class.java).toList()
+            boxes.single { it.text == "Enable Confluence" }.isSelected = true
+            boxes.single { it.text.startsWith("Research approved") }.isSelected = true
+            com.intellij.openapi.ui.TestDialogManager.setTestDialog({ com.intellij.openapi.ui.Messages.OK },testRootDisposable)
+            form.apply()
+            assertFalse(form.isModified)
+            val o = wikiOptions(project)
+            assertTrue(o.enabled && !o.tree && !o.review)
+            assertEquals(o.binding,wikiBinding(project,o).digest)
+            assertTrue(wikiBinding(project,o).grants.single().local)
+            boxes.single { it.text.startsWith("Include children") }.isSelected = true
+            form.apply()
+            assertTrue(wikiOptions(project).tree)
+        } finally {
+            form.disposeUIResources()
+            CredentialsStore.setCredential(provider.credentialKey,null)
+            settings.loadState(original)
+            wiki.loadState(previous)
+        }
+    }
+
+    fun testCustomSiteFromSettingsThroughApprovalAndSyntheticPreview() {
+        val form = IntegrationsConfigurable(project)
+        val store = project.service<ReadSites>()
+        val library = service<SiteLibrary>()
+        val original = library.state
+        try {
+            library.loadState(SiteLibrary.Data())
+            val tabs = form.createComponent() as JTabbedPane
+            val ui = UIUtil.uiTraverser(tabs.getComponentAt(4))
+            ui.filter(JButton::class.java).single { it.text == "Add site" }.doClick()
+            val base = "https://docs.invalid/approved"
+            ui.filter(JBTextField::class.java).first { it.isEditable }.text = base
+            form.apply()
+            val saved = store.sites().single()
+            var calls = 0
+            val resolve = { host: String ->
+                calls++
+                assertEquals("docs.invalid",host)
+                listOf(java.net.InetAddress.getByAddress(byteArrayOf(11,22,33,4)))
+            }
+            assertTrue(runCatching { store.grant(saved,guard = {},resolve = resolve) }.isFailure)
+            assertEquals(0,calls)
+            store.approve(saved,"")
+            val grant = store.grant(saved,guard = {},resolve = resolve)
+            assertEquals(1,calls)
+            assertEquals("$base/guide",grant.site.target("$base/guide").toString())
+            assertTrue(IntegrationReader.siteExcerpt(saved,"<p>Example</p>".toByteArray(),"").contains("Example"))
+            assertEquals(grant,store.grant(saved,grant,{},resolve))
+            store.save(emptyList())
+            assertTrue(runCatching { store.grant(saved,grant,{},resolve) }.isFailure)
+            assertEquals(1,calls)
+        } finally {
+            form.disposeUIResources()
+            library.loadState(original)
+        }
+    }
+
     fun testReviewPermissionsAreSeparatePersistedAndNeverOfferedForConfluence() {
         val settings = service<IntegrationSettings>()
         val previous = settings.state
-        val configurable = IntegrationsConfigurable()
+        val configurable = IntegrationsConfigurable(project)
         val provider = IntegrationProvider.BITBUCKET
         try {
             settings.loadState(IntegrationSettingsState())
@@ -146,7 +219,7 @@ class IntegrationsConfigurableTest : BasePlatformTestCase() {
         val settings = service<IntegrationSettings>()
         val provider = IntegrationProvider.CONFLUENCE
         val original = settings.connection(provider)
-        val configurable = IntegrationsConfigurable()
+        val configurable = IntegrationsConfigurable(project)
         try {
             settings.save(mapOf(provider to IntegrationConnection(true, "https://fixture.internal.example", "DOCS")))
             val tabs = configurable.createComponent() as JTabbedPane

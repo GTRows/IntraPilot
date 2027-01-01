@@ -1,34 +1,55 @@
 package ee.carlrobert.codegpt.integrations
 
 import com.intellij.openapi.components.*
-import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.JBCheckBox
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.FormBuilder
 import javax.swing.*
 
-internal class WikiScopeProblem : IllegalStateException()
+internal class WikiScopeProblem(val reason: String = "Check the selected spaces, page access and project approval.") : IllegalStateException(reason)
 
 internal data class WikiBinding(val connection: IntegrationConnection, val grants: List<ApprovedIntegration>, val digest: String) {
-    val summary get() = grants.first().base.toASCIIString() + " / " + grants.joinToString { it.scope } +
+    val summary get() = grants.first().base.toASCIIString() + " / " + if (grants.first().local)
+        "Token access, restricted by space filters and project permissions. Only submitted roots and verified descendants."
+        else grants.joinToString { it.scope } +
         " (" + grants.sumOf { it.pageIds.size } + " pages, " + grants.sumOf { it.treeRootIds.size } + " subtree roots)"
 }
 
-internal fun wikiBinding(project: Project, options: WikiOptions): WikiBinding = try {
-    val connection = service<IntegrationSettings>().connection(IntegrationProvider.CONFLUENCE)
-    require(connection.enabled && connection.readResource)
-    val grants = IntegrationPolicy.wiki(connection)
-    grants.forEach(options::verify)
+internal fun wikiBinding(project: Project, options: WikiOptions): WikiBinding {
+    val settings = service<IntegrationSettings>()
+    val provider = IntegrationProvider.CONFLUENCE
+    val connection = settings.connection(provider)
+    return researchBinding(project.locationHash, options, connection, settings.localBinding(provider, connection))
+}
+
+internal fun researchBinding(key: String, options: WikiOptions, connection: IntegrationConnection, token: String?): WikiBinding {
+    if (!connection.enabled) throw WikiScopeProblem("Enable Confluence before enabling Research.")
+    if (!connection.readResource) throw WikiScopeProblem("Enable Read pages for Confluence Research.")
+    if (options.vision && !options.files) throw WikiScopeProblem("Enable attachment reading to use image evidence.")
+    if (options.background && !options.index) throw WikiScopeProblem("Enable the project index before background refresh.")
+    if (connection.scope.isNotEmpty() && !connection.filters.accepts(connection.scope))
+        throw WikiScopeProblem("The space key is excluded by the space filters.")
+    val grants = try {
+        IntegrationPolicy.research(connection, token)
+    } catch (cancelled: java.util.concurrent.CancellationException) {
+        throw cancelled
+    } catch (_: IntegrationIssue) {
+        throw WikiScopeProblem("Save a Confluence token for this server, or enter one now.")
+    } catch (_: Exception) {
+        throw WikiScopeProblem("Cannot verify the integration policy. Check the server, space filters, managed RESEARCH grant, page IDs and matching credentials.")
+    }
     val grant = grants.first()
-    WikiBinding(connection, grants, fingerprint(listOf(project.locationHash, connection, grant.digest,
+    for (entry in grants) {
+        val missing = options.features() - entry.research
+        if (missing.isNotEmpty()) throw WikiScopeProblem("Disable " + missing.joinToString() +
+            " or ask the administrator to grant these features for the selected spaces.")
+        options.verify(entry)
+    }
+    val snapshot = connection.bindingSnapshot()
+    return WikiBinding(connection, grants, fingerprint(listOf(key, snapshot, grant.digest,
         grant.credentialVersion, options.features().sortedBy { it.name }).joinToString("\n")))
-} catch (cancelled: java.util.concurrent.CancellationException) {
-    throw cancelled
-} catch (_: Exception) {
-    throw WikiScopeProblem()
 }
 
 @Service
@@ -69,7 +90,7 @@ internal class WikiLibrary : SimplePersistentStateComponent<WikiLibrary.Data>(Da
     }
 }
 
-class WikiConfigurable(private val project: Project) : Configurable {
+internal class WikiConfigurable(private val project: Project) {
     private val library get() = service<WikiLibrary>()
     private val key get() = project.locationHash
     private val enabled = JBCheckBox("Research approved Confluence pages in Agent")
@@ -82,15 +103,13 @@ class WikiConfigurable(private val project: Project) : Configurable {
     private val review = JBCheckBox("Include Confluence evidence in assigned Bitbucket reviews")
     private val status = JLabel()
 
-    override fun getDisplayName() = "Confluence Research"
-
-    override fun createComponent(): JComponent {
+    fun createComponent(): JComponent {
         reset()
         val panel = FormBuilder.createFormBuilder()
-            .addComponent(JLabel("Enable Read in Internal Integrations. Leave Space key blank for approved spaces."))
+            .addComponent(JLabel("Research for this project. Leave Space key blank for all permitted spaces."))
             .addComponent(enabled).addComponent(tree).addComponent(links).addComponent(files).addComponent(vision)
             .addComponent(JLabel("Paste up to 8 roots in Agent. Enable Search pages for title links."))
-            .addComponent(JLabel("Managed subtree scans skip references and files. Resend the roots to continue."))
+            .addComponent(JLabel("Token access supports pages, descendants and index. Other features need a managed grant."))
             .addSeparator().addComponent(index).addComponent(background).addComponent(status)
             .addComponent(JButton("Forget index and tree progress").apply { addActionListener {
                 library.clear(key)
@@ -101,7 +120,7 @@ class WikiConfigurable(private val project: Project) : Configurable {
             .addComponent(JLabel("After changing review access, confirm the PR Reviewer settings again."))
             .addComponentFillVertically(JPanel(), 0).panel
         panel.border = com.intellij.util.ui.JBUI.Borders.empty(10)
-        return JBScrollPane(panel)
+        return panel
     }
 
     private fun updateStatus() {
@@ -111,7 +130,7 @@ class WikiConfigurable(private val project: Project) : Configurable {
         status.toolTipText = progress.takeIf { it.isNotBlank() }
     }
 
-    override fun reset() {
+    fun reset() {
         val o = library.get(key)
         enabled.isSelected = o.enabled
         tree.isSelected = o.tree
@@ -127,22 +146,35 @@ class WikiConfigurable(private val project: Project) : Configurable {
     private fun value() = WikiOptions(enabled.isSelected,tree.isSelected,links.isSelected,files.isSelected,
         vision.isSelected,index.isSelected,background.isSelected,review.isSelected)
 
-    override fun isModified() = library.get(key).copy(binding = "") != value()
+    fun isModified() = library.get(key).copy(binding = "") != value()
 
-    override fun apply() {
+    fun prepare(connection: IntegrationConnection, token: String?): (String?) -> Unit {
         val o = value()
+        fun resolveBinding(id: String?) = try { researchBinding(key, o, connection, id) }
+            catch (error: WikiScopeProblem) { throw ConfigurationException(error.reason) }
         if (o.enabled) {
-            val binding = try { wikiBinding(project,o) } catch (_: Exception) {
-                throw ConfigurationException("Check Read, managed page IDs, tree roots and grants for each selected space. Check credential and address consistency. Images require attachments. Refresh requires indexing.")
-            }
+            val binding = resolveBinding(token)
+            if (!binding.grants.first().local && binding.grants.first().credentialVersion != token)
+                throw ConfigurationException("Disable Research while changing the managed token. Save, have its new binding approved, then enable Research.")
             val details = binding.summary + "\n" + o.features().joinToString() +
                 "\nResearch may send excerpts to the selected internal model. The local index keeps IDs, versions, hashed keywords and traversal progress, without bodies." +
                 if (o.vision) "\nImage evidence will be sent to the selected vision model." else ""
             if (Messages.showOkCancelDialog(project, details, "Enable Confluence Research", "Enable", "Cancel",
                     Messages.getWarningIcon()) != Messages.OK) throw ConfigurationException("Settings unchanged.")
-            o.binding = binding.digest
+            return { id ->
+                val final = resolveBinding(id)
+                if (binding.grants.first().digest != final.grants.first().digest ||
+                    final.grants.first().credentialVersion != id)
+                    throw ConfigurationException("Confluence token or policy changed. Confirm the matching credential binding.")
+                o.binding = final.digest
+                save(o)
+            }
         }
-        library.save(key,o)
+        return { save(o) }
+    }
+
+    private fun save(options: WikiOptions) {
+        library.save(key,options)
         project.service<WikiService>().restart()
         updateStatus()
     }

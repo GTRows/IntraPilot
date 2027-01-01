@@ -87,6 +87,92 @@ class WikiTreeTest {
         }
     }
 
+    @Test fun localTokenUsesSubmittedRootsAndPinsTheirCanonicalSpaces() = runBlocking {
+        val local = IntegrationPolicy.research(connection, "opaque").single()
+        assertTrue(local.local && local.pageIds.isEmpty() && local.treeRootIds.isEmpty())
+        val report = engine(grants = listOf(local)).explore(listOf(link("1"),link("8"),link("1")))
+        assertFalse(report.render(),report.partial)
+        assertEquals(setOf("1","2","3","8","7"),attempts.toSet())
+        attempts.clear()
+        children["1"] = listOf("8")
+        parents["8"] = listOf("1")
+        assertTrue(engine(grants = listOf(local)).explore(listOf(link("1"))).partial)
+        assertEquals(listOf("1"),attempts)
+    }
+
+    @Test fun localReadFiltersBeforeBodyAndPreservesLegacyGrant() = runBlocking {
+        val options = WikiOptions(enabled = true)
+        val filtered = connection.copy(filters = ScopeFilters("DOC,OPS","OPS"))
+        val binding = researchBinding("project",options,filtered,"opaque")
+        val local = binding.grants.single()
+        val plan = IntegrationReader.plan(local,"8")
+        val requests = mutableListOf<String>()
+        assertTrue(runCatching {
+            IntegrationReader.execute(local,plan) {
+                requests.add(it.uri.query)
+                mapper.writeValueAsBytes(node("8"))
+            }
+        }.isFailure)
+        assertEquals(listOf("expand=space"),requests)
+        assertEquals(listOf("DOC"),IntegrationPolicy.wiki(filtered,policy.toByteArray()).map { it.scope })
+        assertFalse(connection.bindingSnapshot().contains("filters"))
+        assertNotEquals(connection.bindingSnapshot(),filtered.bindingSnapshot())
+        assertNotEquals(binding.digest,researchBinding("project",options,filtered,"other").digest)
+        assertTrue(runCatching { researchBinding("project",options,filtered,null) }.isFailure)
+        assertTrue(runCatching { researchBinding("project",options.copy(review=true),filtered,"opaque") }.isFailure)
+    }
+
+    @Test fun managedPresenceOrMalformedPolicyCannotEnableLocalSiteAccess() {
+        fun missing(): Nothing = throw ee.carlrobert.codegpt.agent.clients.MissingConnectionApprovalFile()
+        assertNull(SitePolicy.managed { missing() })
+        for (marker in listOf("approved-integrations.json","approved-connections.json","require-managed-sites")) {
+            assertThrows(Exception::class.java) { SitePolicy.managed { if (it == marker) byteArrayOf() else missing() } }
+        }
+        assertThrows(Exception::class.java) { SitePolicy.managed { error("unreadable") } }
+        val site = CustomSite(java.util.UUID.randomUUID().toString(),"https://docs.invalid")
+        val addr = java.net.InetAddress.getByAddress(byteArrayOf(11,22,33,5))
+        assertTrue(SitePolicy.local(site,"") { listOf(addr) }.local)
+        assertThrows(Exception::class.java) {
+            SitePolicy.local(site,"") { listOf(addr,java.net.InetAddress.getLoopbackAddress()) }
+        }
+        for (restricted in listOf(byteArrayOf(-58,18,0,8),byteArrayOf(-64,0,2,5),byteArrayOf(100,70,1,2))) {
+            assertThrows(Exception::class.java) {
+                SitePolicy.local(site,"") { listOf(addr,java.net.InetAddress.getByAddress(restricted)) }
+            }
+        }
+        val library = SiteLibrary()
+        library.save("project",listOf(site))
+        library.approve("project",site,"")
+        assertTrue(library.approved("project",site,""))
+        assertFalse(library.approved("copy",site,""))
+        assertFalse(library.approved("project",site.copy(allow = "/help"),""))
+        assertFalse(library.approved("project",site,"changed"))
+        library.save("project",emptyList())
+        assertFalse(library.approved("project",site,""))
+    }
+
+    @Test fun approvedGetUsesOnlyCanonicalPathsAndIsolatedBindings() {
+        val id = java.util.UUID.randomUUID().toString()
+        val baseUrl = "https://api.figma.com/v1/files"
+        val site = CustomSite(id,baseUrl,SiteAuth.FIGMA,"/A1,/B2","/B2","Explain")
+        val bytes = """{"version":1,"sites":[{"baseUrl":"$baseUrl","auth":"FIGMA","binding":"$id","addresses":["192.0.2.5"]}]}""".toByteArray()
+        val grant = SiteGrant.parse(site,bytes)
+        assertEquals(1,grant.resolve("api.figma.com").size)
+        assertNotEquals(site.key("first"),site.key("second"))
+        assertEquals(site.base + "/A1",site.target("https://www.figma.com/design/A1/Example?node-id=123").toString())
+        for (bad in listOf("/B2","/A1/..","/A1?prompt=bad","/A1%2f","/A1#fragment","/A1//x","/A11"))
+            assertThrows(Exception::class.java) { site.target(site.base + bad) }
+        assertThrows(Exception::class.java) { grant.resolve("other.invalid") }
+        assertThrows(Exception::class.java) { SiteGrant.parse(site,byteArrayOf()) }
+        assertThrows(Exception::class.java) { site.target("https://www.figma.com.example/design/A1/Title") }
+        val secret = "synthetic-marker"
+        for (body in listOf("x".repeat(11996) + secret,"""{"name":"synthetic\u002dmarker"}"""))
+            assertThrows(Exception::class.java) { IntegrationReader.siteExcerpt(site,body.toByteArray(),secret) }
+        val result = IntegrationReader.siteExcerpt(site,("\uFEFF" + """{"token":"hidden","name":"Example"}""").toByteArray(),secret)
+        assertFalse("hidden" in result)
+        assertTrue("Example" in result)
+    }
+
     @Test fun canonicalMultiSpaceAndOverlappingRoots() = runBlocking {
         val urls = "$base/display/DOC/Page+1#part $base/spaces/OPS/pages/8/Title " +
             "$base/pages/viewpage.action?pageId=2 https://other.invalid/wiki/display/DOC/Page+1"

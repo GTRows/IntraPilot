@@ -22,6 +22,22 @@ internal enum class IntegrationProvider(val label: String, val scopeExample: Str
     override fun toString(): String = label
 }
 
+internal data class ScopeFilters(val allow: String = "", val deny: String = "") {
+    private fun keys(value: String) = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    fun validate(provider: IntegrationProvider) {
+        for (value in listOf(allow, deny)) {
+            require(value.length <= 8192)
+            keys(value).forEach { IntegrationPolicy.validateScope(provider, it) }
+            require(value.isBlank() || keys(value).isNotEmpty())
+        }
+    }
+
+    fun accepts(key: String): Boolean {
+        val allowed = keys(allow)
+        return keys(deny).none { it.equals(key, true) } && (allowed.isEmpty() || key in allowed)
+    }
+}
+
 internal data class IntegrationConnection(
     val enabled: Boolean = false,
     val baseUrl: String = "",
@@ -31,8 +47,12 @@ internal data class IntegrationConnection(
     val readDiff: Boolean = true,
     val searchRepositories: Boolean = false,
     val askCreate: Boolean = true,
-    val askComment: Boolean = true
+    val askComment: Boolean = true,
+    val filters: ScopeFilters = ScopeFilters()
 ) {
+    fun bindingSnapshot(): String = if (filters == ScopeFilters())
+        toString().removeSuffix(", filters=ScopeFilters(allow=, deny=))") + ")" else toString()
+
     fun allowsRead(provider: IntegrationProvider, search: Boolean): Boolean =
         enabled && when {
             search -> provider == IntegrationProvider.CONFLUENCE && searchSpace
@@ -67,13 +87,17 @@ internal class IntegrationConnectionState : BaseState() {
     var searchRepositories by property(false)
     var askCreate by property(true)
     var askComment by property(true)
+    var allow by string()
+    var deny by string()
     var tokenOrigin by string()
     var tokenBinding by string()
 
     fun snapshot() = IntegrationConnection(enabled, baseUrl.orEmpty(), scope.orEmpty(), readResource, searchSpace,
-        diffEnabled?.toBooleanStrictOrNull() ?: readResource, searchRepositories, askCreate, askComment)
+        diffEnabled?.toBooleanStrictOrNull() ?: readResource, searchRepositories, askCreate, askComment, ScopeFilters(allow.orEmpty(), deny.orEmpty()))
 
     fun set(connection: IntegrationConnection) {
+        allow = connection.filters.allow
+        deny = connection.filters.deny
         enabled = connection.enabled
         baseUrl = connection.baseUrl.takeIf(String::isNotEmpty)
         scope = connection.scope.takeIf(String::isNotEmpty)

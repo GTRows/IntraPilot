@@ -25,7 +25,7 @@ internal data class ReviewDraft(
     fun plan(provider: IntegrationProvider, connection: IntegrationConnection, repositories: List<ReviewTarget>): ReviewPlan {
         require(connection.allowsReview(provider, action))
         val base = IntegrationPolicy.parseBase(connection.baseUrl)
-        val candidates = repositories.filter { repository.isEmpty() || repository == it.repository }
+        val candidates = repositories.filter { connection.filters.accepts(it.repository) && (repository.isEmpty() || repository == it.repository) }
         val scope = connection.scope.ifEmpty {
             require(provider == BITBUCKET)
             requireNotNull(candidates.map { it.repository }.distinct().singleOrNull()) {

@@ -82,14 +82,16 @@ internal class WikiService(private val project: Project, private val scope: Coro
             return run(o, model, temporary = temporary, treeLinks = links).render()
         }
         return IntegrationReader.previewLinks(links) { link ->
-            val grant = binding.grants.singleOrNull {
+            val grant = binding.grants.mapNotNull { original ->
+                runCatching { IntegrationReader.resolveTarget(original, link.url, null) }.getOrNull()
+            }.singleOrNull {
                 IntegrationReader.wikiTitle(it.base, it.scope, link.url) != null ||
-                    runCatching { IntegrationReader.linkId(it.provider, it.base, it.scope, false, link.url) }.getOrNull() in it.pageIds
+                    runCatching { IntegrationReader.linkId(it.provider, it.base, it.scope, it.local, link.url) }.getOrNull()?.let(it::permitsPage) == true
             } ?: return@previewLinks "PARTIAL: root not approved. Check space and pageIds."
             val title = IntegrationReader.wikiTitle(grant.base, grant.scope, link.url)
             if (title != null) run(o, model, temporary = temporary, titles = listOf(title), space = grant.scope).render()
             else {
-                val id = IntegrationReader.linkId(grant.provider, grant.base, grant.scope, false, link.url)
+                val id = IntegrationReader.linkId(grant.provider, grant.base, grant.scope, grant.local, link.url)
                 run(o, model, listOf(id), temporary = temporary, space = grant.scope).render()
             }
         }
@@ -101,6 +103,7 @@ internal class WikiService(private val project: Project, private val scope: Coro
             return IntegrationReader.search(provider,connection,query,repository)
         require(service<IntegrationSettings>().connection(provider) == connection && connection.searchSpace)
         val grants = wikiBinding(project, o).grants
+        if (grants.first().local) return IntegrationReader.search(provider,connection,query,repository)
         val reports = grants.take(4).map { run(o, model, query = query, temporary = temporary, space = it.scope) }
         val warnings = reports.flatMap { it.warnings }.toMutableSet()
         if (grants.size > 4) warnings.add("space limit. Narrow the space filter")
@@ -145,8 +148,13 @@ internal class WikiService(private val project: Project, private val scope: Coro
         val revision = library.revision(key)
         val binding = wikiBinding(project,options)
         val connection = binding.connection
-        val selected = binding.grants.filter { grant -> (space.isEmpty() || grant.scope == space) &&
-            (ids.isEmpty() || ids.any { it in grant.pageIds }) }
+        val selected = binding.grants.map { grant ->
+            if (grant.local && space.isNotEmpty() && grant.scope.isEmpty()) {
+                require(grant.filters.accepts(IntegrationPolicy.validateScope(grant.provider, space)))
+                grant.copy(scope = space)
+            } else grant
+        }.filter { grant -> (space.isEmpty() || grant.scope == space) &&
+            (ids.isEmpty() || ids.any(grant::permitsPage)) }
         if (treeLinks.isEmpty() && selected.size != 1) throw WikiScopeProblem()
         val grant = selected.first()
         val lookupTitles = titles.isNotEmpty() || treeLinks.any { it.url.contains("/display/") }
@@ -221,7 +229,7 @@ internal class WikiService(private val project: Project, private val scope: Coro
                 if (report.partial) " Check the Agent report for gaps." else ""
             if (!background && !temporary) {
                 if (sources.size + report.pages.size > 256) sources.clear()
-                report.pages.filter { page -> selected.any { page.id in it.pageIds } }
+                report.pages.filter { page -> selected.any { it.permitsPage(page.id) } }
                     .forEach { sources[it.url] = binding.digest }
             }
             return report

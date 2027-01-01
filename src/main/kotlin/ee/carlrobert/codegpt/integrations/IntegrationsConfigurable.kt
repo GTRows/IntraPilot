@@ -26,7 +26,9 @@ import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JPanel
 
-class IntegrationsConfigurable : Configurable {
+class IntegrationsConfigurable(private val project: com.intellij.openapi.project.Project) : Configurable {
+    private val research = WikiConfigurable(project)
+    private val sites = SiteEditor(project)
     private var fields: Map<IntegrationProvider, ConnectionFields> = emptyMap()
     private val settings: IntegrationSettings get() = service()
 
@@ -36,14 +38,35 @@ class IntegrationsConfigurable : Configurable {
         fields = IntegrationProvider.entries.associateWith { ConnectionFields(it) }
         reset()
         return JBTabbedPane().apply {
-            fields.forEach { (provider, form) -> addTab(provider.label, form.panel()) }
+            fields.forEach { (provider, form) ->
+                val panel = if (provider == IntegrationProvider.CONFLUENCE) FormBuilder.createFormBuilder()
+                    .addComponent(form.panel()).addSeparator().addComponent(research.createComponent()).panel
+                else form.panel()
+                addTab(provider.label, com.intellij.ui.components.JBScrollPane(panel))
+            }
+            addTab("Other", sites.panel)
         }
     }
 
-    override fun isModified() = fields.values.any { it.modified() }
+    override fun isModified() = sites.modified() || research.isModified() || fields.values.any { it.modified() }
 
     override fun apply() {
+        sites.validate()
         val connections = fields.mapValues { (_, form) -> form.validated() }
+        val provider = IntegrationProvider.CONFLUENCE
+        val wiki = fields.getValue(provider)
+        val current = connections.getValue(provider)
+        val old = settings.connection(provider)
+        val token = when {
+            wiki.removeToken.isSelected -> null
+            wiki.newToken().isNotEmpty() -> "pending"
+            current.baseUrl == old.baseUrl -> settings.localBinding(provider, old)
+            else -> null
+        }
+        if (token != null && token != "pending" && (research.isModified() || wiki.modified()) &&
+            !wiki.removeToken.isSelected && CredentialsStore.bindingId(provider.credentialKey) != token)
+            throw ConfigurationException("The saved Confluence token is unavailable. Enter the token again.")
+        val saveResearch = if (research.isModified() || wiki.modified()) research.prepare(current, token) else null
         val bindings = mutableMapOf<IntegrationProvider, String?>()
         fields.forEach { (provider, form) ->
             val value = form.newToken()
@@ -52,15 +75,20 @@ class IntegrationsConfigurable : Configurable {
                 bindings[provider] = if (value.isEmpty()) null else CredentialsStore.bindingId(provider.credentialKey)
             }
         }
+        saveResearch?.invoke(bindings.getOrDefault(provider, token))
         settings.save(connections, bindings)
+        sites.save()
         reset()
     }
 
     override fun reset() {
+        sites.reset()
+        research.reset()
         fields.forEach { (provider, form) -> form.reset(settings.connection(provider)) }
     }
 
     override fun disposeUIResources() {
+        sites.dispose()
         fields.values.forEach { it.dispose() }
         fields = emptyMap()
     }
@@ -69,6 +97,8 @@ class IntegrationsConfigurable : Configurable {
         private val enabled = JCheckBox(CodeGPTBundle.get("ui.integration.enable", provider.label))
         private val baseUrl = JBTextField(32)
         private val scope = JBTextField(32)
+        private val allow = JBTextField(32)
+        private val deny = JBTextField(32)
         private val readResource = JCheckBox(when (provider) {
             IntegrationProvider.BITBUCKET, IntegrationProvider.GITHUB -> CodeGPTBundle.get("ui.integration.readPullRequests")
             IntegrationProvider.CONFLUENCE -> CodeGPTBundle.get("ui.integration.readPages")
@@ -93,7 +123,7 @@ class IntegrationsConfigurable : Configurable {
             listOf(enabled, readResource, searchSpace, readDiff, searchRepositories, askCreate, askComment, removeToken).forEach {
                 it.addItemListener { changed() }
             }
-            listOf(baseUrl, scope, token).forEach {
+            listOf(baseUrl, scope, token, allow, deny).forEach {
                 it.document.addDocumentListener(object : DocumentAdapter() {
                     override fun textChanged(event: DocumentEvent) = changed()
                 })
@@ -132,7 +162,10 @@ class IntegrationsConfigurable : Configurable {
                     throw ConfigurationException(CodeGPTBundle.get("ui.integration.invalidUrl", provider.label))
                 }
             } else ""
-            if (current.scope.isNotEmpty() || current.enabled && !provider.supportsDiscovery) {
+            try { current.filters.validate(provider) } catch (_: IllegalArgumentException) {
+                throw ConfigurationException("Use comma-separated " + provider.scopeExample + " values in " + provider.label + " filters.")
+            }
+            if (current.scope.isNotEmpty()) {
                 try {
                     IntegrationPolicy.validateScope(provider, current.scope)
                 } catch (_: IllegalArgumentException) {
@@ -175,13 +208,15 @@ class IntegrationsConfigurable : Configurable {
 
         fun connection() = IntegrationConnection(
             enabled.isSelected, baseUrl.text.trim(), scope.text.trim(), readResource.isSelected, searchSpace.isSelected,
-            readDiff.isSelected, searchRepositories.isSelected, askCreate.isSelected, askComment.isSelected
+            readDiff.isSelected, searchRepositories.isSelected, askCreate.isSelected, askComment.isSelected, ScopeFilters(allow.text.trim(), deny.text.trim())
         )
 
         fun reset(connection: IntegrationConnection) {
             enabled.isSelected = connection.enabled
             baseUrl.text = connection.baseUrl
             scope.text = connection.scope
+            allow.text = connection.filters.allow
+            deny.text = connection.filters.deny
             readResource.isSelected = connection.readResource
             searchSpace.isSelected = connection.searchSpace
             readDiff.isSelected = connection.readDiff
@@ -235,8 +270,11 @@ class IntegrationsConfigurable : Configurable {
                 .addComponentToRightColumn(JBLabel(when (provider) {
                     IntegrationProvider.BITBUCKET -> CodeGPTBundle.get("ui.integration.repoHelp")
                     IntegrationProvider.CONFLUENCE -> CodeGPTBundle.get("ui.integration.spaceHelp")
-                    else -> CodeGPTBundle.get("ui.integration.scopeFormat", provider.scopeExample)
+                    else -> CodeGPTBundle.get("ui.integration.scopeFormat", provider.scopeExample) + " Optional for links. Required for review actions."
                 }))
+                .addLabeledComponent("Allow only (optional)", allow)
+                .addLabeledComponent("Exclude (optional)", deny)
+                .addComponentToRightColumn(JBLabel("Comma-separated " + provider.scopeExample + " values. Exclusions take priority."))
                 .addLabeledComponent(CodeGPTBundle.get("ui.integration.allowedActions"), readResource)
                 .apply {
                     if (provider == IntegrationProvider.CONFLUENCE) addComponentToRightColumn(searchSpace)

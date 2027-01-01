@@ -24,8 +24,12 @@ internal data class ApprovedIntegration(
     val inbox: InboxGrant? = null,
     val research: Set<WikiFeature> = emptySet(),
     val treeRootIds: Set<String> = emptySet(),
-    val deniedPageIds: Set<String> = emptySet()
+    val deniedPageIds: Set<String> = emptySet(),
+    val filters: ScopeFilters = ScopeFilters()
 ) {
+    fun permitsPage(id: String) = IntegrationPolicy.identifier.matches(id) && id !in deniedPageIds &&
+        (local || id in pageIds)
+
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
         return addresses.map { InetAddress.getByAddress(host, it.copyOf()) }.toTypedArray()
@@ -63,7 +67,7 @@ internal object IntegrationPolicy {
     }
 
     internal fun reviewGrant(plan: ReviewPlan, connection: IntegrationConnection): ReviewGrant {
-        require(connection.allowsReview(plan.provider, plan.action))
+        require(connection.allowsReview(plan.provider, plan.action) && connection.filters.accepts(plan.repository))
         val policy = managedPolicy()
         if (policy == null) {
             require(plan.provider == IntegrationProvider.BITBUCKET)
@@ -80,7 +84,7 @@ internal object IntegrationPolicy {
         val base = parseBase(connection.baseUrl)
         val kind = IntegrationProvider.BITBUCKET
         return mapper.readTree(bytes).path("integrations").filter {
-            it.has("reviewInbox") && it.path("provider").asText() == kind.name &&
+            it.has("reviewInbox") && connection.filters.accepts(it.path("scope").asText()) && it.path("provider").asText() == kind.name &&
                 parseBase(it.path("baseUrl").asText()) == base &&
                 (connection.scope.isEmpty() || connection.scope == it.path("scope").asText())
         }.map { parse(bytes, kind, connection.copy(scope = it.path("scope").asText())) }.also { entries ->
@@ -97,6 +101,22 @@ internal object IntegrationPolicy {
         matching(bytes, IntegrationProvider.CONFLUENCE, connection).filter { WikiFeature.RESEARCH in it.research }
             .also { require(it.isNotEmpty()) }
 
+    val localResearch = setOf(WikiFeature.RESEARCH, WikiFeature.TREE, WikiFeature.INDEX)
+
+    fun research(connection: IntegrationConnection, binding: String?): List<ApprovedIntegration> {
+        val bytes = managedPolicy()
+        if (bytes != null) return wiki(connection, bytes)
+        if (binding.isNullOrEmpty()) throw IntegrationIssue("tokenRequired")
+        val provider = IntegrationProvider.CONFLUENCE
+        connection.filters.validate(provider)
+        if (connection.scope.isNotEmpty()) require(connection.filters.accepts(validateScope(provider, connection.scope)))
+        return listOf(ApprovedIntegration(provider, parseBase(connection.baseUrl), connection.scope,
+            emptyList(), binding, emptySet(), "", local = true, research = localResearch, filters = connection.filters))
+    }
+
+    fun managedScopes(provider: IntegrationProvider, connection: IntegrationConnection) =
+        managedPolicy()?.let { matching(it, provider, connection) }
+
     private fun managedPolicy(): ByteArray? = try {
         ConnectionPolicy.readApprovalFile(POLICY_FILE)
     } catch (_: MissingConnectionApprovalFile) {
@@ -109,7 +129,8 @@ internal object IntegrationPolicy {
         if (binding.isNullOrBlank()) throw IntegrationIssue("tokenRequired")
         val base = parseBase(connection.baseUrl)
         val scope = connection.scope
-        if (scope.isNotEmpty()) validateScope(provider, scope)
+        connection.filters.validate(provider)
+        if (scope.isNotEmpty()) require(connection.filters.accepts(validateScope(provider, scope)))
         val host = base.host
         val addresses = if (host.all { it.isDigit() || it == '.' }) listOf(host) else resolve(host)
         val pins = try {
@@ -118,7 +139,7 @@ internal object IntegrationPolicy {
         } catch (_: IllegalArgumentException) {
             throw IntegrationIssue("privateOnly")
         }
-        return ApprovedIntegration(provider, base, scope, pins, binding, emptySet(), "", local = true)
+        return ApprovedIntegration(provider, base, scope, pins, binding, emptySet(), "", local = true, filters = connection.filters)
     }
 
     fun verify(approval: ApprovedIntegration, connection: IntegrationConnection) {
@@ -139,7 +160,7 @@ internal object IntegrationPolicy {
         require(connection.enabled && bytes.size in 1..65_536)
         val base = parseBase(connection.baseUrl)
         val scope = connection.scope
-        if (!provider.supportsDiscovery || scope.isNotEmpty()) validateScope(provider, scope)
+        if (scope.isNotEmpty()) validateScope(provider, scope)
         val root = mapper.readTree(bytes)
         require(root.isObject && root.fieldNames().asSequence().toSet() == setOf("version", "integrations"))
         val version = root["version"]
@@ -200,7 +221,8 @@ internal object IntegrationPolicy {
             })
             require(matches.none { entry -> entry.deniedPageIds.any { it in ids } })
         }
-        return matches
+        connection.filters.validate(provider)
+        return matches.filter { connection.filters.accepts(it.scope) }.map { it.copy(filters = connection.filters) }
     }
 
     fun parseBase(value: String): URI {

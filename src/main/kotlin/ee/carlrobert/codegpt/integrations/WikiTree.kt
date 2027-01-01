@@ -30,8 +30,8 @@ internal class WikiRoute private constructor(val grant: ApprovedIntegration, val
 
     companion object {
         fun seed(grant: ApprovedIntegration, id: String): WikiRoute {
-            require(!grant.local && grant.provider == IntegrationProvider.CONFLUENCE && WikiFeature.TREE in grant.research)
-            require(IntegrationPolicy.identifier.matches(id) && id in grant.pageIds && id !in grant.deniedPageIds)
+            require(grant.provider == IntegrationProvider.CONFLUENCE && WikiFeature.TREE in grant.research)
+            require(grant.permitsPage(id))
             return WikiRoute(grant, listOf(id))
         }
     }
@@ -49,7 +49,7 @@ internal class WikiRoute private constructor(val grant: ApprovedIntegration, val
     fun child(row: JsonNode): WikiRoute? {
         val next = row.path("id").asText()
         if (!IntegrationPolicy.identifier.matches(next) || next in path || next in grant.deniedPageIds ||
-            (path.first() !in grant.treeRootIds && next !in grant.pageIds)) return null
+            (!grant.local && path.first() !in grant.treeRootIds && next !in grant.pageIds)) return null
         return WikiRoute(grant, path + next).takeIf { it.matches(row) }
     }
 
@@ -99,10 +99,11 @@ internal class WikiTree(
 
     private suspend fun resolve(link: IntegrationLink): WikiRoute? {
         require(link.provider == IntegrationProvider.CONFLUENCE)
-        val candidates = grants.mapNotNull { grant ->
+        val candidates = grants.mapNotNull { original ->
+            val grant = runCatching { IntegrationReader.resolveTarget(original, link.url, null) }.getOrNull() ?: return@mapNotNull null
             val title = IntegrationReader.wikiTitle(grant.base, grant.scope, link.url)
-            val id = runCatching { IntegrationReader.linkId(grant.provider, grant.base, grant.scope, false, link.url) }.getOrNull()
-            if (title != null || id in grant.pageIds) Triple(grant, title, id) else null
+            val id = runCatching { IntegrationReader.linkId(grant.provider, grant.base, grant.scope, grant.local, link.url) }.getOrNull()
+            if (title != null || id != null && grant.permitsPage(id)) Triple(grant, title, id) else null
         }
         val (grant, title, id) = candidates.singleOrNull() ?: return null
         if (title == null) return WikiRoute.seed(grant, requireNotNull(id))
@@ -110,7 +111,7 @@ internal class WikiTree(
         val data = get(grant, "search?cql=" + URLEncoder.encode(cql, Charsets.UTF_8).replace("+", "%20") + "&expand=space,version&start=0&limit=2")
         val row = data.path("results").takeIf { it.isArray && it.size() == 1 }?.get(0) ?: return null
         if (data.path("_links").hasNonNull("next") || !IntegrationReader.isInSpace(grant, row) ||
-            row.path("title").asText() != title || row.path("id").asText() !in grant.pageIds) return null
+            row.path("title").asText() != title || !grant.permitsPage(row.path("id").asText())) return null
         return WikiRoute.seed(grant, row.path("id").asText())
     }
 
@@ -121,7 +122,7 @@ internal class WikiTree(
         val roots = links.mapNotNull { link ->
             val route = try { resolve(link) } catch (_: Missing) { null } catch (_: Pause) { null }
             if (route == null) rejected++
-            if (route == null) warnings.add("root not approved, inaccessible or ambiguous. Check space, pageIds and Search pages")
+            if (route == null) warnings.add("root not approved, inaccessible or ambiguous. Check space filters, page access and Search pages")
             route
         }.distinctBy { it.id }.sortedWith(compareBy({ it.id !in it.grant.treeRootIds }, { it.id }))
         if (roots.isEmpty()) return WikiReport(emptyList(), warnings, "")
@@ -229,7 +230,10 @@ internal class WikiTree(
                 }
                 frame.delivered = true
             }
-            children(route, frame)
+            val pinned = if (route.grant.local && route.grant.scope.isEmpty())
+                WikiRoute.seed(route.grant.copy(scope = node.path("space").path("key").asText()), route.id)
+            else route
+            children(pinned, frame)
         } catch (_: Missing) {
             index.entries.remove(route.id)
             missing("page or listing inaccessible, moved or invalid", route.id)
@@ -270,7 +274,7 @@ internal class WikiTree(
             for (row in rows) {
                 val child = route.child(row)
                 when {
-                    child == null -> missing("unverified child. Check treeRootIds, pageIds, space and ancestors")
+                    child == null -> missing("unverified child. Check subtree permissions, space and ancestors")
                     child.id in walk.completed && walk.frames.getOrNull(route.path.size)?.id != child.id &&
                         walk.completed[child.id] == row.path("version").path("number").asInt() -> Unit
                     else -> visit(child)

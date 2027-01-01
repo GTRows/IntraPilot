@@ -6804,11 +6804,19 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 listOf("10.20.30.40")
             }
             val plan = IntegrationReader.plan(approval, resource.url, connection = connection)
-            IntegrationReader.execute(approval, plan) { request ->
+            var checkedSpace = false
+            val response = IntegrationReader.execute(approval, plan) { request ->
+                if (!checkedSpace) {
+                    assertEquals("$base/rest/api/content/42?expand=space", request.uri.toString())
+                    checkedSpace = true
+                    return@execute """{"id":"42","space":{"key":"TEAM"},"type":"page"}""".toByteArray()
+                }
                 assertEquals("$base/rest/api/content/42?expand=space,body.storage", request.uri.toString())
                 """{"id":"42","space":{"key":"TEAM"},"type":"page","title":"Release notes",
                     "body":{"storage":{"value":"<p>ONE</p><p>TWO</p><table><tr><td>Stage</td><td>READY</td></tr></table><a href='$base/spaces/TEAM/pages/66'>Other</a><img src='https://outside.invalid/x'><script>BAD_SCRIPT</script>"}}}""".toByteArray()
             }
+            assertTrue(checkedSpace)
+            response
         }
         try {
             entry.set(connection)

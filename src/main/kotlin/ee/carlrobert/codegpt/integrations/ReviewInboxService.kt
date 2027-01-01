@@ -30,7 +30,7 @@ internal fun reviewBinding(project: Project, options: ReviewOptions): ReviewBind
         require(it.binding == scope.digest)
         scope
     }
-    val digest = fingerprint(listOf(project.locationHash, approvals.first().digest, connection, model.provider,
+    val digest = fingerprint(listOf(project.locationHash, approvals.first().digest, connection.bindingSnapshot(), model.provider,
         model.serviceId, model.llmModel.id, app?.id, app?.binding,
         IntegrationPolicy.mapper.writeValueAsString(options.copy(authorization = ""))).joinToString("\n") + research?.digest.orEmpty())
     val description = approvals.first().base.toASCIIString() + " / " + approvals.first().inbox!!.user +

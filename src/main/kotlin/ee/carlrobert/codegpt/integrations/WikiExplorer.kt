@@ -28,7 +28,8 @@ internal data class WikiOptions(
     }
 
     fun verify(grant: ApprovedIntegration) {
-        require(grant.provider == IntegrationProvider.CONFLUENCE && !grant.local && enabled)
+        require(grant.provider == IntegrationProvider.CONFLUENCE && enabled)
+        require(!grant.local || (grant.digest.isEmpty() && grant.research == IntegrationPolicy.localResearch))
         require((!vision || files) && (!background || index) && grant.research.containsAll(features()))
     }
 }
@@ -134,7 +135,7 @@ internal class WikiExplorer(
 
     private fun enqueue(id: String, depth: Int) {
         if (id in visited) return
-        if (id !in grant.pageIds || !IntegrationPolicy.identifier.matches(id)) {
+        if (!grant.permitsPage(id)) {
             warnings.add("page outside approved IDs")
         } else if (depth > 12 || visited.size >= 48) {
             warnings.add("page or depth limit")
@@ -166,7 +167,8 @@ internal class WikiExplorer(
     private suspend fun search(term: String, title: Boolean = false, depth: Int = 0) {
         require(searchAllowed && IntegrationReader.validTerms(term))
         val field = if (title) "title =" else "text ~"
-        val cql = "space = \"" + grant.scope + "\" AND type = \"page\" AND $field \"$term\""
+        val prefix = if (grant.scope.isEmpty()) "" else "space = \"" + grant.scope + "\" AND "
+        val cql = prefix + "type = \"page\" AND $field \"$term\""
         discover("search?cql=" + encode(cql) + "&expand=space,version", depth)
     }
 
@@ -235,7 +237,7 @@ internal class WikiExplorer(
     suspend fun explore(seeds: List<String> = emptyList(), query: String = "", titles: List<String> = emptyList()): WikiReport {
         require(seeds.isNotEmpty() || titles.isNotEmpty() || IntegrationReader.validTerms(query))
         require(titles.size <= IntegrationReader.MAX_LINKS && titles.all(IntegrationReader::validTerms))
-        require(seeds.all { it in grant.pageIds && IntegrationPolicy.identifier.matches(it) })
+        require(seeds.all { grant.permitsPage(it) })
         seeds.forEach { enqueue(it, 0) }
         for (title in titles.distinct()) {
             val before = visited.size
@@ -270,7 +272,7 @@ internal class WikiExplorer(
                 val text = StringBuilder(IntegrationReader.pageText(html))
                 val digest = fingerprint(title + "\n" + text.take(64000))
                 val revisions = mutableListOf(fingerprint(html))
-                if (options.tree) attempt("incomplete child list") {
+                if (options.tree && !grant.local) attempt("incomplete child list") {
                     discover("$id/child/page?expand=space,version", depth + 1)
                 }
                 if (options.links) attempt("unresolved links") { follow(html, depth + 1) }

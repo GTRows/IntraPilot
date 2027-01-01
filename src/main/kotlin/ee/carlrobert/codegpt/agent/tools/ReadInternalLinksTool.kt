@@ -91,8 +91,8 @@ internal class ReadInternalLinksTool(
             } else IntegrationReader.previewLinks(request.links, read)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: ee.carlrobert.codegpt.integrations.WikiScopeProblem) {
-            "Confluence research blocked. Check Read, the space filter, managed pageIds and treeRootIds. Reconfirm the project scope after policy changes."
+        } catch (error: ee.carlrobert.codegpt.integrations.WikiScopeProblem) {
+            "Confluence research blocked. " + error.reason
         } catch (error: Exception) {
             "The IDE could not retrieve the requested content. " + IntegrationReader.diagnostic(error)
         }
