@@ -208,3 +208,7 @@ Java symbol input validation and method name shorthand.
 IntraPilot contributors updated managed integration policy, resource reading,
 Agent link handling, review scope, Confluence research and settings for
 multi-space discovery and resumable authorized child traversal.
+
+IntraPilot contributors updated the Chat and Agent composers, message handling,
+model settings, prompt generation and integration configuration for project
+research, narrower scope filters, read-only site previews and image input.

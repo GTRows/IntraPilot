@@ -114,12 +114,17 @@ abstract class BaseRequestFactory : CompletionRequestFactory {
         callParameters: ChatCompletionParameters
     ) {
         val promptWithContext = getPromptWithFilesContext(callParameters)
-        val imageDetails = callParameters.imageDetails?.takeIf {
+        val imageDetails = callParameters.imageDetails?.also {
             callParameters.message.imageFilePath?.let { path ->
-                runCatching { ModelFileAccess.requireAllowed(path) }.isSuccess
-            } ?: true
+                ModelFileAccess.requireAllowed(path)
+            }
         }
         if (imageDetails != null) {
+            val selected = ee.carlrobert.codegpt.settings.models.ModelSettings.getInstance()
+                .getTabModelSelection(callParameters.featureType, callParameters.tabModelSelectionId)
+            require(selected?.llmModel?.supports(ai.koog.prompt.llm.LLMCapability.Vision.Image) == true) {
+                "Image input is disabled for this model."
+            }
             val format = imageDetails.mediaType
                 .substringAfter('/')
                 .substringBefore(';')

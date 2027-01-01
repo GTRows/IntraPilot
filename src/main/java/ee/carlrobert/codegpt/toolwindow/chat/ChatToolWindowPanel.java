@@ -145,7 +145,8 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
   private void submitInitialMessage(
       Message message,
       Set<ClassStructure> psiStructure,
-      ToolWindowInitialState initialState
+      ToolWindowInitialState initialState,
+      ee.carlrobert.codegpt.completions.ImageDetails image
   ) {
     if (landingPanel == null) {
       return;
@@ -154,7 +155,7 @@ public class ChatToolWindowPanel extends SimpleToolWindowPanel {
     var tabPanel = createAndSelectNewTabPanel(initialState);
     tabPanel.restoreDraftState(initialState);
     tabPanel.sendMessage(message, ConversationType.DEFAULT, psiStructure,
-        initialState.getInitialRequestModelSelectionId());
+        initialState.getInitialRequestModelSelectionId(), image);
   }
 
   public void clearImageNotifications(Project project) {

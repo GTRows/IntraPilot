@@ -148,6 +148,7 @@ class CustomServiceForm internal constructor(
     private val nameField = JBTextField().apply {
         columns = 30
     }
+    private val images = javax.swing.JCheckBox("This internal chat model supports image input")
     private val contextWindowSizeSpinner =
         createTokenSpinner(DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE)
     private val detectContextButton = JButton(CodeGPTBundle.get("ui.connection.context.detect"))
@@ -167,6 +168,7 @@ class CustomServiceForm internal constructor(
 
     init {
         val selectedItem = formState.value.services.first()
+        images.isSelected = selectedItem.imageInput
         apiKeyField.text = selectedItem.apiKey ?: ""
         chatCompletionsForm =
             CustomServiceChatCompletionForm(
@@ -274,6 +276,7 @@ class CustomServiceForm internal constructor(
 
             apiKeyField.text = selectedItem.apiKey ?: ""
             nameField.text = selectedItem.name
+            images.isSelected = selectedItem.imageInput
             manualContext = selectedItem.contextWindowSize
             useDetectedContext = selectedItem.useDetectedContext
             detectedContext = selectedItem.detectedContext
@@ -298,6 +301,7 @@ class CustomServiceForm internal constructor(
                 name = nameField.text,
                 template = templateComboBox.item,
                 apiKey = getApiKey(),
+                imageInput = images.isSelected,
                 contextWindowSize = manualContext,
                 useDetectedContext = useDetectedContext,
                 detectedContext = detectedContext,
@@ -475,6 +479,7 @@ class CustomServiceForm internal constructor(
             val selectedIndex = customProvidersJBList.selectedIndex
             val src = it.services[selectedIndex]
             val copiedService = src.copy(
+                imageInput = false,
                 id = java.util.UUID.randomUUID().toString(),
                 name = src.name + "Copied",
                 codeCompletionSettings = src.codeCompletionSettings.copy(codeCompletionsEnabled = false),
@@ -516,6 +521,7 @@ class CustomServiceForm internal constructor(
             }
         )
         .addComponentToRightColumn(detectedContextStatus)
+        .addComponentToRightColumn(images)
         .addVerticalGap(4)
         .addComponent(tabbedPane)
         .addComponentFillVertically(JPanel(), 0)
@@ -537,6 +543,7 @@ class CustomServiceForm internal constructor(
     }
 
     private fun invalidateContext() {
+        images.isSelected = false
         cancelDetection()
         if (detectedContext != null) {
             detectedContext = null

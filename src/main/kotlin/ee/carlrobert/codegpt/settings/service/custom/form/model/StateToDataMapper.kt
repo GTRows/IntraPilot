@@ -20,6 +20,7 @@ fun CustomServiceSettingsState.mapToData(): CustomServiceSettingsData =
         apiKey = if (!id.isNullOrEmpty())
             CredentialsStore.getCredential(CredentialsStore.CredentialKey.CustomServiceApiKeyById(id!!))
         else null,
+        imageInput = imageInput,
         contextWindowSize = contextWindowSize,
         useDetectedContext = useDetectedContext,
         detectedContext = detectedContext(),

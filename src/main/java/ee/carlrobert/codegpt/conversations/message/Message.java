@@ -23,6 +23,7 @@ public class Message {
   private List<String> referencedFilePaths;
   private List<UUID> conversationsHistoryIds;
   private String imageFilePath;
+  private boolean ephemeralImage;
   private boolean webSearchIncluded;
   private String personaName;
   private List<ChatToolCall> toolCalls;
@@ -48,6 +49,7 @@ public class Message {
     copy.referencedFilePaths = referencedFilePaths == null ? null : List.copyOf(referencedFilePaths);
     copy.conversationsHistoryIds = conversationsHistoryIds == null ? null : List.copyOf(conversationsHistoryIds);
     copy.imageFilePath = imageFilePath;
+    copy.ephemeralImage = ephemeralImage;
     copy.webSearchIncluded = webSearchIncluded;
     copy.personaName = personaName;
     copy.setToolCalls(toolCalls);
@@ -89,6 +91,14 @@ public class Message {
 
   public void setConversationsHistoryIds(List<UUID> conversationsHistoryIds) {
     this.conversationsHistoryIds = conversationsHistoryIds;
+  }
+
+  public boolean isEphemeralImage() {
+    return ephemeralImage;
+  }
+
+  public void setEphemeralImage(boolean value) {
+    ephemeralImage = value;
   }
 
   public @Nullable String getImageFilePath() {

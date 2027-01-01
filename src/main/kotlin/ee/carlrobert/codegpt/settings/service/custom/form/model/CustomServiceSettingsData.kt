@@ -16,5 +16,6 @@ data class CustomServiceSettingsData(
     val chatCompletionSettings: CustomServiceChatCompletionSettingsData,
     val codeCompletionSettings: CustomServiceCodeCompletionSettingsData,
     val useDetectedContext: Boolean = true,
+    val imageInput: Boolean = false,
     val detectedContext: DetectedModelContext? = null,
 )

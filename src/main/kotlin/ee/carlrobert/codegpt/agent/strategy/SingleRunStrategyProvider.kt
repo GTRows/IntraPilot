@@ -601,7 +601,7 @@ internal class SingleRunStrategyProvider(
                         return@writeSession listOf(call)
                     }
 
-                    if (!contextOnly && message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
+                    if (message.image == null && !contextOnly && message === agentInput && events.currentTaskGoal().isNullOrBlank()) {
                         val registered = tools.map { it.name }
                         ExplicitInspection.editRead(message, registered)?.let { call ->
                             if (ExplicitInspection.singleChange(message.text)) editSource = call
@@ -630,6 +630,7 @@ internal class SingleRunStrategyProvider(
                         clarificationAttempts,
                         progress.searches,
                         contextOnly = contextOnly,
+                        image = message.image.also { message.image = null },
                         localContext = project.getServiceIfCreated(AgentToolWindowContentManager::class.java)
                             ?.getSession(sessionId)?.let { session ->
                                 ee.carlrobert.codegpt.agent.context.AutomaticContext.prepare(project, session, message)
@@ -903,7 +904,8 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     trace: InspectionTrace? = null,
     editTarget: ExplicitInspection.EditTarget? = null,
     contextOnly: Boolean = false,
-    localContext: String? = null
+    localContext: String? = null,
+    image: ee.carlrobert.codegpt.completions.ImageDetails? = null
 ): List<Message.Response> {
     if (trace != null) {
         currentCoroutineContext().ensureActive()
@@ -915,7 +917,12 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     }
     val original = prompt
     val goal = events.currentTaskGoal()
-    val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(original.messages, goal)
+    val messages = if (image == null) original.messages else original.messages.toMutableList().apply {
+        require(model.supports(ai.koog.prompt.llm.LLMCapability.Vision.Image)) { "Image input is disabled for this model." }
+        val current = removeLast() as Message.User
+        add(Message.User(ee.carlrobert.codegpt.ui.textarea.ComposerImage.parts(current.content, image), current.metaInfo))
+    }
+    val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(messages, goal)
     val guidance = listOfNotNull(events.projectGuidance(), localContext).takeIf { it.isNotEmpty() }?.joinToString("\n")
     val turn = currentCoroutineContext()[TurnEvidence]
     val reviewing = turn?.active() == true

@@ -13,6 +13,7 @@ fun CustomServiceSettingsData.mapToState(): CustomServiceSettingsState =
         serviceState.id = if (id.isBlank()) UUID.randomUUID().toString() else id
         serviceState.name = name
         serviceState.template = template
+        serviceState.imageInput = imageInput
         serviceState.contextWindowSize = contextWindowSize
         serviceState.useDetectedContext = useDetectedContext
         serviceState.detectedContextTokens = detectedContext?.tokens ?: 0L

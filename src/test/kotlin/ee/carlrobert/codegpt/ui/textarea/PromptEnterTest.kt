@@ -25,6 +25,88 @@ class PromptEnterTest : BasePlatformTestCase() {
         assertNotNull(actions.getAction("codegpt.acceptNextEdit"))
     }
 
+    fun testBothComposersAcceptAndSerializeImagesOnlyInRequest() {
+        for (feature in listOf(FeatureType.AGENT,FeatureType.CHAT)) {
+            val field = PromptTextField(project,TagManager(),{},{},{},onSubmit = {},featureType = feature)
+            field.setDisposedWith(field)
+            try {
+                val image = java.awt.image.BufferedImage(14,12,java.awt.image.BufferedImage.TYPE_INT_RGB)
+                val flavor = java.awt.datatransfer.DataFlavor.imageFlavor
+                val data = object : java.awt.datatransfer.Transferable {
+                    override fun getTransferDataFlavors() = arrayOf(flavor)
+                    override fun isDataFlavorSupported(f: java.awt.datatransfer.DataFlavor) = f == flavor
+                    override fun getTransferData(f: java.awt.datatransfer.DataFlavor) = image
+                }
+                var count = 0
+                field.onImage = {
+                    val details = ComposerImage.clipboard(it)
+                    val parts = ComposerImage.parts("inspect",details)
+                    assertTrue(parts.last() is ai.koog.prompt.message.ContentPart.Image)
+                    val encoded = java.util.Base64.getEncoder().encodeToString(details.data)
+                    val message = ee.carlrobert.codegpt.agent.MessageWithContext("inspect").apply { this.image = details }
+                    val json = kotlinx.serialization.json.Json.encodeToString(ee.carlrobert.codegpt.agent.MessageWithContext.serializer(),message)
+                    assertFalse(json.contains(encoded))
+                    assertFalse(json.contains("image"))
+                    count++
+                }
+                val component = requireNotNull(field.getEditor(true)).contentComponent
+                assertTrue(component.transferHandler.importData(TransferHandler.TransferSupport(component,data)))
+                assertEquals(1,count)
+                assertEquals("",field.getExpandedText())
+            } finally { com.intellij.openapi.util.Disposer.dispose(field) }
+        }
+        assertTrue(runCatching {
+            ComposerImage.clipboard(java.awt.image.BufferedImage(4097,1,java.awt.image.BufferedImage.TYPE_INT_RGB))
+        }.isFailure)
+        assertTrue(runCatching { ComposerImage.file(java.nio.file.Path.of("relative.png")) }.isFailure)
+    }
+
+    fun testChatImageSurvivesInternalRequestSerializationWithoutTransport() {
+        val service = ee.carlrobert.codegpt.settings.service.custom.CustomServiceSettingsState()
+        val endpoint = "https://fixture.invalid/v1/chat/completions"
+        val id = requireNotNull(service.id)
+        service.chatCompletionSettings.url = endpoint
+        service.chatCompletionSettings.body["model"] = "fixture"
+        service.imageInput = true
+        val services = com.intellij.openapi.application.ApplicationManager.getApplication()
+            .getService(ee.carlrobert.codegpt.settings.service.custom.CustomServicesSettings::class.java).state.services
+        val approvals = com.intellij.openapi.application.ApplicationManager.getApplication()
+            .getService(ee.carlrobert.codegpt.agent.clients.LocalModelConnections::class.java)
+        val old = approvals.state.policies.toMutableMap()
+        services.add(service)
+        try {
+            val bytes = ee.carlrobert.codegpt.agent.clients.ConnectionPolicy.localModelPolicy(
+                id,endpoint,"fixture",{ null },{ listOf("10.20.30.40") })
+            approvals.remember(id,bytes) {}
+            val model = requireNotNull(ee.carlrobert.codegpt.settings.models.ModelSettings.getInstance()
+                .getTabModelSelection(FeatureType.CHAT,id)).llmModel
+            val image = ComposerImage.clipboard(java.awt.image.BufferedImage(3,5,java.awt.image.BufferedImage.TYPE_INT_RGB))
+            val params = ee.carlrobert.codegpt.completions.ChatCompletionParameters
+                .builder(project,ee.carlrobert.codegpt.conversations.Conversation(),
+                    ee.carlrobert.codegpt.conversations.message.Message("Inspect image"))
+                .tabModelSelectionId(id).imageDetails(image).build()
+            val factory = ee.carlrobert.codegpt.completions.factory.CustomOpenAIRequestFactory()
+            val request = factory.createChatCompletionPrompt(params)
+            val client = ee.carlrobert.codegpt.agent.clients.CustomOpenAILLMClient.fromSettingsState(id,service.chatCompletionSettings)
+            try {
+                val convert = client.javaClass.superclass.declaredMethods.single { it.name == "convertPromptToMessages" }
+                convert.isAccessible = true
+                val messages = convert.invoke(client,request,model)
+                val serialize = client.javaClass.declaredMethods.single { it.name == "serializeProviderChatRequest" }
+                serialize.isAccessible = true
+                val body = serialize.invoke(client,messages,model,null,null,request.params,false) as String
+                val json = com.fasterxml.jackson.databind.ObjectMapper().readTree(body)
+                val parts = json.path("messages").last().path("content")
+                assertTrue(parts.any { it.path("text").asText().contains("Inspect image") })
+                val data = parts.single { it.path("type").asText() == "image_url" }.path("image_url").path("url").asText()
+                assertEquals("data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(image.data),data)
+            } finally { client.close() }
+        } finally {
+            services.remove(service)
+            approvals.state.policies = old
+        }
+    }
+
     fun testAgentEnterAfterPaste() = checkEnter(FeatureType.AGENT)
 
     fun testChatEnterAfterPaste() = checkEnter(FeatureType.CHAT)

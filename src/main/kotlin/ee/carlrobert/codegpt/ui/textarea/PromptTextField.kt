@@ -99,6 +99,17 @@ class PromptTextField(
     },
 ) : EditorTextField(document, project, FileTypes.PLAIN_TEXT, false, false), Disposable {
 
+    internal var onImage: ((java.awt.Image) -> Unit)? = null
+
+    private fun pasteImage(source: java.awt.datatransfer.Transferable?): Boolean {
+        val accept = onImage ?: return false
+        if (source == null || !source.isDataFlavorSupported(DataFlavor.imageFlavor)) return false
+        val image = runCatching { source.getTransferData(DataFlavor.imageFlavor) as? java.awt.Image }.getOrNull()
+            ?: return false
+        accept(image)
+        return true
+    }
+
     private val coroutineScope = CoroutineScope(Dispatchers.EDT + SupervisorJob())
     private val lookupManager = PromptTextFieldLookupManager(project, onLookupAdded)
     private val searchManager = SearchManager(project, tagManager, featureType)
@@ -217,12 +228,14 @@ class PromptTextField(
         val previousHandler = contentComponent.transferHandler
         contentComponent.transferHandler = object : TransferHandler() {
             override fun canImport(support: TransferSupport): Boolean {
-                return (support.isDrop && FileDragAndDrop.canImport(support.dataFlavors)) ||
+                return (onImage != null && support.isDataFlavorSupported(DataFlavor.imageFlavor)) ||
+                        (support.isDrop && FileDragAndDrop.canImport(support.dataFlavors)) ||
                         support.isDataFlavorSupported(DataFlavor.stringFlavor) ||
                         (previousHandler?.canImport(support) == true)
             }
 
             override fun importData(support: TransferSupport): Boolean {
+                if (pasteImage(support.transferable)) return true
                 if (support.isDrop && FileDragAndDrop.isFileDrop(support.transferable)) {
                     val files = FileDragAndDrop.extractVirtualFiles(project, support.transferable)
                     if (files.isEmpty()) return false
@@ -1626,6 +1639,7 @@ class PromptTextField(
                     ) {
                         val field = editor.document.getUserData(PROMPT_FIELD_KEY)
                         if (field != null) {
+                            if (field.pasteImage(CopyPasteManager.getInstance().contents)) return
                             val pasted = try {
                                 CopyPasteManager.getInstance()
                                     .getContents(DataFlavor.stringFlavor) as? String

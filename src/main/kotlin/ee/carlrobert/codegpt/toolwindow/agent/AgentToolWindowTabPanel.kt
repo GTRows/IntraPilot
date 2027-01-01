@@ -368,6 +368,10 @@ class AgentToolWindowTabPanel(
         val workspace = WorkspaceActions(project, sessionId, backgroundScope, conversation.isTemporary,
             { userInputPanel.getSelectedTags() }, userInputPanel::addContextTag, userInputPanel::appendDraftReference,
             agentSession, eventHandler, userInputPanel::currentPromptText) { profile ->
+            if (userInputPanel.hasAttachments()) {
+                OverlayUtil.showNotification("Send attachments in the main conversation or remove them first.", NotificationType.WARNING)
+                return@WorkspaceActions
+            }
             val message = MessageWithContext(userInputPanel.currentPromptText(), userInputPanel.getSelectedTags(),
                 pinnedContext = agentSession.pinnedContext)
             message.readOnly = profile == null
@@ -439,6 +443,7 @@ class AgentToolWindowTabPanel(
     private fun handleSubmit(text: String) {
         if (text.isBlank()) return
         val message = MessageWithContext(text, userInputPanel.getSelectedTags(), pinnedContext = agentSession.pinnedContext)
+        message.image = userInputPanel.submittedImage()
         message.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(userInputPanel.text)
         if (initialMessageSubmitHandler != null &&
             project.service<AgentToolWindowContentManager>().getSession(sessionId) !== agentSession) {
@@ -476,7 +481,7 @@ class AgentToolWindowTabPanel(
 
         val agentService = project.service<AgentService>()
         if (agentService.isSessionRunning(sessionId)) {
-            if (message.readOnly || message.delegateTo != null) {
+            if (message.image != null || message.readOnly || message.delegateTo != null) {
                 Messages.showInfoMessage(project, "Wait for active work to finish and try again.", "Workspace")
                 return
             }

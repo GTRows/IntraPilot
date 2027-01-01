@@ -7233,6 +7233,25 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         } finally { store.update(project) { prior } }
     }
 
+    fun testImageReachesInitialAgentRequestAndTextOnlyChatRejectsIt() {
+        val picture = ee.carlrobert.codegpt.ui.textarea.ComposerImage.clipboard(
+            java.awt.image.BufferedImage(4,4,java.awt.image.BufferedImage.TYPE_INT_RGB))
+        val result = runParentFixture(input = "Describe the screenshot.", image = picture) { turn, prompt ->
+            assertEquals(1,turn)
+            val part = prompt.messages.filterIsInstance<PromptMessage.User>().last().parts
+                .filterIsInstance<ai.koog.prompt.message.ContentPart.Image>().single()
+            assertEquals("image/png",part.mimeType)
+            listOf(PromptMessage.Assistant("Image present",ai.koog.prompt.message.ResponseMetaInfo.Empty))
+        }
+        assertEquals("Image present",result)
+        val parameters = ee.carlrobert.codegpt.completions.ChatCompletionParameters
+            .builder(project,Conversation(),ee.carlrobert.codegpt.conversations.message.Message("Inspect"))
+            .imageDetails(picture).tabModelSelectionId("missing-model").build()
+        val failure = runCatching { ee.carlrobert.codegpt.completions.CompletionRequestFactory
+            .getFactory(ServiceType.CUSTOM_OPENAI).createChatCompletionPrompt(parameters) }.exceptionOrNull()
+        assertEquals("Image input is disabled for this model.",failure?.message)
+    }
+
     private fun runParentFixture(
         child: (suspend (TaskTool.Args) -> TaskTool.Result)? = null,
         meter: ee.carlrobert.codegpt.toolwindow.agent.AgentRunActivity? = null,
@@ -7246,11 +7265,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         tasks: Boolean = false,
         offered: (List<ToolDescriptor>) -> Unit = {},
         goal: () -> String? = { null },
+        image: ee.carlrobert.codegpt.completions.ImageDetails? = null,
         respond: suspend (Int, Prompt) -> List<PromptMessage.Response>
     ): String {
         val session = "guard-fixture-" + java.util.UUID.randomUUID()
         val model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
-            capabilities = emptyList(), contextLength = 16000)
+            capabilities = if (image == null) emptyList() else listOf(ai.koog.prompt.llm.LLMCapability.Vision.Image), contextLength = 16000)
         val events = object : AgentEvents {
             override fun onTextReceived(text: String) = received(text)
             override fun currentTaskGoal(): String? = goal()
@@ -7319,7 +7339,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             runBlocking {
                 val agent = service.createAgent()
                 try {
-                    withTimeout(timeoutMillis) { agent.run(MessageWithContext(input)) }
+                    withTimeout(timeoutMillis) { agent.run(MessageWithContext(input).also { it.image = image }) }
                 } finally {
                     agent.close()
                     ee.carlrobert.codegpt.agent.ToolRunContext.cleanupSession(session)

@@ -294,8 +294,7 @@ public class ChatToolWindowTabPanel implements Disposable {
         .filter(TagDetails::getSelected)
         .collect(Collectors.toList());
 
-    builder.imageDetailsFromPath(CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project))
-        .referencedFiles(ChatContextSupport.getReferencedFiles(project, selectedTags))
+    builder.referencedFiles(ChatContextSupport.getReferencedFiles(project, selectedTags))
         .history(ChatContextSupport.getHistory(project, selectedTags))
         .psiStructure(psiStructure)
         .chatMode(userInputPanel.getChatMode());
@@ -436,12 +435,19 @@ public class ChatToolWindowTabPanel implements Disposable {
       Set<ClassStructure> psiStructure,
       String modelSelectionId
   ) {
+    sendMessage(message, conversationType, psiStructure, modelSelectionId, null);
+  }
+
+  void sendMessage(
+      Message message,
+      ConversationType conversationType,
+      Set<ClassStructure> psiStructure,
+      String modelSelectionId,
+      ee.carlrobert.codegpt.completions.ImageDetails image
+  ) {
     var callParameters = getCallParameters(message, conversationType, psiStructure, modelSelectionId);
-    if (callParameters.getImageDetails() != null) {
-      project.getService(ChatToolWindowContentManager.class)
-          .tryFindChatToolWindowPanel()
-          .ifPresent(panel -> panel.clearImageNotifications(project));
-    }
+    callParameters.setImageDetails(image);
+    message.setEphemeralImage(image != null);
 
     totalTokensPanel.updateConversationTokens(conversation);
     if (callParameters.getReferencedFiles() != null) {
@@ -496,7 +502,9 @@ public class ChatToolWindowTabPanel implements Disposable {
       ChatCompletionParameters callParameters) {
     var panel = new UserMessagePanel(project, message, this, true);
     panel.addCopyAction(() -> CopyAction.copyToClipboard(message.getPrompt()));
-    panel.addReloadAction(() -> reloadMessage(callParameters, panel));
+    if (!message.isEphemeralImage()) {
+      panel.addReloadAction(() -> reloadMessage(callParameters, panel));
+    }
     panel.addDeleteAction(() -> removeMessage(message.getId(), conversation));
     addPromptActions(panel, message, conversation.getMessages().size());
     return panel;
@@ -699,6 +707,7 @@ public class ChatToolWindowTabPanel implements Disposable {
   private Unit handleSubmit(String text) {
     toolWindowScrollablePanel.scrollToBottom();
     var modelSelectionId = captureModelSelectionId();
+    var image = userInputPanel.submittedImage();
 
     var application = ApplicationManager.getApplication();
     application.executeOnPooledThread(() -> {
@@ -716,7 +725,7 @@ public class ChatToolWindowTabPanel implements Disposable {
 
       application.invokeLater(() -> {
         var message = ChatContextSupport.buildMessage(project, text, appliedTags);
-        sendMessage(message, ConversationType.DEFAULT, psiStructure, modelSelectionId);
+        sendMessage(message, ConversationType.DEFAULT, psiStructure, modelSelectionId, image);
       });
     });
     return Unit.INSTANCE;
@@ -837,7 +846,7 @@ public class ChatToolWindowTabPanel implements Disposable {
   private UserMessagePanel getUserMessagePanel(Message message) {
     var userMessagePanel = new UserMessagePanel(project, message, this, true);
     userMessagePanel.addCopyAction(() -> CopyAction.copyToClipboard(message.getPrompt()));
-    userMessagePanel.addReloadAction(() -> reloadMessage(
+    if (!message.isEphemeralImage()) userMessagePanel.addReloadAction(() -> reloadMessage(
         ChatCompletionParameters.builder(project, conversation, message)
             .conversationType(ConversationType.DEFAULT)
             .tabModelSelectionId(captureModelSelectionId())

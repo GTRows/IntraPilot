@@ -112,6 +112,77 @@ class UserInputPanel @JvmOverloads constructor(
     private var chatMode: ChatMode = ChatMode.ASK
     private val chatModelChoice = if (featureType == FeatureType.CHAT) SessionModelChoice() else null
     private val disposableCoroutineScope = DisposableCoroutineScope()
+    private val attachmentsEnabled = featureType == FeatureType.AGENT || featureType == FeatureType.CHAT
+    private var pendingImage: ee.carlrobert.codegpt.completions.ImageDetails? = null
+    private var imageTarget: Pair<String,String>? = null
+    private var loadingImage = false
+    private var excerpt = ""
+    private val imageChip = javax.swing.JButton().apply {
+        toolTipText = "Remove image"
+        isVisible = false
+        addActionListener { clearImage() }
+    }
+    private val siteChip = javax.swing.JButton("Remove site excerpt").apply {
+        isVisible = false
+        addActionListener { excerpt = ""; isVisible = false }
+    }
+
+    fun submittedImage() = pendingImage
+
+    private fun clearImage() {
+        imageChip.isVisible = false
+        imageChip.icon = null
+        pendingImage = null
+        imageTarget = null
+    }
+
+    private fun visionTarget() = ModelSettings.getInstance().getTabModelSelection(featureType, getTabModelSelectionId())
+        ?.takeIf { it.llmModel.supports(LLMCapability.Vision.Image) }?.let { it.selectionId to it.modelId }
+
+    private fun loadImage(read: () -> ee.carlrobert.codegpt.completions.ImageDetails) {
+        if (loadingImage || pendingImage != null) {
+            OverlayUtil.showNotification("One image per prompt. Remove the current image first.", NotificationType.WARNING)
+            return
+        }
+        val target = visionTarget()
+        if (target == null) {
+            OverlayUtil.showNotification("Image input is off. Select an approved vision model and enable image input in Connections.", NotificationType.WARNING)
+            return
+        }
+        loadingImage = true
+        disposableCoroutineScope.launch(EdtDispatchers.Current) {
+            try {
+                val (image, icon) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val result = read()
+                    val preview = javax.swing.ImageIcon(result.data).image
+                    result to javax.swing.ImageIcon(preview.getScaledInstance(34, 26, java.awt.Image.SCALE_SMOOTH))
+                }
+                if (project.isDisposed) return@launch
+                pendingImage = image
+                imageTarget = target
+                imageChip.icon = icon
+                imageChip.isVisible = true
+                imageChip.text = "Remove"
+            } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                OverlayUtil.showNotification("Use a local PNG or JPEG up to 6 MiB, 4096 px per side, 6 MP and 4 MiB encoded.", NotificationType.WARNING)
+            } finally { loadingImage = false }
+        }
+    }
+
+    private fun chooseImage() {
+        val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptor(true,false,false,false,false,false)
+            .withFileFilter { it.extension?.lowercase() in setOf("png","jpg","jpeg") }
+        com.intellij.openapi.fileChooser.FileChooser.chooseFile(descriptor,project,null) { file ->
+            loadImage { require(file.isInLocalFileSystem); ComposerImage.file(file.toNioPath()) }
+        }
+    }
+
+    private fun attachmentButton(title: String, icon: javax.swing.Icon, action: () -> Unit) =
+        IconActionButton(object : AnAction(title,title,icon) {
+            override fun actionPerformed(e: AnActionEvent) = action()
+        }, "PROMPT_ATTACHMENT").apply { toolTipText = title }
+
     private val promptTextField =
         PromptTextField(
             project = project,
@@ -122,7 +193,15 @@ class UserInputPanel @JvmOverloads constructor(
             onLookupSearchLoadingChanged = ::setLookupSearchVisible,
             onSubmit = ::handleSubmit,
             onFilesDropped = { files ->
-                includeFiles(files.toMutableList())
+                val images = files.filter { it.extension?.lowercase() in setOf("png","jpg","jpeg") }
+                if (attachmentsEnabled && images.isNotEmpty()) {
+                    if (images.size == 1) loadImage {
+                        val file = images.single()
+                        require(file.isInLocalFileSystem)
+                        ComposerImage.file(file.toNioPath())
+                    } else OverlayUtil.showNotification("Drop one image at a time.", NotificationType.WARNING)
+                    includeFiles((files - images.toSet()).toMutableList())
+                } else includeFiles(files.toMutableList())
             },
             featureType = featureType,
         )
@@ -340,6 +419,10 @@ class UserInputPanel @JvmOverloads constructor(
 
     private fun setupDisposables(parentDisposable: Disposable) {
         Disposer.register(parentDisposable, disposableCoroutineScope)
+        if (attachmentsEnabled) {
+            promptTextField.onImage = { image -> loadImage { ComposerImage.clipboard(image) } }
+            Disposer.register(parentDisposable) { clearImage(); excerpt = "" }
+        }
         Disposer.register(parentDisposable, promptTextField)
     }
 
@@ -434,7 +517,9 @@ class UserInputPanel @JvmOverloads constructor(
         handleSubmit(text)
     }
 
-    fun hasDraftOrRun() = stopButton.isEnabled || currentPromptText().isNotBlank()
+    internal fun hasAttachments() = pendingImage != null || loadingImage || excerpt.isNotEmpty()
+
+    fun hasDraftOrRun() = stopButton.isEnabled || hasAttachments() || currentPromptText().isNotBlank()
 
     fun setStopEnabled(enabled: Boolean) {
         if (enabled) cancelSuggestions()
@@ -779,7 +864,16 @@ class UserInputPanel @JvmOverloads constructor(
                 reviewIntegrationLinks(project, text) ?: return
             } else text
             if (project.isDisposed || !submitButton.isEnabled || text != currentPromptText()) return
-            onSubmit(prompt)
+            if (loadingImage || pendingImage != null && (imageTarget != visionTarget() ||
+                    isStopActive() || text.trimStart().startsWith("/") ||
+                    featureType == FeatureType.AGENT && ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(text).isNotEmpty())) {
+                OverlayUtil.showNotification("Wait for the image and active turn, use the original vision model and send a plain prompt without commands or integration links.", NotificationType.WARNING)
+                return
+            }
+            onSubmit(if (excerpt.isEmpty()) prompt else "$prompt\n\n$excerpt")
+            clearImage()
+            excerpt = ""
+            siteChip.isVisible = false
             promptTextField.clear()
         }
     }
@@ -985,6 +1079,22 @@ class UserInputPanel @JvmOverloads constructor(
         val spacing = JBUI.scale(4)
         val modes = JPanel(WrapLayout(FlowLayout.LEADING, spacing, 0)).apply {
             isOpaque = false
+            if (attachmentsEnabled) {
+                add(imageChip)
+                add(siteChip)
+                add(attachmentButton("Attach image", AllIcons.FileTypes.Image, ::chooseImage))
+                add(attachmentButton("Read approved site", AllIcons.General.Web) {
+                    if (project.getService(ee.carlrobert.codegpt.integrations.ReadSites::class.java).sites().isEmpty()) {
+                        OverlayUtil.showNotification("Add a site in Connections > Internal Integrations > Other.", NotificationType.INFORMATION)
+                    } else {
+                        val dialog = ee.carlrobert.codegpt.integrations.SitePreview(project)
+                        if (dialog.showAndGet()) {
+                            excerpt = dialog.reference
+                            siteChip.isVisible = excerpt.isNotEmpty()
+                        }
+                    }
+                })
+            }
             add(modelComboBox)
             secondaryFooterSeparator?.let { add(it) }
             secondaryFooterComponent?.let { add(it) }

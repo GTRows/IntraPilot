@@ -8,6 +8,7 @@ fun interface InitialMessageSubmitHandler {
     fun submitInitialMessage(
         message: Message,
         psiStructure: Set<ClassStructure>,
-        initialState: ToolWindowInitialState
+        initialState: ToolWindowInitialState,
+        image: ee.carlrobert.codegpt.completions.ImageDetails?
     )
 }

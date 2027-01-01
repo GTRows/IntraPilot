@@ -32,6 +32,7 @@ class MessageWithContext(
     @Transient
     internal var resumeChild: UUID? = null
 
+    @Transient internal var image: ee.carlrobert.codegpt.completions.ImageDetails? = null
     @Transient internal var readOnly = false
     @Transient internal var delegateTo: String? = null
 

@@ -25,7 +25,7 @@ class CustomSettingsFileProvider {
     suspend fun writeSettings(path: String, data: List<CustomServiceSettingsData>) {
         withContext(Dispatchers.IO) {
             // Cleanup api keys from file
-            val dataWithoutApiKeys = data.map { it.copy(apiKey = "", detectedContext = null) }
+            val dataWithoutApiKeys = data.map { it.copy(imageInput = false, apiKey = "", detectedContext = null) }
             val serializedFiles = objectMapper.writeValueAsString(dataWithoutApiKeys)
             FileWriter(path).use {
                 it.write(serializedFiles)
@@ -36,6 +36,6 @@ class CustomSettingsFileProvider {
     fun readFromFile(path: String): List<CustomServiceSettingsData> {
         val settings = objectMapper.readValue<List<CustomServiceSettingsData>>(File(path))
         require(settings.isNotEmpty()) { "The file contains no model connections" }
-        return settings.map { it.copy(apiKey = null, detectedContext = null) }
+        return settings.map { it.copy(imageInput = false, apiKey = null, detectedContext = null) }
     }
 }

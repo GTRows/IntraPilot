@@ -142,11 +142,10 @@ private class CustomOpenAIModelProvider : ModelProvider {
                             LLMCapability.Speculation,
                             LLMCapability.Tools,
                             LLMCapability.ToolChoice,
-                            LLMCapability.Vision.Image,
                             LLMCapability.Document,
                             LLMCapability.Completion,
                             LLMCapability.MultipleChoices,
-                        ) + additionalOpenAICapability,
+                        ) + additionalOpenAICapability + if (useChatContext && svc.imageInput) listOf(LLMCapability.Vision.Image) else emptyList(),
                         contextLength = contextLength,
                         maxOutputTokens = outputReserve
                     ),

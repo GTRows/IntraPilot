@@ -5,7 +5,6 @@ package ee.carlrobert.codegpt.toolwindow.chat
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import ee.carlrobert.codegpt.CodeGPTKeys
 import ee.carlrobert.codegpt.ReferencedFile
 import ee.carlrobert.codegpt.conversations.Conversation
 import ee.carlrobert.codegpt.conversations.message.Message
@@ -23,8 +22,6 @@ object ChatContextSupport {
         if (referencedFiles.isNotEmpty()) {
             messageBuilder.withReferencedFiles(referencedFiles)
         }
-
-        CodeGPTKeys.IMAGE_ATTACHMENT_FILE_PATH.get(project)?.let(messageBuilder::withImage)
 
         return messageBuilder.build()
     }

@@ -85,12 +85,12 @@ class ChatLandingPanel(
     override fun dispose() = Unit
 
     private fun handleSubmit(text: String) {
-        submitInitialMessage(text)
+        submitInitialMessage(text, userInputPanel.submittedImage())
     }
 
     private fun handleCancel(): Unit = Unit
 
-    private fun submitInitialMessage(text: String) {
+    private fun submitInitialMessage(text: String, image: ee.carlrobert.codegpt.completions.ImageDetails? = null) {
         if (text.isBlank()) {
             return
         }
@@ -110,7 +110,7 @@ class ChatLandingPanel(
             val psiStructure = currentPsiStructure()
 
             application.invokeLater {
-                onSubmitInitialMessage.submitInitialMessage(message, psiStructure, initialState)
+                onSubmitInitialMessage.submitInitialMessage(message, psiStructure, initialState, image)
             }
         }
     }

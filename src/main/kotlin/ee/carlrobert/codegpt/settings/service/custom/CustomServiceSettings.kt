@@ -110,6 +110,7 @@ class CustomServiceSettingsState : BaseState() {
     var name by string(DEFAULT_SERVICE_SETTINGS_NAME)
     var template by enum(CustomServiceTemplate.INTERNAL)
     var contextWindowSize by property(DEFAULT_CUSTOM_OPENAI_CONTEXT_WINDOW_SIZE)
+    var imageInput by property(false)
     var useDetectedContext by property(true)
     var detectedContextTokens by property(0L)
     var detectedContextModel by string()
