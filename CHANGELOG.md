@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.10.0 development
+
+- Leave the Confluence space key blank for matching managed spaces. Paste multiple approved roots together in Agent. Existing page grants retain their boundaries. Administrators can grant verified subtree traversal separately.
+- Resume paged child scans by resubmitting the same roots with project indexing enabled. Report skipped branches and unfinished text, recheck access and keep temporary sessions out of persistent progress.
 - Validate Java usages, implementations and callers before scheduling IntelliJ reads. Accept empty method parentheses as shorthand for all overloads and return a correction hint for unsupported signatures.
 - Name new Agent tabs immediately from the first visible task. Keep the title stable in history and preserve manual names, even if the agent later updates its task list.
 - Remove the unsupported global Next Edit action that intercepted Ctrl+Enter. Accepting an inline completion without an import preview no longer starts the same unsupported request.
