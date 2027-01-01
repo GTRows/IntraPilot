@@ -101,6 +101,9 @@ class IntelliJSearchTool(
 
         internal const val PROTECTED_SCOPE = "Protected project metadata. Do not retry with another pattern or Read. Use supplied guidance and continue with accessible files."
         internal const val TIMEOUT_MESSAGE = "Search timed out. Match count unknown. Narrow the scope or use Read on a known file. Do not repeat the same search."
+        private const val JAVA_IDENTIFIER = "[A-Za-z_$][A-Za-z0-9_$]*"
+        private val METHOD_NAME = Regex(JAVA_IDENTIFIER)
+        private val RELATED_SYMBOL = Regex("""$JAVA_IDENTIFIER(?:\.$JAVA_IDENTIFIER)*(?:#$JAVA_IDENTIFIER)?""")
         private val SCRIPT_EXTENSIONS = setOf("js", "mjs", "cjs", "jsx", "ts", "tsx")
         const val MAX_CONTEXT_CHARS = 200
         const val MAX_OUTPUT_LINES = 100
@@ -269,6 +272,7 @@ class IntelliJSearchTool(
         }
         val lookup = args.copy(mode = effective, path = path, scope = scope)
         if (path != null && ProjectFileAccess.protectedSegment(path)) return createDeniedResult(args, PROTECTED_SCOPE)
+        if (effective in setOf("usages", "implementations", "callers")) return lookupJavaSymbol(lookup)
         if (effective != "glob") return executeLookup(lookup)
         val pattern = args.pattern.replace('\\', '/').removePrefix("./")
         val parts = pattern.split('/')
@@ -286,6 +290,26 @@ class IntelliJSearchTool(
         }
         return executeLookup(lookup.copy(pattern = pattern, path = folder,
             scope = if (folder == null) scope else "directory"), globBase = path)
+    }
+
+    private suspend fun lookupJavaSymbol(args: Args): Result {
+        val callers = args.mode == "callers"
+        val pattern = args.pattern.trim()
+        val shorthand = pattern.endsWith("()") && (callers || '#' in pattern)
+        val name = if (shorthand) pattern.dropLast(2) else pattern
+        if (callers && !METHOD_NAME.matches(name)) {
+            return failedSearch("For callers use only the Java method name, e.g. calculate. Keep the same scope.")
+        }
+        if (!callers && !RELATED_SYMBOL.matches(name)) {
+            return failedSearch("Use package.Type or package.Type#method without parameters or line numbers. " +
+                "For literal syntax use text mode in the same scope.")
+        }
+        val result = executeLookup(args.copy(pattern = name))
+        if (!shorthand || result.status != Status.COMPLETE) return result
+        val output = "Method name search includes all overloads.\n" + result.output
+        return result.copy(pattern = args.pattern, output = output.truncate(MAX_OUTPUT_CHARS),
+            displayClipped = result.displayClipped || output.length > MAX_OUTPUT_CHARS ||
+                output.count { it == '\n' } >= MAX_OUTPUT_LINES)
     }
 
     private suspend fun executeLookup(args: Args, globBase: String? = args.path): Result {
@@ -951,8 +975,7 @@ class IntelliJSearchTool(
     private fun findRelated(
         args: Args, scope: GlobalSearchScope, limit: Int, check: () -> Unit
     ): List<SearchMatch> {
-        val name = args.pattern.trim()
-        require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*(#[A-Za-z_$][A-Za-z0-9_$]*)?")))
+        val name = args.pattern
         val paths = ProjectFileAccess(project.basePath)
         val visible = project.service<ProxyAISettingsService>().searchVisibility()
         val index = ProjectFileIndex.getInstance(project)
@@ -999,8 +1022,7 @@ class IntelliJSearchTool(
         limit: Int,
         checkCancelled: () -> Unit
     ): List<SearchMatch> {
-        val name = args.pattern.trim()
-        require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "An exact Java method name is required." }
+        val name = args.pattern
         val locations = linkedMapOf<Triple<String, Int?, Int?>, SearchMatch>()
         val paths = ProjectFileAccess(project.basePath)
         val visible = project.service<ProxyAISettingsService>().searchVisibility()

@@ -201,3 +201,6 @@ and the completion insert handler to avoid unsupported Next Edit requests.
 
 IntraPilot contributors updated Agent session, tab manager, tabbed pane and
 submission handling for automatic first prompt titles.
+
+IntraPilot contributors updated IntelliJSearchTool and functional tests for
+Java symbol input validation and method name shorthand.

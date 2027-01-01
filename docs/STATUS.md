@@ -1,5 +1,11 @@
 # Project status
 
+## Java symbol search input (unreleased)
+
+Malformed usages, implementations and callers queries could raise an IDE internal error inside a non-blocking read action. Validation now precedes the read. Empty parentheses after a method name are accepted as shorthand for all overloads. Unsupported signatures return a correction hint with an unknown match count. Scope and protected paths are unchanged.
+
+The previous search code reproduced both failures on Mac with synthetic inputs. The local patch passed 20 focused tests on Mac and 20 on headless Windows. Neither fixture logged the exceptions after the change. Java 21 class headers passed and all five offline Plugin Verifier verdicts were compatible with experimental API notices. These checks used no live model or deployment data.
+
 ## First prompt tab titles (unreleased)
 
 New Agent tabs use a short local title from the first accepted visible prompt, before the model responds. The extractor looks at up to 2,048 characters and limits the base title to seven words and 44 characters. Links, fenced blocks and common credential patterns are filtered. Generic content gets a fallback label. A task list is no longer required. Follow-ups and task list updates preserve the title. Temporary names stay out of history.

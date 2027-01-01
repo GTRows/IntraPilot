@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Validate Java usages, implementations and callers before scheduling IntelliJ reads. Accept empty method parentheses as shorthand for all overloads and return a correction hint for unsupported signatures.
 - Name new Agent tabs immediately from the first visible task. Keep the title stable in history and preserve manual names, even if the agent later updates its task list.
 - Remove the unsupported global Next Edit action that intercepted Ctrl+Enter. Accepting an inline completion without an import preview no longer starts the same unsupported request.
 - Restore Enter to send in Agent and Chat after typing or pasting. With no send modifiers selected, Shift+Enter inserts one newline. Keep pasted text intact when IntelliJ recreates the input editor.

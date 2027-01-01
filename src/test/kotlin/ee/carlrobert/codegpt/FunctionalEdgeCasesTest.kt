@@ -2575,6 +2575,22 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(matches.map { it.createLookupElement("pickerMethod", null).getObject() }.distinct()).hasSize(4)
     }
 
+    fun testInvalidJavaSearchTargetsReturnActionableErrors() {
+        useSearchContentRoot()
+        for ((mode, pattern) in listOf(
+            "usages" to "demo.Port#cost(int)", "IMPLEMENTATIONS" to "demo.Port#",
+            "implementations" to "demo..Port", "usages" to "demo.Port#cost:42",
+            "usages" to "demo.Port()", "callers" to "demo.Port#cost", "CALLERS" to "cost(*)"
+        )) {
+            val result = runSearch(IntelliJSearchTool.Args(pattern, mode = mode))
+            assertEquals(IntelliJSearchTool.Status.FAILED, result.status)
+            assertNull(result.totalMatches)
+            assertFalse(result.definitiveEmpty())
+            assertTrue(result.output, result.output.contains(if (mode.equals("callers", true)) "method name" else "package.Type#method"))
+            assertFalse(result.output.contains(pattern))
+        }
+    }
+
     fun testIntelliJSearchFollowsUsagesAndImplementationsWithinScope() {
         val source = Files.createDirectories(useSearchContentRoot().resolve("relations"))
         PsiTestUtil.addSourceRoot(myFixture.module, requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(source)))
@@ -2585,6 +2601,11 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertThat(runSearch(query).matches.single().text).contains("demo.Local")
         assertThat(runSearch(query.copy(pattern = "demo.Port")).matches.single().file).endsWith("Local.java")
         assertThat(runSearch(query.copy(mode = "usages")).matches.map { it.file }).anyMatch { it.endsWith("Use.java") }
+        val shorthand = query.copy(pattern = " demo.Port#cost() ")
+        assertThat(runSearch(shorthand).matches).isEqualTo(runSearch(query).matches)
+        assertThat(runSearch(shorthand.copy(mode = "USAGES")).matches).isEqualTo(runSearch(query.copy(mode = "usages")).matches)
+        assertTrue(runSearch(shorthand.copy(path = "relations/demo/Port.java", scope = "file")).matches.isEmpty())
+        assertTrue(runSearch(shorthand.copy(path = ".idea", scope = "directory")).denied())
         assertTrue(runSearch(query.copy(path = "relations/demo/Port.java", scope = "file")).matches.isEmpty())
     }
 
@@ -2682,6 +2703,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             """.trimIndent()
         )
         val result = runSearch(IntelliJSearchTool.Args("getParameterValue", mode = "callers"))
+        val shorthand = runSearch(IntelliJSearchTool.Args("getParameterValue()", mode = "CALLERS"))
+        assertThat(shorthand.matches).isEqualTo(result.matches)
+        assertThat(shorthand.output).contains("overloads")
         assertThat(result.matches).extracting<String> { it.text }
             .containsExactly("review.CallerFixture.callTarget references getParameterValue")
     }
