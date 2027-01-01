@@ -464,7 +464,7 @@ class AgentToolWindowTabPanel(
             return
         }
         if (review != null) {
-            startReview(review, selectedModel)
+            startReview(review, selectedModel, message)
             return
         }
         compactStatus.text = ""
@@ -495,10 +495,7 @@ class AgentToolWindowTabPanel(
             return
         }
 
-        runCatching {
-            project.service<AgentToolWindowContentManager>()
-                .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
-        }
+        markRunning(message)
 
         val rollbackRunId = rollbackService.startSession(sessionId)
         rollbackPanel.refreshOperations()
@@ -551,11 +548,18 @@ class AgentToolWindowTabPanel(
             userInputPanel.currentPromptText() == message.text) userInputPanel.clearText()
     }
 
-    private fun startReview(command: ReviewCommand, model: ModelSelection) {
+    private fun markRunning(message: MessageWithContext) {
+        val manager = project.service<AgentToolWindowContentManager>()
+        manager.nameFromFirstPrompt(agentSession, message)
+        runCatching { manager.setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING) }
+    }
+
+    private fun startReview(command: ReviewCommand, model: ModelSelection, message: MessageWithContext) {
         if (agentSession.mode != AgentRunMode.BUILD || project.service<AgentService>().isSessionRunning(sessionId)) {
             OverlayUtil.showNotification("Use an idle Build tab for PR reviews.", NotificationType.WARNING)
             return
         }
+        project.service<AgentToolWindowContentManager>().nameFromFirstPrompt(agentSession, message)
         clearLandingView()
         userInputPanel.setSubmitEnabled(false)
         userInputPanel.setStopEnabled(true)
@@ -1097,10 +1101,7 @@ class AgentToolWindowTabPanel(
 
     private fun promoteQueuedMessageToActiveRun(message: MessageWithContext) {
         refreshQueuedMessages(promoting = true)
-        runCatching {
-            project.service<AgentToolWindowContentManager>()
-                .setTabStatus(sessionId, AgentToolWindowTabbedPane.TabStatus.RUNNING)
-        }
+        markRunning(message)
 
         val rollbackRunId = rollbackService.startSession(sessionId)
         rollbackPanel.refreshOperations()

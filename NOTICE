@@ -198,3 +198,6 @@ and keyboard dispatch for Agent and Chat.
 
 IntraPilot contributors updated action registration, inline action priority
 and the completion insert handler to avoid unsupported Next Edit requests.
+
+IntraPilot contributors updated Agent session, tab manager, tabbed pane and
+submission handling for automatic first prompt titles.

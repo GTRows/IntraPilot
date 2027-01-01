@@ -15,6 +15,7 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTabbedPane
 import com.intellij.util.ui.JBUI
+import ee.carlrobert.codegpt.agent.AgentRunMode
 import ee.carlrobert.codegpt.agent.AgentService
 import ee.carlrobert.codegpt.conversations.Conversation
 import java.awt.*
@@ -344,7 +345,11 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
     fun resetCurrentlyActiveTabPanel() {
         tryFindActiveTabPanel().ifPresent { tabPanel ->
             val oldSession = tabPanel.getAgentSession()
-            val oldDisplayName = oldSession.displayName
+            val oldDisplayName = when {
+                oldSession.manuallyNamed -> oldSession.displayName
+                oldSession.mode == AgentRunMode.PLAN -> CodeGPTBundle.get("ui.agent.plan")
+                else -> ""
+            }
             closeTabAt(selectedIndex)
             val newSession = AgentSession(
                 UUID.randomUUID().toString(),
@@ -354,7 +359,11 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
                 modelCode = oldSession.modelCode,
                 mode = oldSession.mode,
                 ruleSource = oldSession.ruleSource,
-            ).also { it.modelChoice.selectionId = oldSession.modelChoice.selectionId }
+            ).also {
+                it.modelChoice.selectionId = oldSession.modelChoice.selectionId
+                it.manuallyNamed = oldSession.manuallyNamed
+                it.awaitingTitle = !oldSession.manuallyNamed
+            }
             project.service<AgentToolWindowContentManager>().createNewAgentTab(newSession)
             repaint()
             revalidate()
@@ -450,6 +459,7 @@ class AgentToolWindowTabbedPane(private val project: Project) : JBTabbedPane(), 
         val id = next.getSessionId()
         next.getAgentSession().displayName = title
         next.getAgentSession().manuallyNamed = old.getAgentSession().manuallyNamed
+        next.getAgentSession().awaitingTitle = old.getAgentSession().awaitingTitle
         Disposer.register(this, next)
         activeTabMapping[title] = next
         sessionStates.remove(old.getSessionId())

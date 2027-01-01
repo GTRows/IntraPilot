@@ -1,5 +1,11 @@
 # Project status
 
+## First prompt tab titles (unreleased)
+
+New Agent tabs use a short local title from the first accepted visible prompt, before the model responds. The extractor looks at up to 2,048 characters and limits the base title to seven words and 44 characters. Links, fenced blocks and common credential patterns are filtered. Generic content gets a fallback label. A task list is no longer required. Follow-ups and task list updates preserve the title. Temporary names stay out of history.
+
+A synthetic Agent submission in Ultimate 263.9005.84 on Mac replaced the numbered tab immediately. The title matched the saved checkpoint name after the turn. Duplicate tabs, manual naming and isolation passed. The focused suite passed 33 tests on Mac and 33 on headless Windows. The local patch passed five offline Plugin Verifier checks with experimental API notices. Existing archived names and published packages are unchanged.
+
 ## Ctrl+Enter and Next Edit (unreleased)
 
 The global manual completion action could run in a prompt, even with Next Edit disabled in settings. The unsupported coordinator threw on a worker thread both with and without a configured model. The action is no longer registered or promoted. Accepting an inline completion stops if there is no import preview. Existing inline edit and import acceptance actions remain registered.

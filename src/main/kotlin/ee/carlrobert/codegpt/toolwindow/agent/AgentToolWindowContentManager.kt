@@ -12,6 +12,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindowManager
 import ee.carlrobert.codegpt.agent.AgentService
+import ee.carlrobert.codegpt.agent.MessageWithContext
 import ee.carlrobert.codegpt.agent.AgentProjectRuleSource
 import ee.carlrobert.codegpt.agent.history.AgentHistoryThreadSummary
 import ee.carlrobert.codegpt.agent.history.CheckpointRef
@@ -46,7 +47,9 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
             .subscribe(AgentTabTitleNotifier.AGENT_TAB_TITLE_TOPIC, object : AgentTabTitleNotifier {
                 override fun updateTabTitle(sessionId: String, title: String) {
                     runInEdt {
-                        if (!project.isDisposed && sessionId in activeSessions.keys) renameTab(sessionId, title)
+                        if (!project.isDisposed && activeSessions[sessionId]?.awaitingTitle == true) {
+                            renameTab(sessionId, title)
+                        }
                     }
                 }
             })
@@ -184,6 +187,13 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
         tabbedPane.resetCurrentlyActiveTabPanel()
     }
 
+    internal fun nameFromFirstPrompt(session: AgentSession, message: MessageWithContext) {
+        if (activeSessions[session.sessionId] !== session || !session.awaitingTitle ||
+            session.manuallyNamed || session.scheduled || session.resumeCheckpointRef != null ||
+            !message.uiVisible || message.uiText.isBlank()) return
+        renameTab(session.sessionId, AgentPromptTitle.from(message.uiText))
+    }
+
     fun renameTab(sessionId: String, newName: String) {
         tabbedPane.tryFindTabTitle(sessionId).ifPresent { title ->
             val tabIndex = tabbedPane.indexOfTab(title)
@@ -244,6 +254,7 @@ class AgentToolWindowContentManager(private val project: Project) : Disposable {
     internal fun updateTitle(session: AgentSession, title: String, manual: Boolean) {
         session.displayName = title
         session.manuallyNamed = manual
+        session.awaitingTitle = false
         if (session.conversation.isTemporary) return
         session.agentId?.let { project.service<AgentCheckpointHistoryService>().rememberTitle(it, title, manual) }
         historyChanged()
