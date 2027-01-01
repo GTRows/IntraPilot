@@ -1788,6 +1788,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    private fun approvedLinkHooks() = HookManager(project,object : AgentEvents {
+        override fun onQueuedMessagesResolved(message: MessageWithContext?) = Unit
+        override suspend fun checkToolAccess(request: ToolApprovalRequest): Boolean =
+            request.operation?.tool == "ReadInternalLinks"
+    })
+
     fun testQuestionDefaultAndInternalSearchApproval() {
         val question = """{"header":"Scope","question":"Which one?","options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}"""
         val events = object : AgentEvents {
@@ -6652,7 +6658,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val entry = service.state.confluence
         val previous = entry.snapshot()
         val calls = mutableListOf<String>()
-        val reader = ReadInternalLinksTool(project, "link-fixture", HookManager(project)) { resource ->
+        val reader = ReadInternalLinksTool(project, "link-fixture", approvedLinkHooks()) { resource ->
             calls += resource.url
             val approval = IntegrationPolicy.localApproval(IntegrationProvider.CONFLUENCE, connection, "fixture-binding") {
                 listOf("10.20.30.40")
@@ -6732,7 +6738,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val connection = IntegrationConnection(true, base, "TEAM")
         val links = IntegrationReader.links("$base/spaces/TEAM/pages/42", mapOf(IntegrationProvider.CONFLUENCE to connection))
         val calls = mutableListOf<String>()
-        val reader = ReadInternalLinksTool(project, "link-denial", HookManager(project)) { resource ->
+        val reader = ReadInternalLinksTool(project, "link-denial", approvedLinkHooks()) { resource ->
             calls += resource.url
             "PAGE_RESULT"
         }
@@ -6740,6 +6746,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             IntegrationPolicy.mapper.readTree(call.content).path("requestId").asText()
         )
         runBlocking {
+            val missing = ReadInternalLinksTool(project, "no-callback", HookManager(project)) {
+                error("No approval callback")
+            }
+            assertThat(missing.execute(args(requireNotNull(missing.prepare(links))))).contains("denied")
             val valid = args(requireNotNull(reader.prepare(links)))
             assertThat(reader.execute(ReadInternalLinksTool.Args("https://outside.invalid"))).contains("No pending")
             assertEquals("PAGE_RESULT", reader.execute(valid))
@@ -7150,7 +7160,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             entry.set(IntegrationConnection(true, base, "TEAM"))
             val message = MessageWithContext("$base/spaces/TEAM/pages/42/Example")
             message.submittedLinks = IntegrationReader.agentLinks(message.text)
-            val reader = ReadInternalLinksTool(project, "final-link", HookManager(project)) { "Synthetic notes" }
+            val reader = ReadInternalLinksTool(project, "final-link", approvedLinkHooks()) { "Synthetic notes" }
             val messages = captureAgentTurn(message, false, reader, requestAnotherTool = true)
             assertEquals("ReadInternalLinks", messages.filterIsInstance<PromptMessage.Tool.Call>().single().tool)
             assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content).contains("Synthetic notes")

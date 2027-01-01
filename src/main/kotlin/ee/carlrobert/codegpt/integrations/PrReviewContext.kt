@@ -51,8 +51,11 @@ internal class ReviewAccess(private val project: Project, private val ask: suspe
 
     fun checkPublish(path: String, manual: Boolean) {
         if (!manual) return background(AgentOperation.REVIEW, path)
+        recheck(AgentOperation.REVIEW, path)
+    }
+
+    fun recheck(op: AgentOperation, path: String) {
         trusted()
-        val op = AgentOperation.REVIEW
         val decision = settings.permissionFor(op.tool, path, path)
         check(preferences.choice(op) != AgentChoice.DENY && decision != Decision.DENY &&
             (!settings.hasAllowRulesForTool(op.tool) || decision == Decision.ALLOW))

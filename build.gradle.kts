@@ -129,6 +129,7 @@ dependencies {
 
     implementation(libs.koog.serialization.jackson)
     implementation(libs.jsoup)
+    implementation("org.apache.pdfbox:pdfbox:3.0.8")
     implementation(libs.commons.text)
     implementation(libs.jtokkit)
 

@@ -26,6 +26,7 @@ class CodeGPTProjectActivity : ProjectActivity {
         EditorActionsUtil.refreshActions()
         if (!ApplicationManager.getApplication().isUnitTestMode) {
             project.service<ee.carlrobert.codegpt.integrations.PromptScheduler>().start()
+            project.service<ee.carlrobert.codegpt.integrations.WikiService>().restart()
             project.service<ee.carlrobert.codegpt.integrations.ReviewInboxService>().start()
             project.service<ee.carlrobert.codegpt.agent.context.IndexCoordinator>().restoreOnOpen()
         }

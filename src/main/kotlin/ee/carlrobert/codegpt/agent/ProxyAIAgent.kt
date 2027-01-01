@@ -103,7 +103,10 @@ object ProxyAIAgent {
             .getSession(sessionId)
         val primary = session?.delegation?.primary
         val linkReader = if (primary == null && ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
-            ReadInternalLinksTool(project, sessionId, hookManager) else null
+            ReadInternalLinksTool(project, sessionId, hookManager, scoped = { link, options ->
+                project.getService(ee.carlrobert.codegpt.integrations.WikiService::class.java)
+                    .read(link, modelSelection, session?.conversation?.isTemporary != false, options)
+            }) else null
         val toolRegistry = createToolRegistry(
             linkReader = linkReader,
             project = project,
@@ -366,7 +369,13 @@ object ProxyAIAgent {
             }
             if (linkReader != null) tool(linkReader)
             val sources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
-            if (permitted == null && sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources))
+            if (permitted == null && sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources, scoped = {
+                    provider, connection, query, repository, options ->
+                val temporary = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)
+                    .getSession(sessionId)?.conversation?.isTemporary != false
+                project.getService(ee.carlrobert.codegpt.integrations.WikiService::class.java)
+                    .search(provider, connection, query, repository, parentModelSelection, temporary, options)
+            }))
             if (enabled(SubagentTool.READ)) tool(ReadTool(project, sessionId, hookManager) { ReadAllowance.current() })
             if (mode == AgentRunMode.BUILD) {
                 if (enabled(SubagentTool.EDIT)) {

@@ -21,7 +21,8 @@ internal data class ApprovedIntegration(
     val digest: String,
     val local: Boolean = false,
     val reviewActions: Set<ReviewAction> = emptySet(),
-    val inbox: InboxGrant? = null
+    val inbox: InboxGrant? = null,
+    val research: Set<WikiFeature> = emptySet()
 ) {
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
@@ -85,6 +86,9 @@ internal object IntegrationPolicy {
         }
     }
 
+    fun wiki(connection: IntegrationConnection): ApprovedIntegration =
+        parse(requireNotNull(managedPolicy()), IntegrationProvider.CONFLUENCE, connection)
+
     private fun managedPolicy(): ByteArray? = try {
         ConnectionPolicy.readApprovalFile(POLICY_FILE)
     } catch (_: MissingConnectionApprovalFile) {
@@ -132,7 +136,7 @@ internal object IntegrationPolicy {
         val entries = root["integrations"]
         require(entries.isArray && entries.size() in 1..32)
         val approvals = entries.map { entry ->
-            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions", "reviewInbox") ==
+            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions", "reviewInbox", "research") ==
                 setOf("provider", "baseUrl", "scope", "addresses", "credentialVersion"))
             val kind = IntegrationProvider.valueOf(entry["provider"].strictText())
             val entryBase = parseBase(entry["baseUrl"].strictText())
@@ -142,14 +146,19 @@ internal object IntegrationPolicy {
             require(addresses.isNotEmpty() && credential.matches(Regex("[A-Za-z0-9-]{16,80}")))
             val pages = entry["pageIds"]?.let {
                 require(kind == IntegrationProvider.CONFLUENCE)
-                it.textList(64).onEach { id -> require(identifier.matches(id)) }.toSet()
+                it.textList(2048).onEach { id -> require(identifier.matches(id)) }.toSet()
             }.orEmpty()
             val actions = entry["reviewActions"]?.let { values ->
                 require(kind != IntegrationProvider.CONFLUENCE && values.isArray && values.size() <= 2)
                 values.map { ReviewAction.valueOf(it.strictText()) }.toSet().also { require(it.size == values.size()) }
             }.orEmpty()
             ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes),
-                reviewActions = actions, inbox = entry["reviewInbox"]?.let { inbox ->
+                research = entry["research"]?.let { values ->
+                    require(kind == IntegrationProvider.CONFLUENCE && pages.isNotEmpty())
+                    values.textList(WikiFeature.entries.size).map { WikiFeature.valueOf(it) }.toSet().also {
+                        require(it.size == values.size() && WikiFeature.RESEARCH in it)
+                    }
+                }.orEmpty(), reviewActions = actions, inbox = entry["reviewInbox"]?.let { inbox ->
                     require(kind == IntegrationProvider.BITBUCKET && inbox.isObject &&
                         inbox.fieldNames().asSequence().toSet() - "jira" == setOf("user", "automatic", "decisions"))
                     val user = inbox["user"].strictText()

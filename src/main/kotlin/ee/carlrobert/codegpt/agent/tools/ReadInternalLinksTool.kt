@@ -15,6 +15,7 @@ internal class ReadInternalLinksTool(
     project: Project,
     sessionId: String,
     private val hookManager: HookManager,
+    private val scoped: (suspend (IntegrationLink, ee.carlrobert.codegpt.integrations.WikiOptions) -> String)? = null,
     private val read: suspend (IntegrationLink) -> String = IntegrationReader::readLink
 ) : BaseTool<ReadInternalLinksTool.Args, String>(
     name = "ReadInternalLinks",
@@ -29,6 +30,7 @@ internal class ReadInternalLinksTool(
     @Serializable
     data class Args(val requestId: String)
 
+    private val wikiProject = project
     private data class Pending(val id: String, val links: List<IntegrationLink>)
     private val pending = AtomicReference<Pending?>()
 
@@ -53,16 +55,36 @@ internal class ReadInternalLinksTool(
             return "No links read. Ask the user to send at most ${IntegrationReader.MAX_LINKS} links at a time."
         }
         val operation = ee.carlrobert.codegpt.settings.agents.AgentOperation.LINKS
+        val research = ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject)
+        val expansion = if (research.enabled && request.links.any {
+                it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE
+            }) "\nConfluence research: " + research.features().joinToString() else ""
         val requestAccess = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
             ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,
-            operation.label, "Read ${request.links.size} links submitted in this message?",
+            operation.label, "Read ${request.links.size} links submitted in this message?" + expansion,
             operation = operation
         )
-        if (hookManager.agentEvents?.checkToolAccess(requestAccess) == false) {
+        if (hookManager.agentEvents?.checkToolAccess(requestAccess) != true) {
             return "Internal link read denied. Do not retry."
         }
+        val titles = request.links.filter {
+            it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE &&
+                it.url.contains("/display/")
+        }
+        if (research.enabled && titles.isNotEmpty()) {
+            val approval = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
+                ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,
+                "Find Confluence pages", "Resolve submitted titles in the approved space and send excerpts to the selected model?",
+                operation = ee.carlrobert.codegpt.settings.agents.AgentOperation.INTERNAL_SEARCH, target = "CONFLUENCE")
+            if (hookManager.agentEvents?.checkToolAccess(approval) != true) return "Title search denied. Do not retry."
+        }
         return try {
-            IntegrationReader.previewLinks(request.links, read)
+            IntegrationReader.previewLinks(request.links) { link ->
+                if (link.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE) {
+                    check(research == ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject))
+                }
+                scoped?.invoke(link,research) ?: read(link)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

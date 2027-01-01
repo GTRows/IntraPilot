@@ -556,6 +556,9 @@ public class ChatMessageResponseBody extends JPanel {
       if (!ACTIVATED.equals(event.getEventType())) {
         return;
       }
+      if (ee.carlrobert.codegpt.integrations.WikiService.open(project, event.getDescription())) {
+        return;
+      }
       VirtualFile file = ModelFileAccess.findProjectFile(project, event.getDescription());
       if (file != null) {
         new com.intellij.openapi.fileEditor.OpenFileDescriptor(project, file).navigate(true);

@@ -1113,3 +1113,10 @@ DOMPurify 3.1.6
 js-yaml 4.1.0
   texts/js-yaml-4.1.0/LICENSE
   Source: https://raw.githubusercontent.com/nodeca/js-yaml/4.1.0/LICENSE
+
+Apache PDFBox, FontBox and PDFBox IO 3.0.8
+  Apache License 2.0. Each JAR includes META-INF/LICENSE and META-INF/NOTICE.
+  Preserve the bundled font, glyph, library and Unicode acknowledgments.
+
+Apache Commons Logging 1.4.0
+  Apache License 2.0. The JAR includes META-INF/LICENSE.txt and META-INF/NOTICE.txt.

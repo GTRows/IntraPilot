@@ -24,12 +24,19 @@ internal fun reviewBinding(project: Project, options: ReviewOptions): ReviewBind
     if (app != null) require(approvals.all {
         it.inbox!!.jira == fingerprint(listOf(app.base, app.id, app.binding, options.jiraProject).joinToString("\n"))
     })
+    val wiki = wikiOptions(project).takeIf { it.enabled && it.review }
+    val research = wiki?.let {
+        val scope = wikiBinding(project,it)
+        require(it.binding == scope.digest)
+        scope
+    }
     val digest = fingerprint(listOf(project.locationHash, approvals.first().digest, connection, model.provider,
         model.serviceId, model.llmModel.id, app?.id, app?.binding,
-        IntegrationPolicy.mapper.writeValueAsString(options.copy(authorization = ""))).joinToString("\n"))
+        IntegrationPolicy.mapper.writeValueAsString(options.copy(authorization = ""))).joinToString("\n") + research?.digest.orEmpty())
     val description = approvals.first().base.toASCIIString() + " / " + approvals.first().inbox!!.user +
         "\n" + approvals.joinToString { it.scope } + "\nAgent: " + model.displayName +
-        if (app == null) "" else "\nJira: " + app.name + " / " + options.jiraProject
+        (if (app == null) "" else "\nJira: " + app.name + " / " + options.jiraProject) +
+        (research?.let { "\nConfluence: " + it.grant.base + " / " + it.grant.scope } ?: "")
     return ReviewBinding(connection, approvals, model, app, digest, description)
 }
 
@@ -41,7 +48,7 @@ internal enum class InboxGroup(val title: String) {
 }
 
 internal data class InboxResult(val snapshot: PrSnapshot, val report: ReviewReport,
-    val previous: ReviewBaseline, val discussed: Set<Pair<String, Int>>)
+    val previous: ReviewBaseline, val discussed: Set<Pair<String, Int>>, val evidenceDigest: String = "")
 
 internal data class ReviewRow(val scope: String, val pr: AssignedPr, val group: InboxGroup, val message: String,
     val result: InboxResult? = null, val mayVote: Boolean = false) {
@@ -178,7 +185,8 @@ internal class ReviewInboxService(private val project: Project, private val scop
                     val previous = store.baseline(key)
                     val context = PrReviewContext(project, snapshot, options, access, binding.approvals.map { it.scope }.toSet())
                     if (row.pr.description != snapshot.description) context.notes.add("PR description truncated.")
-                    val spec = jira(snapshot, context.notes)
+                    val (spec, evidenceDigest) = specification(snapshot, context.notes)
+                    checkActive()
                     val report = ReviewEngine(options).inspect(snapshot, previous, spec, context.notes, context.inspected,
                         { part -> context.collect(part) }) { instructions, data ->
                         checkActive()
@@ -197,7 +205,7 @@ internal class ReviewInboxService(private val project: Project, private val scop
                     else store.retry(key, stamp)
                     val ready = row.copy(group = InboxGroup.ATTENTION, message = report.findings.size.toString() +
                         " findings" + if (!partial) "" else " | Partial: " + report.notes.first(),
-                        result = InboxResult(snapshot, report, previous, discussed),
+                        result = InboxResult(snapshot, report, previous, discussed, evidenceDigest),
                         mayVote = row.pr.undecided && binding.connection.askComment && api.grant.decisions &&
                             access.allows(AgentOperation.REVIEW, api.url + "/" + row.pr.number))
                     update(ready)
@@ -223,6 +231,18 @@ internal class ReviewInboxService(private val project: Project, private val scop
                 if (failed == 0) "" else " | $failed repositories unavailable"
         }
 
+        suspend fun specification(snapshot: PrSnapshot, notes: MutableSet<String>, revalidate: Boolean = false): Pair<String, String> {
+            val jira = jira(snapshot,notes)
+            val wiki = wikiOptions(project)
+            if (!wiki.enabled || !wiki.review) return jira to fingerprint(jira)
+            val id = jira.substringBefore('\n').takeIf {
+                options.jiraProject.isNotEmpty() && it.startsWith(options.jiraProject + "-")
+            }.orEmpty()
+            val report = project.service<WikiService>().evidence(snapshot.description + "\n" + jira,id,binding.model,revalidate)
+            if (revalidate) check(!report.partial && report.pages.isNotEmpty())
+            return reviewSpec(jira,report,notes) to fingerprint(jira + "\n" + report.signature())
+        }
+
         suspend fun jira(snapshot: PrSnapshot, notes: MutableSet<String>): String {
             val app = binding.jira ?: return ""
             val keys = Regex("""\b""" + options.jiraProject + """-[1-9][0-9]{0,9}\b""")
@@ -242,7 +262,9 @@ internal class ReviewInboxService(private val project: Project, private val scop
             val fields = issue.path("fields")
             val text = fields.path("summary").asText("") + "\n" + fields.path("description").asText("")
             if (text.isBlank() || text.length > 3500) notes.add("Incomplete Jira requirements.")
-            return text.take(3500)
+            val result = keys.single() + "\n" + text
+            if (result.length > 3500) notes.add("Incomplete Jira requirements.")
+            return result.take(3500)
         }
 
         suspend fun preview(row: ReviewRow, vote: String?) {
@@ -296,6 +318,12 @@ internal class ReviewInboxService(private val project: Project, private val scop
                 check(baseline.head == snapshot.head)
                 check(plan.comments.none { store.delivery(snapshot.identity + it.key) == "pending" })
                 check(!automatic || !store.pending(snapshot.identity))
+                if (binding.jira != null || wikiOptions(project).let { it.enabled && it.review }) {
+                    val notes = linkedSetOf<String>()
+                    val current = specification(snapshot, notes, revalidate = true)
+                    check(current.second == row.result.evidenceDigest && (!automatic || notes.isEmpty()))
+                    checkActive()
+                }
                 val voted = api.publish(row.pr, snapshot, plan, automatic, { id ->
                     checkActive()
                     val mark = snapshot.identity + id

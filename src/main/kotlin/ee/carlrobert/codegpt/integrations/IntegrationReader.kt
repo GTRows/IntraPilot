@@ -136,6 +136,50 @@ internal object IntegrationReader {
         }
     }
 
+    internal fun verifyWikiText(grant: ApprovedIntegration, report: WikiReport) {
+        val token = CredentialsStore.getApprovedCredential(CONFLUENCE.credentialKey,grant.credentialVersion)
+        require(report.pages.none { token in it.text || token in it.title || token in it.url })
+    }
+
+    internal suspend fun wikiRead(request: IntegrationGet, expected: IntegrationConnection,
+                                  approved: ApprovedIntegration, guard: () -> Unit): ByteArray {
+        val key = CONFLUENCE.credentialKey
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
+        fun verify() {
+            job.ensureActive()
+            guard()
+            check(service<IntegrationSettings>().connection(CONFLUENCE) == expected)
+            IntegrationPolicy.verify(approved, expected)
+            check(CredentialsStore.bindingId(key) == approved.credentialVersion)
+        }
+        require(!approved.local && approved.provider == CONFLUENCE && expected.enabled && expected.readResource)
+        require(approved.base == IntegrationPolicy.parseBase(expected.baseUrl) && approved.scope == expected.scope)
+        require(approved.research.contains(WikiFeature.RESEARCH))
+        val uri = request.uri
+        val download = request.accept == "application/octet-stream"
+        require(uri.normalize() == uri && uri.rawFragment == null && uri.scheme == "https" &&
+            uri.rawAuthority == approved.base.rawAuthority && uri.rawPath.startsWith(approved.base.rawPath + "/"))
+        val path = uri.rawPath.removePrefix(approved.base.rawPath)
+        if (download) {
+            require(WikiFeature.FILES in approved.research && path.startsWith("/download/attachments/"))
+            require(path.removePrefix("/download/attachments/").substringBefore('/') in approved.pageIds)
+        } else {
+            require(path.startsWith("/rest/api/content/"))
+            val page = path.removePrefix("/rest/api/content/").substringBefore('/')
+            require(if (page == "search") expected.searchSpace else page in approved.pageIds)
+        }
+        verify()
+        val token = CredentialsStore.getApprovedCredential(key, approved.credentialVersion)
+        require(token.length in 8..4096 && token.all { it in '!'..'~' })
+        return withTimeoutOrNull(30_000) {
+            sendPinned(approved.base.host, approved::resolve, true, false, uri, request.accept,
+                token, null, ::verify, limit = if (download) 6 * 1024 * 1024 else 1536 * 1024).also {
+                verify()
+                require(!it.decodeToString().contains(token))
+            }
+        } ?: throw IntegrationIssue("timeout")
+    }
+
     internal fun inbox(connection: IntegrationConnection, approval: ApprovedIntegration, guard: (Boolean) -> Unit): InboxApi {
         require(!approval.local && approval.provider == BITBUCKET && approval.inbox != null)
         val key = BITBUCKET.credentialKey
@@ -305,7 +349,7 @@ internal object IntegrationReader {
 
     private suspend fun sendPinned(host: String, resolve: (String) -> Array<java.net.InetAddress>,
         ideTls: Boolean, gitlab: Boolean, uri: URI, accept: String, token: String, json: String?,
-        verify: () -> Unit, method: String = if (json == null) "GET" else "POST", oauth: Boolean = false): ByteArray {
+        verify: () -> Unit, method: String = if (json == null) "GET" else "POST", oauth: Boolean = false, limit: Int = BYTE_LIMIT): ByteArray {
         require(if (json == null) method == "GET" else method in setOf("POST", "PUT", "PATCH"))
         val client = if (ideTls)
             HttpClientProvider.createPinnedClient(host, resolve, verify, HttpClientProvider.modelTlsContext())
@@ -339,8 +383,8 @@ internal object IntegrationReader {
             return statement.execute { response ->
                 if (response.status != HttpStatusCode.OK && !(body != null && response.status in setOf(HttpStatusCode.Created, HttpStatusCode.NoContent)))
                     throw IntegrationIssue("httpError", response.status.value)
-                val bytes = response.bodyAsChannel().readRemaining((BYTE_LIMIT + 1).toLong()).readByteArray()
-                require(bytes.size <= BYTE_LIMIT) { "Integration response is too large" }
+                val bytes = response.bodyAsChannel().readRemaining((limit + 1).toLong()).readByteArray()
+                require(bytes.size <= limit) { "Integration response is too large" }
                 verify()
                 bytes
             }
@@ -481,6 +525,15 @@ internal object IntegrationReader {
         return IntegrationProvider.entries.any { settings.connection(it).allowsRead(it, false) }
     }
 
+    internal fun wikiTitle(base: URI, scope: String, url: String): String? {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        if (uri.scheme != "https" || uri.rawAuthority != base.rawAuthority || uri.rawQuery != null ||
+            uri.normalize() != uri || scope.isBlank()) return null
+        val prefix = base.rawPath + "/display/" + scope + "/"
+        if (!uri.rawPath.orEmpty().startsWith(prefix)) return null
+        return uri.path.substringAfterLast("/display/$scope/").replace('+',' ').takeIf(::validTerms)
+    }
+
     internal fun links(text: String, connections: Map<IntegrationProvider, IntegrationConnection>): List<IntegrationLink> {
         val bases = connections.mapNotNull { (provider, connection) ->
             if (!connection.allowsRead(provider, false)) return@mapNotNull null
@@ -499,10 +552,13 @@ internal object IntegrationReader {
                 val service = bases.singleOrNull { (provider, base, scope) ->
                     runCatching {
                         val target = if (provider == BITBUCKET && scope.isEmpty()) repositoryFromLink(base, url) else scope
-                        linkId(provider, base, target, provider.supportsDiscovery, url)
+                        if (provider == CONFLUENCE && connections[provider]?.searchSpace == true &&
+                            wikiTitle(base,scope,url) != null) return@runCatching
+                        linkId(provider, base, target, provider.supportsDiscovery,
+                            if (provider == CONFLUENCE) url.substringBefore('#') else url)
                     }.isSuccess
                 } ?: continue
-                matches.add(IntegrationLink(service.first, url))
+                matches.add(IntegrationLink(service.first, if (service.first == CONFLUENCE) url.substringBefore('#') else url))
                 if (matches.size > MAX_LINKS) return matches.toList()
             }
         }
@@ -522,7 +578,7 @@ internal object IntegrationReader {
         }.joinToString("\n\n")
     }
 
-    private fun linkId(
+    internal fun linkId(
         provider: IntegrationProvider, base: URI, scope: String, local: Boolean, reference: String
     ): String {
         val link = URI(reference)
@@ -609,11 +665,12 @@ internal object IntegrationReader {
         }.trimEnd()
     }
 
-    private fun pageText(storage: String): String {
+    internal fun pageText(storage: String): String {
         val body = Jsoup.parseBodyFragment(storage).body()
         body.select("script,style,noscript").remove()
         body.getElementsByTag("ac:parameter").toList().forEach { it.remove() }
         for (element in body.getAllElements()) {
+            if (element.normalName() == "li") element.prependText("- ")
             when (element.normalName()) {
                 "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
                 "blockquote", "ac:structured-macro" -> element.appendText("\n")
@@ -624,7 +681,7 @@ internal object IntegrationReader {
             .replace(Regex("""\n{3,}"""), "\n\n").trim()
     }
 
-    private fun isInSpace(approved: ApprovedIntegration, node: JsonNode): Boolean =
+    internal fun isInSpace(approved: ApprovedIntegration, node: JsonNode): Boolean =
         node.path("type").asText() == "page" && node.path("space").text("key").let {
             if (approved.local && approved.scope.isEmpty()) it.matches(Regex("[A-Za-z0-9_~][A-Za-z0-9_.-]{0,79}"))
             else it == approved.scope

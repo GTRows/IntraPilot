@@ -207,9 +207,12 @@ internal class BitbucketReviewer(
                 throw ReviewProblem("No previous review in this project. Use /review-pr in a regular Agent tab first.")
             val spec = command.specification?.let {
                 if (!access.allows(AgentOperation.LINKS, it)) throw ReviewProblem("Confluence page read denied.")
-                IntegrationReader.preview(IntegrationProvider.CONFLUENCE, it, false)
+                if (it.contains("/display/") && !access.allows(AgentOperation.INTERNAL_SEARCH,"CONFLUENCE"))
+                    throw ReviewProblem("Confluence title search denied.")
+                project.service<WikiService>().read(IntegrationLink(IntegrationProvider.CONFLUENCE, it), model, temporary)
             }.orEmpty()
             val context = PrReviewContext(project, snapshot, options, access)
+            if (spec.length > 3500 || "\nPARTIAL:" in spec) context.notes.add("Specification coverage is incomplete.")
             val engine = ReviewEngine(options)
             var partNo = 0
             val report = engine.inspect(snapshot, baseline, spec, context.notes, context.inspected, { part ->
