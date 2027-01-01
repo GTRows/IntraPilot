@@ -6881,6 +6881,37 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testFirstTurnBatchesEighteenSubmittedConfluenceRootsAndDeliversAllSections() {
+        val base = "https://docs.invalid/wiki"
+        val entry = service<ee.carlrobert.codegpt.integrations.IntegrationSettings>().state.confluence
+        val previous = entry.snapshot()
+        val library = service<ee.carlrobert.codegpt.integrations.WikiLibrary>()
+        val original = library.state.options
+        val indexes = library.state.indexes
+        try {
+            entry.set(IntegrationConnection(true, base))
+            val options = ee.carlrobert.codegpt.integrations.WikiOptions(enabled = true, tree = true)
+            library.save(project.locationHash, options)
+            val message = MessageWithContext("Inspect trees\n" + (100..117).joinToString("\n") {
+                "$base/pages/viewpage.action?pageId=$it"
+            })
+            message.submittedLinks = IntegrationReader.agentLinks(message.text)
+            assertEquals(18, message.submittedLinks.size)
+            val reader = ReadInternalLinksTool(project, "batch", approvedLinkHooks(), traversal = { batch, current, goal, delivery ->
+                assertEquals(message.text, goal)
+                assertEquals(options, current)
+                ee.carlrobert.codegpt.integrations.WikiTreeTest().manyRoots(batch, 18, 10, false, delivery)
+            }, scoped = { _, _ -> error("Unexpected ordinary read") })
+            val messages = captureAgentTurn(message, false, reader, recall = true)
+            assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content)
+                .contains("Root 18/18", "CITATION", "unique=11")
+        } finally {
+            entry.set(previous)
+            library.state.options = original
+            library.state.indexes = indexes
+        }
+    }
+
     fun testAgentGroupsSubmittedConfluenceRootsAcrossSpacesOnce() {
         val base = "https://docs.invalid/wiki"
         val connection = IntegrationConnection(true, base)
@@ -6945,7 +6976,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     private fun captureAgentTurn(
         input: MessageWithContext, resume: Boolean = true, linkReader: ReadInternalLinksTool? = null,
-        requestAnotherTool: Boolean = false
+        requestAnotherTool: Boolean = false, recall: Boolean = false
     ): List<PromptMessage> {
         val session = "selection-continuation-fixture"
         val continuations = java.util.concurrent.ConcurrentHashMap<String, PendingRunContinuation>()
@@ -6959,6 +6990,21 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val executor = object : PromptExecutor() {
             override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): List<PromptMessage.Response> {
                 requests += prompt
+                if (recall) {
+                    val n = requests.size
+                    val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
+                    val prefix = results.first().content.substringAfter("requestId=").substringBefore(":N")
+                    if (n > 1) {
+                        val expected = listOf("100", "108010", "117010")[n - 2]
+                        assertTrue(prompt.messages.filterIsInstance<PromptMessage.User>().last().content.contains("Value $expected"))
+                        assertFalse(results.any { it.content.contains("Value $expected") })
+                    }
+                    if (n <= 3) {
+                        val section = listOf(1, 99, 198)[n - 1]
+                        return listOf(PromptMessage.Tool.Call("chunk$n", "ReadInternalLinks",
+                            """{"requestId":"$prefix:$section"}""", ResponseMetaInfo.Empty))
+                    }
+                }
                 if (requestAnotherTool) return listOf(searchCall("late"))
                 return listOf(PromptMessage.Assistant("Finished.", ResponseMetaInfo.Empty))
             }
@@ -6983,7 +7029,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 prompt = prompt("selection") { system("Synthetic code assistant.") },
                 model = LLModel(id = "fixture", provider = CustomOpenAILLMClient.CustomOpenAI,
                     capabilities = emptyList(), contextLength = 8192),
-                maxAgentIterations = 5,
+                maxAgentIterations = if (recall) 20 else 5,
                 serializer = koogJsonSerializer
             ),
             toolRegistry = ToolRegistry { if (linkReader != null) tool(linkReader) }
@@ -7011,6 +7057,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             else assertEquals("Finished.", output)
         } finally {
             runBlocking { agent.close() }
+        }
+        if (recall) {
+            assertEquals(4, requests.size)
+            return requests.first().messages
         }
         return requests.single().messages
     }

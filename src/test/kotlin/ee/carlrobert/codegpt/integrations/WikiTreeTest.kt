@@ -77,6 +77,121 @@ class WikiTreeTest {
             }
         }
 
+    internal suspend fun manyRoots(links: List<IntegrationLink>, count: Int, width: Int, persistent: Boolean, delivery: WikiDelivery = WikiDelivery()): String {
+        delivery.bind {}
+        val roots = (100 until 100 + count).map(Int::toString)
+        roots.forEach { id ->
+            children[id] = (1..width).map { id + "0" + it }.onEach { parents[it] = listOf(id) }
+        }
+        val seen = mutableListOf<String>()
+        val local = listOf(IntegrationPolicy.research(connection, "opaque").single())
+        val result = WikiBatch.scan(links, index, base, 4096,
+            { engine(options.copy(index = persistent), local) }, {}, {}, {}, delivery) { _, evidence ->
+                seen.add(evidence)
+                "CITATION " + seen.size
+            }
+        val prefix = result.substringAfter("requestId=").substringBefore(":N")
+        for (n in listOf(1, count * (width + 1) / 2, count * (width + 1))) {
+            assertTrue(delivery.select("$prefix:$n"))
+            assertTrue(requireNotNull(delivery.take()).contains("Value " + attempts[n - 1]))
+        }
+        assertFalse(delivery.select("$prefix:0"))
+        val body = seen.joinToString("")
+        val all = roots.flatMap { listOf(it) + children.getValue(it) }
+        assertEquals(count * (width + 1), all.size)
+        assertEquals(all, Regex("""Value (\d+)""").findAll(body).map { it.groupValues[1] }.toList())
+        assertTrue(seen.size > 1 && result.contains("CITATION " + seen.size))
+        assertTrue(index.pendingRoots.isEmpty() && index.walks.isEmpty())
+        assertTrue(result.contains("Root $count/$count") && result.contains("unique=" + (width + 1)))
+        return result
+    }
+
+    @Test fun fiftyRootsAcrossGroups() = runBlocking {
+        manyRoots((100..149).map { link(it.toString()) }, 50, 1, false)
+        Unit
+    }
+
+    @Test fun automaticallyResumeLongDeepBodiesWithoutDiskAndReportDeniedRoots() = runBlocking {
+        text["2"] = "abcdefghij".repeat(12000)
+        restricted = "8"
+        val received = StringBuilder()
+        val result = WikiBatch.scan(listOf(link("8"),link("1"),link("1"),link("3")), index, base, 3000,
+            { engine(options.copy(index = false),listOf(IntegrationPolicy.research(connection, "opaque").single())) },
+            {}, {}, {}) { _, chunk -> received.append(chunk); "done" }
+        assertTrue(result.contains("PARTIAL") && result.contains("Root 3/3") && result.contains("unique=3"))
+        assertTrue(received.contains("parent 2 | page 3 v1"))
+        assertEquals(12000, Regex("abcdefghij").findAll(received.toString().substringAfter("Page 2\n")
+            .replace(Regex("(?s)\nRoot 2/3.*?Page 2\n"), "")).count())
+        assertTrue(index.walks.isEmpty())
+    }
+
+    @Test fun interruptedScanUsesOnlyAcknowledgedCursorAndNumericRootsAfterRestart() = runBlocking {
+        children["1"] = (100..215).map { it.toString() }.onEach { parents[it] = listOf("1") }
+        val store = WikiLibrary()
+        store.save("fixture",options)
+        var calls = 0
+        val seen = StringBuilder()
+        try {
+            WikiBatch.scan(listOf(link("1"),link("8")), index, base, 20000, { engine() }, {},
+                { store.remember("fixture",options,store.revision("fixture"),index) }, {}) { _, chunk ->
+                    if (++calls == 2) throw CancellationException()
+                    seen.append(chunk)
+                    "notes"
+                }
+            fail("Expected cancellation")
+        } catch (_: CancellationException) {}
+        val fresh = WikiLibrary()
+        fresh.loadState(store.state)
+        index = fresh.index("fixture",options)
+        assertFalse(store.state.indexes.values.single().contains("Value "))
+        assertTrue(fresh.index("other",options).pendingRoots.isEmpty())
+        assertTrue(fresh.index("fixture",options.copy(binding="changed")).pendingRoots.isEmpty())
+        val roots = WikiBatch.resume(base,index)
+        assertEquals(listOf(link("1"),link("8")), roots)
+        WikiBatch.scan(roots, index, base, 20000, { engine() }, {}, {}, {}) { _, chunk ->
+            seen.append(chunk)
+            "notes"
+        }
+        assertEquals(listOf("1") + children.getValue("1") + listOf("8","7"),
+            Regex("""Value (\d+)""").findAll(seen).map { it.groupValues[1] }.toList())
+        assertTrue(index.walks.isEmpty() && index.pendingRoots.isEmpty())
+    }
+
+    @Test fun smallScanIsInlineAndCheckpointRemainsUntilModelReceipt() = runBlocking {
+        val delivery = WikiDelivery()
+        val store = WikiLibrary()
+        store.save("fixture", options)
+        val revision = store.revision("fixture")
+        var allowed = true
+        delivery.bind { check(allowed) }
+        delivery.onAcknowledged { previous, confirmed ->
+            store.confirm("fixture", options, revision, previous, confirmed)
+        }
+        val result = WikiBatch.scan(listOf(link("1")), index, base, 5000, { engine() }, {},
+            { store.remember("fixture", options, revision, index) }, {}, delivery) { _, _ -> error("Unexpected model") }
+        assertFalse(result.contains("Value 1"))
+        assertEquals(listOf(link("1")), WikiBatch.resume(base, store.index("fixture", options)))
+        assertTrue(requireNotNull(delivery.take()).contains("Value 3"))
+        delivery.acknowledge()
+        assertTrue(store.index("fixture", options).pendingRoots.isEmpty())
+        assertFalse(store.state.indexes.values.single().contains("Value "))
+        val prefix = result.substringAfter("requestId=").substringBefore(":N")
+        assertTrue(delivery.select("$prefix:1"))
+        allowed = false
+        assertTrue(requireNotNull(delivery.take()).contains("Access changed"))
+    }
+
+    @Test fun stalledRootDoesNotStarveIndependentTree() = runBlocking {
+        var slices = 0
+        val result = WikiBatch.scan(listOf(link("1"), link("8")), index, base, 4000, {
+            if (++slices <= 2) WikiTree(grants(),options,index) { _, _, _ -> throw IntegrationIssue("timeout") }
+            else engine()
+        }, {}, {}, {}) { _, _ -> error("Unexpected analysis") }
+        assertTrue(result.contains("stalled") && result.contains("Value 7"))
+        assertEquals(listOf(link("1")), WikiBatch.resume(base, index))
+        assertEquals(3, slices)
+    }
+
     @Test fun managedSpacesAndRootsAreExplicit() {
         assertEquals(listOf("DOC","OPS"), grants().map { it.scope })
         assertEquals("DOC",grants(key = "DOC").single().scope)
