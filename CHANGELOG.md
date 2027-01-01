@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01 (GitHub pre-release)
+
 ### 0.9.0 Windows paths and Java compatibility
 
 - Preserve Windows file and directory identity checks on long local drive paths. A failed native metadata query previously blocked ordinary files in deeply nested modules.

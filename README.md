@@ -56,9 +56,15 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## 0.8.0 preview
+## 0.9.0 GitHub preview
 
-The [archived 0.8.0 preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) contains 38 classes compiled for Java 25. It cannot run reliably on Java 21, even where the IDE build number matches. Avoid installing it on those runtimes. The 0.9.0 development build targets Java 21 and remains under review. See [validation status](docs/STATUS.md).
+[Download the unsigned 0.9.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.9.0-252.27397.103/IntraPilot-0.9.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In Settings > Plugins use the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart the IDE.
+
+Use only approved test environments with synthetic data. Independent network and process verification is pending. The preview has no production approval. See [validation status](docs/STATUS.md).
+
+For [Confluence research](docs/CONFLUENCE.md), approve a synthetic parent and its child separately. Enable research and child traversal for the project, then paste the parent link into Agent. Check the cited child revision after editing the test page. A partial scan cannot establish that a rule is absent.
+
+The [archived 0.8.0 preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) contains 38 classes compiled for Java 25. It cannot run reliably on Java 21, even where the IDE build number matches. Avoid installing it on those runtimes.
 
 For a first Bitbucket Data Center test, follow [the managed inbox setup](docs/PR_REVIEWS.md). Start with a read-only credential, automatic publication and decisions disabled, and **Auto-review, ask before publishing**. Choose **Quick** if the PR branch is not checked out. Opening the plugin alone does not start polling.
 

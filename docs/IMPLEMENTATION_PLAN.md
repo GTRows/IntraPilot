@@ -39,7 +39,8 @@
 - [x] Repeat the synthetic Mac suite, Ultimate probes, package inventory and five offline compatibility checks.
 - [x] Check actual class versions against the Java baseline and repeat the headless suite on Windows with deep project paths.
 - [ ] Complete reachability and native dependency review from the [interim inventory](security/NETWORK_INVENTORY.md).
-- [ ] Complete independent runtime and deployment acceptance under SECURITY.md before normal distribution. No test publication.
+- [ ] Complete independent runtime and deployment acceptance under SECURITY.md before normal distribution.
+- [x] Verify the metadata-only repack for the owner-approved 0.9.0 GitHub pre-release. Keep both blockers and exclude Marketplace.
 
 ## 0.9.0 Confluence research
 

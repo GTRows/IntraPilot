@@ -1,6 +1,6 @@
 # Project status
 
-## 0.9.0 Confluence research (development)
+## 0.9.0 Confluence research (GitHub pre-release)
 
 [Research setup and acceptance](CONFLUENCE.md) covers internal page trees, topic and title lookup, attachments, citations, index refresh and PR evidence. Existing grants do not turn these features on.
 
@@ -8,7 +8,9 @@ Mac offline validation used a local overlay on the 0.8.0 package, 183 matching s
 
 In IU 263.9005.84 Ultimate the registered project settings rendered, the project index round-tripped through XML in memory, an out-of-grant seed made no requests and an incomplete synthetic specification raised a review warning. Five real internal text-model calls answered correctly using synthetic evidence for a child page, a changed rule, a PR specification, a DOCX attachment and a JavaScript line. The fixture called the explorer and model directly. It did not measure model tool selection. The temporary test services stopped.
 
-Deployment checks still include live Confluence permissions and attachment delivery, Jira and Bitbucket interoperability, vision-model output, sustained background refresh, restart persistence, Windows VDI and independent network and process evidence. Distribution is on hold until normal acceptance. No EAP or pre-release exception applies. Keep the startup and publication boundaries in force.
+Deployment checks still include live Confluence permissions and attachment delivery, Jira and Bitbucket interoperability, vision-model output, sustained background refresh, restart persistence, Windows VDI and independent network and process evidence. The owner authorized a single unsigned GitHub pre-release for 0.9.0 after these checks. Both blockers remain. Normal releases, Marketplace and production use remain outside this exception.
+
+The distribution ZIP IntraPilot-0.9.0-252.27397.103.zip has SHA-256 83fc2bd90ce97aea97b2619346c8d60f0e8a7aad0b053b82bd71b701cc6fe170. All 164 dependency JARs, 3,048 main JAR classes and 321 other entries matched the test archive. Only the main JAR filename, manifest, plugin descriptor and NOTICE changed. The final ZIP passed the Java 21 class header check and all five offline Plugin Verifier checks above. Experimental API notices remain.
 
 ### Search and helper recovery
 
