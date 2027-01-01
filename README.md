@@ -54,6 +54,12 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [Marketplace preparation](docs/marketplace/MARKETPLACE.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
+## 0.8.0 preview
+
+[Download the unsigned GitHub test build](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) for IntelliJ IDEA builds 252.27397.103 through 263.*. Install the IntraPilot ZIP from disk and restart the IDE. Independent network and process verification is pending. Use an organization-approved test repository with synthetic changes.
+
+For a first Bitbucket Data Center test, follow [the managed inbox setup](docs/PR_REVIEWS.md). Start with a read-only credential, automatic publication and decisions disabled, and **Auto-review, ask before publishing**. Choose **Quick** if the PR branch is not checked out. Opening the plugin alone does not start polling.
+
 ## Optional IDE integrations
 
 In Workflows, enable IDE integration and the individual features you need. These settings are per project and default to off. Use Build in a trusted project with the matching bundled plugin enabled. Inspect the preview before sharing any data with the approved model. Each preview or navigation requires a fresh decision. The assistant checks the selection again after approval.

@@ -1,8 +1,12 @@
 # Project status
 
-## 0.8.0 assigned PR review candidate
+## 0.8.0 assigned PR reviews
 
-Local development only. [Setup and limits](PR_REVIEWS.md). No release or distribution. Managed inbox scope, matching credentials, trusted project, approved internal model and project opt-in are required. The server administrator must verify participant revision checks before enabling decisions.
+The owner authorized an unsigned GitHub pre-release exception for 0.8.0 only. Both blockers remain. This does not authorize signing, Marketplace distribution or production use. [Setup and limits](PR_REVIEWS.md).
+
+The distribution ZIP IntraPilot-0.8.0-252.27397.103.zip has SHA-256 adc58927bcb1ecd0421c8738d462193fc15f9d1202869c94ce92f4968075d818. The main JAR filename, version metadata, change notes and attribution were refreshed from the local validation package. All 2,988 class files and the other 162 archive entries matched. Offline Plugin Verifier repeated all five checks on the distribution ZIP and reported compatibility with the same experimental API warnings.
+
+Managed inbox scope, matching credentials, trusted project, approved internal model and project opt-in are required. The server administrator must verify participant revision checks before enabling decisions.
 
 The Mac synthetic validation overlay used 174 matching inputs and the approved offline foundation. The local ZIP SHA-256 was c49799e5d45b32578a634beb4579fdae8578dab2737d1832133262475a8b0eff. All 717 tests passed with none skipped or aborted. Offline Plugin Verifier reported compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API usage remains.
 

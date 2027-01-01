@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.8.0 assigned PR reviews
+## [0.8.0] - 2027-01-01 (GitHub pre-release)
+
+### Assigned PR reviews
 
 - Add a project PR Reviews tab, managed multi-repository reviewer discovery, local review history, revision-specific suppression and changed-hunk diff previews.
 - Add opt-in read-only review with confirmed publication and a separate full-auto mode for eligible Bitbucket comments and decisions. Keep manual review prompts independent.
