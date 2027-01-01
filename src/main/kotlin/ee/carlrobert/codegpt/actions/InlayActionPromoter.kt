@@ -10,7 +10,6 @@ import ee.carlrobert.codegpt.actions.editor.InlineEditContextMenuAction
 import ee.carlrobert.codegpt.actions.editor.InlineEditFloatingMenuAction
 import ee.carlrobert.codegpt.inlineedit.AcceptCurrentInlineEditAction
 import ee.carlrobert.codegpt.inlineedit.RejectCurrentInlineEditAction
-import ee.carlrobert.codegpt.nextedit.TriggerNextEditAction
 
 class InlayActionPromoter : ActionPromoter {
     override fun promote(actions: List<AnAction>, context: DataContext): List<AnAction> {
@@ -28,8 +27,6 @@ class InlayActionPromoter : ActionPromoter {
             actions.filterIsInstance<AcceptCurrentInlineEditAction>().takeIf { it.isNotEmpty() }?.let { return it }
             actions.filterIsInstance<RejectCurrentInlineEditAction>().takeIf { it.isNotEmpty() }?.let { return it }
         }
-
-        actions.filterIsInstance<TriggerNextEditAction>().takeIf { it.isNotEmpty() }?.let { return it }
 
         return emptyList()
     }

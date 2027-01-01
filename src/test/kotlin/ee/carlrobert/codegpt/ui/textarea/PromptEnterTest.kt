@@ -1,5 +1,6 @@
 package ee.carlrobert.codegpt.ui.textarea
 
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
@@ -17,6 +18,13 @@ import javax.swing.KeyStroke
 import javax.swing.TransferHandler
 
 class PromptEnterTest : BasePlatformTestCase() {
+    fun testUnsupportedNextEditDoesNotClaimCtrlEnter() {
+        val actions = ActionManager.getInstance()
+        assertNull(actions.getAction("codegpt.triggerCompletion"))
+        assertNotNull(actions.getAction("codegpt.acceptInlineEdit"))
+        assertNotNull(actions.getAction("codegpt.acceptNextEdit"))
+    }
+
     fun testAgentEnterAfterPaste() = checkEnter(FeatureType.AGENT)
 
     fun testChatEnterAfterPaste() = checkEnter(FeatureType.CHAT)
@@ -64,6 +72,11 @@ class PromptEnterTest : BasePlatformTestCase() {
             assertTrue(field.text.length < long.length)
             enter()
             assertEquals(listOf("short", long), sent)
+            enter(InputEvent.CTRL_DOWN_MASK)
+            assertEquals(long + "\n", field.getExpandedText())
+            assertEquals(2, sent.size)
+            field.clear()
+            paste(long)
             enter(InputEvent.SHIFT_DOWN_MASK)
             assertEquals(long + "\n", field.getExpandedText())
             assertEquals(2, sent.size)

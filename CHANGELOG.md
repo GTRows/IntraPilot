@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Remove the unsupported global Next Edit action that intercepted Ctrl+Enter. Accepting an inline completion without an import preview no longer starts the same unsupported request.
 - Restore Enter to send in Agent and Chat after typing or pasting. With no send modifiers selected, Shift+Enter inserts one newline. Keep pasted text intact when IntelliJ recreates the input editor.
 
 ## [0.9.0] - 2027-01-01 (GitHub pre-release)

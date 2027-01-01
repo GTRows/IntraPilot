@@ -195,3 +195,6 @@ for long project file paths in 0.9.0.
 
 IntraPilot contributors updated prompt editor shortcuts, paste handling
 and keyboard dispatch for Agent and Chat.
+
+IntraPilot contributors updated action registration, inline action priority
+and the completion insert handler to avoid unsupported Next Edit requests.

@@ -1,5 +1,11 @@
 # Project status
 
+## Ctrl+Enter and Next Edit (unreleased)
+
+The global manual completion action could run in a prompt, even with Next Edit disabled in settings. The unsupported coordinator threw on a worker thread both with and without a configured model. The action is no longer registered or promoted. Accepting an inline completion stops if there is no import preview. Existing inline edit and import acceptance actions remain registered.
+
+The action registration regression test failed on the previous Enter patch. With the corrected descriptor, 20 focused tests passed in each isolated Mac and headless Windows run. The real Mac Ultimate 263.9005.84 fixture passed 30 synthetic keyboard cases in Agent and Chat, including Ctrl+Enter after a long paste with the Ctrl option on and off. The submit callback recorded the text without a model request. All five offline Plugin Verifier checks passed with experimental API notices.
+
 ## Agent and Chat Enter shortcut (unreleased)
 
 In a focused IntelliJ IDEA Ultimate 263.9005.84 prompt on Mac, the 0.9.0 validation classes inserted a newline instead of submitting on plain Enter after typing, pasting or immediately following a paste. The IDE can handle editor shortcuts before the AWT dispatcher. A field-local action now shares the configured modifier check with that dispatcher. Replacement editors receive their own paste and input handlers.

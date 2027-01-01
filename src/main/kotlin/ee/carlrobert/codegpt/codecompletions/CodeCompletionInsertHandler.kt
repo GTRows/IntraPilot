@@ -7,12 +7,10 @@ import com.intellij.codeInsight.inline.completion.InlineCompletionInsertHandler
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionElement
 import com.intellij.openapi.application.EDT
 import ee.carlrobert.codegpt.util.readNow
-import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.TextRange
 import ee.carlrobert.codegpt.CodeGPTKeys
 import ee.carlrobert.codegpt.autoimport.AutoImportOrchestrator
-import ee.carlrobert.codegpt.nextedit.NextEditCoordinator
 import ee.carlrobert.codegpt.nextedit.NextEditDiffViewer
 import kotlinx.coroutines.*
 
@@ -30,17 +28,12 @@ class CodeCompletionInsertHandler : InlineCompletionInsertHandler {
             acceptCompletion(completion, editor)
 
             val currentContent = readNow { editor.document.text }
-            val caretOffset = readNow { editor.caretModel.offset }
-
             val completionRange = readNow { editor.getUserData(CodeGPTKeys.RECENT_COMPLETION_RANGE) }
             val contentWithImports = AutoImportOrchestrator.previewImports(editor, completionRange)
-            if (contentWithImports == null) {
-                NextEditCoordinator.requestNextEdit(editor, currentContent, caretOffset, false)
-            } else {
+                ?: return@launch
+            if (contentWithImports.isNotEmpty() && contentWithImports != currentContent) {
                 withContext(Dispatchers.EDT) {
-                    if (contentWithImports.isNotEmpty() && contentWithImports != currentContent) {
-                        showImportDiffViewer(editor, currentContent, contentWithImports)
-                    }
+                    showImportDiffViewer(editor, currentContent, contentWithImports)
                 }
             }
         }
