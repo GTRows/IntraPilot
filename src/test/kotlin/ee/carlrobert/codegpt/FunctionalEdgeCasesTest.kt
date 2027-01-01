@@ -4542,10 +4542,14 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         val previous = file.charset
         try {
             file.charset = encoding
+            com.intellij.util.ui.UIUtil.dispatchAllInvocationEvents()
+            com.intellij.testFramework.IndexingTestUtil.waitUntilIndexesAreReady(project)
+            assertEquals(encoding, file.charset)
             val args = IntelliJSearchTool.Args("indirim","file",file.name,mode="names")
             com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+                assertTrue(com.intellij.openapi.project.DumbService.isDumb(project))
                 val names = runSearch(args)
-                assertTrue(names.limits.contains(IntelliJSearchTool.Limit.INDEXING))
+                assertTrue(names.output, names.limits.contains(IntelliJSearchTool.Limit.INDEXING))
                 assertEquals(1,names.matches.single().line)
                 assertFalse(names.definitiveEmpty())
                 val badge = ToolCallDescriptorFactory.create(project,IntelliJSearchTool.NAME,args,names)
