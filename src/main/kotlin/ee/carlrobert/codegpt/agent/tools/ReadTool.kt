@@ -341,10 +341,10 @@ class ReadTool(
             }.toList()
         }
         val page = (if (lines != null) {
-            formatPage(args, fileType, start, lines.iterator(), budget, checkCancelled)
+            formatPage(args, fileType, start, lines.iterator(), budget, checkCancelled).copy(encoding = charset.name())
         } else {
             diskPage(path, size, charset, args, fileType, start, budget, checkCancelled)
-        }).copy(unsaved = dirty, encoding = charset.name())
+        }).copy(unsaved = dirty)
         if (!verify()) return@readPageChecked null
         if (document != null && lines != null) recentPage = RecentPage(java.lang.ref.WeakReference(document), requireNotNull(stamp),
             modified, size, args, budget, java.lang.ref.WeakReference(page))
@@ -355,14 +355,19 @@ class ReadTool(
         path: Path, size: Long, charset: java.nio.charset.Charset, args: Args, fileType: String,
         start: Int, budget: PageBudget, checkCancelled: () -> Unit
     ): Result.Success {
+        var effective = charset
         try {
             Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
-                val reader = InputStreamReader(ByteStreams.limit(input, size), charset.newDecoder())
+                val stream = ByteStreams.limit(input, size).buffered()
+                stream.mark(3)
+                effective = ProjectFileAccess.observationCharset(stream.readNBytes(3), charset)
+                stream.reset()
+                val reader = InputStreamReader(stream, effective.newDecoder())
                 val lines = boundedLines(reader, start, skipColumns = (args.column ?: 1) - 1, checkCancelled = checkCancelled)
-                return formatPage(args, fileType, start, lines, budget, checkCancelled)
+                return formatPage(args, fileType, start, lines, budget, checkCancelled).copy(encoding = effective.name())
             }
         } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("Cannot decode file as $charset. Check the file encoding in IntelliJ before retrying.")
+            throw IllegalArgumentException("Cannot decode file as $effective. Check the file encoding in IntelliJ before retrying.")
         }
     }
 

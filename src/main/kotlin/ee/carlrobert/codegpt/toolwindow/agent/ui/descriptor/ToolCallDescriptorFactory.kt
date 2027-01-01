@@ -527,13 +527,18 @@ object ToolCallDescriptorFactory {
     private fun buildSearchBadges(result: Any?): List<Badge> {
         return if (result is IntelliJSearchTool.Result) {
             val label = when (result.status) {
-                IntelliJSearchTool.Status.TIMED_OUT -> if (result.matches.isEmpty()) "Timed out"
+                IntelliJSearchTool.Status.TIMED_OUT -> if (IntelliJSearchTool.Limit.INDEXING in result.limits) "Index not ready"
+                    else if (result.matches.isEmpty()) "Timed out"
                     else if (result.matches.size == 1) "1 lead, partial scan"
                     else result.matches.size.toString() + " leads, partial scan"
                 IntelliJSearchTool.Status.FAILED -> "Search failed"
                 IntelliJSearchTool.Status.DENIED ->
                     if (result.output == IntelliJSearchTool.PROTECTED_SCOPE) "Protected path" else "Denied"
                 IntelliJSearchTool.Status.COMPLETE -> when {
+                    IntelliJSearchTool.Limit.DECODING in result.limits -> result.matches.size.toString() + " returned, encoding error"
+                    IntelliJSearchTool.Limit.SIZE in result.limits -> result.matches.size.toString() + " returned, size limit"
+                    IntelliJSearchTool.Limit.INDEXING in result.limits -> result.matches.size.toString() + " candidates, indexing"
+                    IntelliJSearchTool.Limit.TEXT_CANDIDATE in result.limits -> result.matches.size.toString() + " text candidates"
                     result.displayClipped -> "${result.matches.size} returned, clipped"
                     result.coverage != IntelliJSearchTool.Coverage.COMPLETE -> "${result.matches.size} returned, ${result.coverage.name.lowercase()} coverage"
                     else -> "${result.totalMatches} matches"

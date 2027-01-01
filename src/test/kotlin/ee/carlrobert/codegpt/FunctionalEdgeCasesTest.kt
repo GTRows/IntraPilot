@@ -4453,6 +4453,100 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testLargeScriptReadSearchAndClippedColumnAgree() {
+        val root = useSearchContentRoot()
+        val hooks = HookManager(project)
+        val read = ReadTool(project, "script", hooks)
+        val prefix = "// padding ".repeat(90) + "\r\n"
+        val symbol = "\u0130\u015flemKayd\u0131"
+        val source = prefix.repeat(1100) + " ".repeat(3100) + "function $symbol() { return 7; }\n"
+        for ((index, name) in listOf("UTF-8","UTF-8","windows-1254","ISO-8859-9").withIndex()) {
+            val path = root.resolve("Legacy$index.js")
+            val encoding = charset(name)
+            val bytes = (if (index == 1) "\uFEFF$source" else source).toByteArray(encoding)
+            Files.write(path, bytes)
+            val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+            file.charset = encoding
+            fun page(column: Int) = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+                runBlocking { read.execute(ReadTool.Args(file.name, 1101, 1, column)) as ReadTool.Result.Success }
+            })
+            assertEquals(encoding.name(),page(1).encoding)
+            assertEquals(2001,page(1).nextColumn)
+            assertThat(page(3101).content).contains("function $symbol")
+            val args = IntelliJSearchTool.Args("i\u015flemkaydi","file",file.name,mode="text")
+            val result = runSearch(args)
+            assertEquals(name,1,result.matches.size)
+            assertEquals(1101,result.matches.single().line)
+            assertEquals(3109,result.matches.single().column)
+            assertTrue(result.matches.single().contextClipped)
+            assertThat(result.output).contains("column=3110")
+            assertTrue(runSearch(args.copy(caseSensitive=true)).definitiveEmpty())
+            assertTrue(runSearch(args.copy(pattern=symbol,mode="regex")).matches.single().contextClipped)
+            val names = runSearch(args.copy(pattern=symbol,mode="names"))
+            assertTrue(names.matches.any { it.line == 1101 })
+            assertFalse(names.definitiveEmpty())
+            assertTrue(bytes.contentEquals(Files.readAllBytes(path)))
+        }
+    }
+
+    fun testScriptSearchUsesFileOverridesAndReportsIndexing() {
+        val root = useSearchContentRoot()
+        val path = root.resolve("Override.js")
+        val encoding = charset("windows-1254")
+        val text = "function \u0130ndirim() {}\n"
+        val bytes = text.toByteArray(encoding)
+        Files.write(path, bytes)
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        val previous = file.charset
+        try {
+            file.charset = encoding
+            val args = IntelliJSearchTool.Args("indirim","file",file.name,mode="names")
+            com.intellij.testFramework.DumbModeTestUtils.runInDumbModeSynchronously(project) {
+                val names = runSearch(args)
+                assertTrue(names.limits.contains(IntelliJSearchTool.Limit.INDEXING))
+                assertEquals(1,names.matches.single().line)
+                assertFalse(names.definitiveEmpty())
+                val badge = ToolCallDescriptorFactory.create(project,IntelliJSearchTool.NAME,args,names)
+                assertThat(badge.secondaryBadges.single().text).contains("indexing")
+                val literal = runSearch(args.copy(mode="text"))
+                assertEquals("\u0130ndirim",literal.matches.single().text)
+            }
+            assertTrue(bytes.contentEquals(Files.readAllBytes(path)))
+        } finally {
+            file.charset = previous
+        }
+    }
+
+    fun testScriptBomOverridesLegacyDefaultWithoutConversion() {
+        val path = useSearchContentRoot().resolve("ScriptBom.js")
+        val bytes = "\uFEFFfunction \u0130ndirim() {}\n".toByteArray(Charsets.UTF_8)
+        Files.write(path, bytes)
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        file.charset = charset("windows-1254")
+        val args = IntelliJSearchTool.Args("function \u0130ndirim","file",file.name,mode="text")
+        assertEquals(0,runSearch(args).matches.single().column)
+        val read = PlatformTestUtil.waitForFuture(CompletableFuture.supplyAsync {
+            runBlocking { ReadTool(project,"bom",HookManager(project)).execute(ReadTool.Args(file.name,1,1)) }
+        }) as ReadTool.Result.Success
+        assertEquals("UTF-8",read.encoding)
+        assertEquals("1\tfunction \u0130ndirim() {}",read.content)
+        assertTrue(bytes.contentEquals(Files.readAllBytes(path)))
+    }
+
+    fun testInvalidScriptEncodingIsNotAnEmptySearch() {
+        val path = useSearchContentRoot().resolve("Broken.js")
+        Files.write(path, byteArrayOf(0xc3.toByte(), 0x28))
+        val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+        file.charset = Charsets.UTF_8
+        val args = IntelliJSearchTool.Args("missing","file",file.name,mode="text")
+        val result = runSearch(args)
+        assertFalse(result.definitiveEmpty())
+        val descriptor = ToolCallDescriptorFactory.create(project,IntelliJSearchTool.NAME,args,result)
+        assertThat(descriptor.secondaryBadges.single().text).containsIgnoringCase("encoding")
+        val text = IntelliJSearchTool(project,"invalid",HookManager(project)).encodeResultToString(result,koogJsonSerializer)
+        assertThat(text).contains("Absence is not established", "encoding").doesNotContain("No matches found")
+    }
+
     fun testAgentUsesIdeEncodingForReadSearchApprovedEditAndUndo() {
         val root = useSearchContentRoot()
         val path = root.resolve("CharsetSample.java")

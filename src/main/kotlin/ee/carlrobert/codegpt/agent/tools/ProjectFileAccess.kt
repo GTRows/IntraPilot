@@ -338,8 +338,8 @@ internal class ProjectFileAccess(basePath: String?) {
         return try {
             charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("Cannot decode file as $charset. Check the file encoding in IntelliJ before retrying.")
+        } catch (failure: CharacterCodingException) {
+            throw IllegalArgumentException("Cannot decode file as $charset. Check the file encoding in IntelliJ before retrying.", failure)
         }
     }
 
@@ -368,6 +368,10 @@ internal class ProjectFileAccess(basePath: String?) {
                 "This file is not supported as text. Choose a local text file."
             else -> null
         }
+
+        internal fun observationCharset(bytes: ByteArray, configured: Charset): Charset =
+            if (bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte())
+                Charsets.UTF_8 else configured
 
         fun fileCharset(project: Project, file: VirtualFile?): Charset {
             if (file == null) return Charsets.UTF_8

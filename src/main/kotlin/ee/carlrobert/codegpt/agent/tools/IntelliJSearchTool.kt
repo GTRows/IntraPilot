@@ -101,6 +101,7 @@ class IntelliJSearchTool(
 
         internal const val PROTECTED_SCOPE = "Protected project metadata. Do not retry with another pattern or Read. Use supplied guidance and continue with accessible files."
         internal const val TIMEOUT_MESSAGE = "Search timed out. Match count unknown. Narrow the scope or use Read on a known file. Do not repeat the same search."
+        private val SCRIPT_EXTENSIONS = setOf("js", "mjs", "cjs", "jsx", "ts", "tsx")
         const val MAX_CONTEXT_CHARS = 200
         const val MAX_OUTPUT_LINES = 100
         const val MAX_OUTPUT_CHARS = 6000
@@ -176,7 +177,7 @@ class IntelliJSearchTool(
     enum class Evidence { RESOLVED, LITERAL, CANDIDATE, UNKNOWN }
 
     @Serializable
-    enum class Limit { TRAVERSAL, RESOLUTION, DOCUMENT, UNSUPPORTED, DEPTH, RESULT_CAP, ALIAS, TIMEOUT, DENIED, OFFSET, REWRITTEN }
+    enum class Limit { TRAVERSAL, RESOLUTION, DOCUMENT, UNSUPPORTED, DEPTH, RESULT_CAP, ALIAS, TIMEOUT, DENIED, OFFSET, REWRITTEN, DECODING, SIZE, INDEXING, TEXT_CANDIDATE }
 
     @Serializable
     data class Result(
@@ -290,7 +291,19 @@ class IntelliJSearchTool(
     private suspend fun executeLookup(args: Args, globBase: String? = args.path): Result {
         val mode = args.mode.lowercase()
         val maxResults = (args.limit ?: 10).coerceIn(1, 50)
-        val budget = budgetMillis(args, com.intellij.openapi.project.DumbService.isDumb(project))
+        val indexing = com.intellij.openapi.project.DumbService.isDumb(project)
+        val budget = budgetMillis(args, indexing)
+        val script = args.path?.substringAfterLast('.')?.lowercase() in SCRIPT_EXTENSIONS
+        if (mode == "names" && script && args.scope?.lowercase() != "directory" &&
+            args.pattern.removeSuffix("()").matches(Regex("""[\p{L}_$][\p{L}\p{N}\p{M}_$]*"""))) {
+            val literal = IntelliJSearchTool(project, alternateSession, alternateHooks).also { it.expandDictionary = false }
+                .executeLookup(args.copy(mode = "text", scope = "file", pattern = args.pattern.removeSuffix("()")))
+            if (literal.status != Status.COMPLETE) return literal
+            return literal.copy(pattern = args.pattern, evidence = Evidence.CANDIDATE,
+                coverage = if (literal.coverage == Coverage.COMPLETE) Coverage.UNKNOWN else literal.coverage,
+                limits = (literal.limits + Limit.TEXT_CANDIDATE + listOfNotNull(Limit.INDEXING.takeIf { indexing })).distinct(),
+                output = "Script identifier occurrences. Verify the declaration with Read.\n" + literal.output)
+        }
         val window = if (mode in setOf("text", "glob", "regex")) ScanWindow(System.nanoTime(), budget) else null
         val first = try {
             withTimeout(window?.ceilingMillis ?: budget) {
@@ -300,6 +313,10 @@ class IntelliJSearchTool(
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             if (window != null && window.completed.isNotEmpty()) return partialScan(args, window)
+            if (indexing && window == null && mode != "list") return Result(args.pattern,
+                args.path ?: args.scope ?: "project", null, emptyList(),
+                "Index not ready. Match count unknown. Use text search or wait for indexing.",
+                Status.TIMED_OUT, limits = listOf(Limit.INDEXING, Limit.TIMEOUT))
             return recoverTimeout(args)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -577,6 +594,11 @@ class IntelliJSearchTool(
             }
             val output = buildString {
                 if (note.isNotEmpty()) appendLine(note)
+                if (Limit.DECODING in limits) appendLine("Cannot decode some text. Check IntelliJ file encoding before retrying.")
+                if (Limit.SIZE in limits) appendLine("Files above the 16 MiB read limit were skipped.")
+                if (Limit.DOCUMENT in limits) appendLine("Some files were unavailable. Coverage is partial.")
+                if (mode == "names" && matches.isEmpty())
+                    appendLine("No indexed candidates. Try text mode in a specific file. Absence is not established.")
                 append(formatOutput(matches, args))
                 if (mode == "list" && matches.size == limit && args.offset + limit <= 10000)
                     append("\nNext page offset: " + (args.offset + limit))
@@ -814,23 +836,32 @@ class IntelliJSearchTool(
             val content = runCatching {
                 val path = java.nio.file.Path.of(file.path)
                 require(path.isAbsolute)
-                access.readChecked(path) { size ->
-                    val document = FileDocumentManager.getInstance().getCachedDocument(file)
-                    if (document != null) {
-                        require(document.textLength <= ProjectFileAccess.MAX_BYTES)
+                access.readPageChecked(path) { size ->
+                    val manager = FileDocumentManager.getInstance()
+                    val document = manager.getCachedDocument(file)
+                    if (document != null && (manager.isDocumentUnsaved(document) ||
+                            size <= ProjectFileAccess.MAX_BYTES && file.length == size &&
+                            file.timeStamp == java.nio.file.Files.getLastModifiedTime(path).toMillis())) {
+                        require(document.textLength <= ProjectFileAccess.MAX_READ_BYTES)
                         document.text.also { require('\u0000' !in it) }
                     } else {
                         val bytes = java.nio.file.Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                             .use { it.readNBytes(size.toInt() + 1) }
                         require(bytes.size.toLong() == size)
-                        access.decode(bytes, ProjectFileAccess.fileCharset(project, file)).removePrefix("\uFEFF")
+                        checkCancelled()
+                        val charset = ProjectFileAccess.observationCharset(bytes, ProjectFileAccess.fileCharset(project, file))
+                        access.decodeObservation(bytes, charset).removePrefix("\uFEFF")
                     }
                 }
-            }.onFailure { if (it is ProcessCanceledException || it is CancellationException || it is Error) throw it }
-                .getOrNull() ?: run {
-                    limits += Limit.DOCUMENT
-                    return true
+            }.getOrElse { failure ->
+                if (failure is ProcessCanceledException || failure is CancellationException || failure is Error) throw failure
+                limits += when {
+                    failure.cause is java.nio.charset.CharacterCodingException -> Limit.DECODING
+                    file.length > ProjectFileAccess.MAX_READ_BYTES -> Limit.SIZE
+                    else -> Limit.DOCUMENT
                 }
+                return true
+            }
 
             if (regex == null) {
                 scanLiteral(content, args.pattern, args.caseSensitive != true, checkCancelled) { line, col, start, end ->
@@ -854,7 +885,8 @@ class IntelliJSearchTool(
                         lineIndex + 1,
                         column,
                         line.substring(column, minOf(hit.range.last + 1, column + MAX_CONTEXT_CHARS)),
-                        line.substring(contextStart, minOf(line.length, contextStart + MAX_CONTEXT_CHARS))
+                        line.substring(contextStart, minOf(line.length, contextStart + MAX_CONTEXT_CHARS)),
+                        contextClipped = contextStart > 0 || line.length - contextStart > MAX_CONTEXT_CHARS
                     )
                 )
                 if (matches.size == limit) return false
@@ -899,7 +931,9 @@ class IntelliJSearchTool(
         fun remaining(file: VirtualFile): Boolean {
             checkCancelled()
             if (file in priority || file in candidates || file.isDirectory) return true
-            if (covered && file !in candidates && !documents.isFileModified(file) &&
+            // Large and legacy scripts can be absent from the substring index even inside its scope.
+            if (covered && file.length <= ProjectFileAccess.MAX_BYTES &&
+                file.extension?.lowercase() !in SCRIPT_EXTENSIONS && file !in candidates && !documents.isFileModified(file) &&
                 substringIndex!!.isInSearchableScope(file, project)) return true
             return visit(file)
         }
@@ -1176,7 +1210,9 @@ class IntelliJSearchTool(
                                 .take(MAX_CONTEXT_CHARS) + if (it.length > MAX_CONTEXT_CHARS) "..." else ""
                         }
                         ?.let { " | $it" } ?: ""
-                    "$location: ${match.text}$context"
+                    val range = if (match.contextClipped && match.line != null && match.column != null)
+                        " [clipped. Read(offset=${match.line}, limit=1, column=${match.column + 1})]" else ""
+                    "$location: ${match.text}$context$range"
                 }
                 lines.joinToString("\n")
             }
@@ -1187,7 +1223,9 @@ class IntelliJSearchTool(
 
     override fun encodeResultToString(result: Result, serializer: JSONSerializer): String {
         when (result.status) {
-            Status.TIMED_OUT -> return if (result.matches.isEmpty() && result.coverage != Coverage.PARTIAL) TIMEOUT_MESSAGE
+            Status.TIMED_OUT -> return if (Limit.INDEXING in result.limits)
+                "Search timed out. Index not ready. Match count unknown. Use text search or wait for indexing."
+                else if (result.matches.isEmpty() && result.coverage != Coverage.PARTIAL) TIMEOUT_MESSAGE
                 else result.output.truncate(MAX_OUTPUT_CHARS).truncateToolResult()
             Status.FAILED -> return result.output.truncateToolResult()
             Status.DENIED -> return if (result.output == PROTECTED_SCOPE) "Search denied. $PROTECTED_SCOPE"
@@ -1223,7 +1261,7 @@ class IntelliJSearchTool(
                 appendLine(limitedOutput)
                 if (truncatedInfo.isNotEmpty()) appendLine(truncatedInfo.trim())
             } else {
-                appendLine(raw.ifBlank { "No matches found." })
+                appendLine(raw.ifBlank { if (result.definitiveEmpty()) "No matches found." else "No results returned." })
             }
         }.trimEnd()
         return s.truncateToolResult()
