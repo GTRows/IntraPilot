@@ -444,7 +444,7 @@ class AgentToolWindowTabPanel(
         if (text.isBlank()) return
         val message = MessageWithContext(text, userInputPanel.getSelectedTags(), pinnedContext = agentSession.pinnedContext)
         message.image = userInputPanel.submittedImage()
-        message.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(userInputPanel.text)
+        message.submittedLinks = ee.carlrobert.codegpt.integrations.IntegrationReader.agentLinks(userInputPanel.currentPromptText())
         if (initialMessageSubmitHandler != null &&
             project.service<AgentToolWindowContentManager>().getSession(sessionId) !== agentSession) {
             initialMessageSubmitHandler.invoke(message)

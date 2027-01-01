@@ -6847,6 +6847,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
     fun testAgentComposerSubmitsLongInternalLinksWithoutPopup() {
         val base = "https://fixture.internal.example/wiki"
         val link = "$base/spaces/TEAM/pages/42/" + "Title".repeat(60)
+        assertEquals(link, submitConfluenceMessage(base, link).submittedLinks.single().url)
+    }
+
+    private fun submitConfluenceMessage(base: String, link: String): MessageWithContext {
         val entry = service<ee.carlrobert.codegpt.integrations.IntegrationSettings>().state.confluence
         val previous = entry.snapshot()
         val models = service<ModelSettings>()
@@ -6868,11 +6872,12 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             editor.setDisposedWith(panel)
             assertNotNull(editor.getEditor(true))
             editor.insertPlaceholderFor(link)
-            assertEquals(link, input.text)
+            if (link.contains('\n')) assertFalse(input.text.contains("https://")) else assertEquals(link, input.text)
+            assertEquals(link, input.currentPromptText())
             settingsComponents(input).filterIsInstance<IconActionButton>()
                 .single { it.getClientProperty("actionCode") == "SUBMIT" }.click()
-            assertEquals(link, requireNotNull(submitted).submittedLinks.single().url)
             assertEquals(link, requireNotNull(submitted).text)
+            return requireNotNull(submitted)
         } finally {
             Disposer.dispose(panel)
             services.remove(fixture)
@@ -6892,10 +6897,9 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             entry.set(IntegrationConnection(true, base))
             val options = ee.carlrobert.codegpt.integrations.WikiOptions(enabled = true, tree = true)
             library.save(project.locationHash, options)
-            val message = MessageWithContext("Inspect trees\n" + (100..117).joinToString("\n") {
+            val message = submitConfluenceMessage(base, "Inspect trees\n" + (100..117).joinToString("\n") {
                 "$base/pages/viewpage.action?pageId=$it"
             })
-            message.submittedLinks = IntegrationReader.agentLinks(message.text)
             assertEquals(18, message.submittedLinks.size)
             val reader = ReadInternalLinksTool(project, "batch", approvedLinkHooks(), traversal = { batch, current, goal, delivery ->
                 assertEquals(message.text, goal)
@@ -6905,6 +6909,16 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             val messages = captureAgentTurn(message, false, reader, recall = true)
             assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content)
                 .contains("Root 18/18", "CITATION", "unique=11")
+
+            val fifty = submitConfluenceMessage(base, "Inspect trees\n" + (100..149).joinToString("\n") {
+                "$base/pages/viewpage.action?pageId=$it"
+            })
+            assertEquals(50, fifty.submittedLinks.size)
+            val large = ReadInternalLinksTool(project, "large", approvedLinkHooks(), traversal = { batch, _, _, delivery ->
+                ee.carlrobert.codegpt.integrations.WikiTreeTest().manyRoots(batch, 50, 1, false, delivery)
+            }, scoped = { _, _ -> error("Unexpected ordinary read") })
+            assertThat(captureAgentTurn(fifty, false, large).filterIsInstance<PromptMessage.Tool.Result>().single().content)
+                .contains("Root 50/50", "CITATION", "unique=2")
         } finally {
             entry.set(previous)
             library.state.options = original
