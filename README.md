@@ -4,6 +4,7 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+- In Agent, search a large script by filename and identifier. A file-scoped name lookup can return text candidates. Verify the declaration with the suggested Read line and column. Check the IDE file encoding if search reports a decoding error. Read-only helpers return partial findings and open questions when they hit a limit.
 - In Agent, paste a Confluence page or ask about an unfamiliar business rule. Enable [Confluence Research](docs/CONFLUENCE.md) to include approved children, references and attachments, refresh a local keyword index or check assigned PRs against specifications.
 - In **PR Reviews**, choose **Settings** to review your assigned Bitbucket Data Center PRs every five minutes while the project is open. Start with **Auto-review, ask before publishing**. Use **Quick** for remote diffs without a local checkout. See [review permissions and limits](docs/PR_REVIEWS.md).
 - Edit shows the reason for a mismatch. When only indentation or verified Read labels differ, review the matched lines before applying. These adjusted edits always require a fresh approval.

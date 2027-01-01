@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.9.0 search and helper reliability
+
+- Match the 16 MiB Read ceiling for text and regex scans. Keep edits at 1 MiB. Respect configured encodings and UTF-8 BOMs without converting files. Distinguish encoding, size, clipping and indexing gaps from an empty search.
+- Return scoped script identifier occurrences as candidates with one-based continuation coordinates. Recheck large files and scripts skipped by substring indexing.
+- Reserve a bounded, tool-free final response for read-only helpers. Return file and line evidence with coverage gaps if synthesis fails or the model supplies no answer. Keep the existing tool and round limits.
+
 ### 0.9.0 Confluence research
 
 - Explore approved child pages, local references and multiple search terms. Open versioned citations inside the IDE.

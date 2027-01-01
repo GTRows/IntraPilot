@@ -4,11 +4,23 @@
 
 [Research setup and acceptance](CONFLUENCE.md) covers internal page trees, topic and title lookup, attachments, citations, index refresh and PR evidence. Existing grants do not turn these features on.
 
-Mac offline validation used a local overlay on the 0.8.0 package, 181 matching source and descriptor inputs and the PDFBox dependency set. All 730 selected tests passed, including 13 dedicated research cases. Plugin Verifier reported Compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API notices remain.
+Mac offline validation used a local overlay on the 0.8.0 package, 183 matching source and descriptor inputs and the PDFBox dependency set. All 737 selected tests passed, including 13 dedicated research cases. Plugin Verifier reported Compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API notices remain.
 
-In IU 263.9005.84 Ultimate the registered project settings rendered, the project index round-tripped through XML in memory, an out-of-grant seed made no requests and an incomplete synthetic specification raised a review warning. Four real internal text-model calls answered correctly using synthetic evidence for a child page, a changed rule, a PR specification and a DOCX attachment. The fixture called the explorer and model directly. It did not measure model tool selection. The temporary test services stopped.
+In IU 263.9005.84 Ultimate the registered project settings rendered, the project index round-tripped through XML in memory, an out-of-grant seed made no requests and an incomplete synthetic specification raised a review warning. Five real internal text-model calls answered correctly using synthetic evidence for a child page, a changed rule, a PR specification, a DOCX attachment and a JavaScript line. The fixture called the explorer and model directly. It did not measure model tool selection. The temporary test services stopped.
 
-Deployment checks still include live Confluence permissions and attachment delivery, Jira and Bitbucket interoperability, vision-model output, sustained background refresh, restart persistence, Windows VDI and independent network and process evidence. No release is authorized for 0.9.0. Keep the startup and publication boundaries in force.
+Deployment checks still include live Confluence permissions and attachment delivery, Jira and Bitbucket interoperability, vision-model output, sustained background refresh, restart persistence, Windows VDI and independent network and process evidence. Distribution is on hold until normal acceptance. No EAP or pre-release exception applies. Keep the startup and publication boundaries in force.
+
+### Search and helper recovery
+
+The old 1 MiB search ceiling excluded a synthetic script that Read could inspect, even with UTF-8. The new tests cover UTF-8 with and without a BOM, Windows-1254, ISO-8859-9, mixed case, clipped columns, malformed bytes and indexing. The Ultimate fixture used a per-file Windows-1254 override. Read and script candidates agreed at line 1101, identifier column 3110, and the bytes stayed unchanged. This does not establish the encoding of any deployed file.
+
+Read-only helper fixtures reproduced the loss of completed reads on a failed final summary. A configured or default budget now permits at most one tool-free summary within available capacity. Missing replies, invalid tools and failures retain bounded evidence. Helper behavior was exercised with scripted executors.
+
+### Release evidence and gaps
+
+The offline validation ZIP had SHA-256 e22f7be26f8a09f12bd68e07a41abac2cd83509f2022e02276b711a2514dda79. The inventory covered 165 JARs, with references to network APIs in 32 and process APIs in four. All 63 notice text paths resolved. Static references require reachability and licensing review. The IDE process had other established connections and child processes during sampling. Sampling cannot attribute activity to the plugin or certify independent enforcement.
+
+The remaining acceptance work includes a reviewed runtime call graph, a controlled IDE baseline and attributable network, DNS and process observations across the SECURITY.md scenarios, synthetic internal Bitbucket access and token lifecycle, external enforcement and gateway evidence, and final license and distribution review. Keep both blocker files in place.
 
 ## 0.8.0 assigned PR reviews
 

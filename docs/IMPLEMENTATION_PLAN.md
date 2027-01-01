@@ -32,6 +32,13 @@
 4. Symlinks/junctions, source instructions, and shell/run tools must not bypass tool boundaries.
 5. Delayed startup/update/background behavior and libraries must not send telemetry or project content.
 
+## 0.9.0 search, delegation and release checks
+
+- [x] Reproduce a large script mismatch and compare literal, candidate, clipped and direct reads under different encodings.
+- [x] Reserve bounded final synthesis and retain partial evidence for read-only helpers.
+- [x] Repeat the synthetic Mac suite, Ultimate probes, package inventory and five offline compatibility checks.
+- [ ] Complete independent runtime and deployment acceptance under SECURITY.md before normal distribution. No test publication.
+
 ## 0.9.0 Confluence research
 
 - [x] Test bounded tree and graph research with pagination, policy changes, incomplete reads and synthetic attachments.
