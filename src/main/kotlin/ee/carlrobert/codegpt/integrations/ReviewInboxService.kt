@@ -36,7 +36,7 @@ internal fun reviewBinding(project: Project, options: ReviewOptions): ReviewBind
     val description = approvals.first().base.toASCIIString() + " / " + approvals.first().inbox!!.user +
         "\n" + approvals.joinToString { it.scope } + "\nAgent: " + model.displayName +
         (if (app == null) "" else "\nJira: " + app.name + " / " + options.jiraProject) +
-        (research?.let { "\nConfluence: " + it.grant.base + " / " + it.grant.scope } ?: "")
+        (research?.let { "\nConfluence: " + it.summary } ?: "")
     return ReviewBinding(connection, approvals, model, app, digest, description)
 }
 

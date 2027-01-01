@@ -10,15 +10,25 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.FormBuilder
 import javax.swing.*
 
-internal data class WikiBinding(val connection: IntegrationConnection, val grant: ApprovedIntegration, val digest: String)
+internal class WikiScopeProblem : IllegalStateException()
 
-internal fun wikiBinding(project: Project, options: WikiOptions): WikiBinding {
+internal data class WikiBinding(val connection: IntegrationConnection, val grants: List<ApprovedIntegration>, val digest: String) {
+    val summary get() = grants.first().base.toASCIIString() + " / " + grants.joinToString { it.scope } +
+        " (" + grants.sumOf { it.pageIds.size } + " pages, " + grants.sumOf { it.treeRootIds.size } + " subtree roots)"
+}
+
+internal fun wikiBinding(project: Project, options: WikiOptions): WikiBinding = try {
     val connection = service<IntegrationSettings>().connection(IntegrationProvider.CONFLUENCE)
-    require(connection.enabled && connection.readResource && connection.scope.isNotBlank())
-    val grant = IntegrationPolicy.wiki(connection)
-    options.verify(grant)
-    return WikiBinding(connection, grant, fingerprint(listOf(project.locationHash, connection, grant.digest,
+    require(connection.enabled && connection.readResource)
+    val grants = IntegrationPolicy.wiki(connection)
+    grants.forEach(options::verify)
+    val grant = grants.first()
+    WikiBinding(connection, grants, fingerprint(listOf(project.locationHash, connection, grant.digest,
         grant.credentialVersion, options.features().sortedBy { it.name }).joinToString("\n")))
+} catch (cancelled: java.util.concurrent.CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    throw WikiScopeProblem()
 }
 
 @Service
@@ -63,11 +73,11 @@ class WikiConfigurable(private val project: Project) : Configurable {
     private val library get() = service<WikiLibrary>()
     private val key get() = project.locationHash
     private val enabled = JBCheckBox("Research approved Confluence pages in Agent")
-    private val tree = JBCheckBox("Include child pages recursively")
-    private val links = JBCheckBox("Follow approved page references in this space")
+    private val tree = JBCheckBox("Include children and descendants under approved roots")
+    private val links = JBCheckBox("Follow approved references within each space")
     private val files = JBCheckBox("Read PDF, Word (.docx) and Excel (.xlsx) attachments")
     private val vision = JBCheckBox("Send PNG and JPEG attachments to the selected internal vision model")
-    private val index = JBCheckBox("Keep a project index of page IDs, revisions and hashed keywords")
+    private val index = JBCheckBox("Keep a project index and resume tree scans across sessions")
     private val background = JBCheckBox("Refresh indexed pages every 15 minutes while open, without a model")
     private val review = JBCheckBox("Include Confluence evidence in assigned Bitbucket reviews")
     private val status = JLabel()
@@ -76,24 +86,29 @@ class WikiConfigurable(private val project: Project) : Configurable {
 
     override fun createComponent(): JComponent {
         reset()
-        return JBScrollPane(FormBuilder.createFormBuilder()
-            .addComponent(JLabel("Configure Confluence Read, a space and managed research grants in Internal Integrations."))
+        val panel = FormBuilder.createFormBuilder()
+            .addComponent(JLabel("Enable Read in Internal Integrations. Leave Space key blank for approved spaces."))
             .addComponent(enabled).addComponent(tree).addComponent(links).addComponent(files).addComponent(vision)
-            .addComponent(JLabel("Search pages also enables topic research and title lookup. External links are ignored."))
+            .addComponent(JLabel("Paste up to 8 roots in Agent. Enable Search pages for title links."))
+            .addComponent(JLabel("Managed subtree scans skip references and files. Resend the roots to continue."))
             .addSeparator().addComponent(index).addComponent(background).addComponent(status)
-            .addComponent(JButton("Forget local index").apply { addActionListener {
+            .addComponent(JButton("Forget index and tree progress").apply { addActionListener {
                 library.clear(key)
                 project.service<WikiService>().restart()
                 updateStatus()
             } })
             .addSeparator().addComponent(review)
             .addComponent(JLabel("After changing review access, confirm the PR Reviewer settings again."))
-            .addComponentFillVertically(JPanel(), 0).panel)
+            .addComponentFillVertically(JPanel(), 0).panel
+        panel.border = com.intellij.util.ui.JBUI.Borders.empty(10)
+        return JBScrollPane(panel)
     }
 
     private fun updateStatus() {
-        val count = library.index(key,library.get(key)).entries.size
-        status.text = "$count pages indexed. " + project.service<WikiService>().status
+        val data = library.index(key, library.get(key))
+        val progress = project.service<WikiService>().status
+        status.text = "Indexed pages: ${data.entries.size}    Paused scans: ${data.walks.size}"
+        status.toolTipText = progress.takeIf { it.isNotBlank() }
     }
 
     override fun reset() {
@@ -118,12 +133,10 @@ class WikiConfigurable(private val project: Project) : Configurable {
         val o = value()
         if (o.enabled) {
             val binding = try { wikiBinding(project,o) } catch (_: Exception) {
-                throw ConfigurationException("Check managed research grants, space, page IDs and Read. Images require attachments. Refresh requires indexing.")
+                throw ConfigurationException("Check Read, managed page IDs, tree roots and grants for each selected space. Check credential and address consistency. Images require attachments. Refresh requires indexing.")
             }
-            val grant = binding.grant
-            val details = grant.base.toASCIIString() + " / " + grant.scope + " / " + grant.pageIds.size +
-                " approved pages\n" + o.features().joinToString() +
-                "\nResearch may send excerpts to the selected internal model. The local index contains no page bodies." +
+            val details = binding.summary + "\n" + o.features().joinToString() +
+                "\nResearch may send excerpts to the selected internal model. The local index keeps IDs, versions, hashed keywords and traversal progress, without bodies." +
                 if (o.vision) "\nImage evidence will be sent to the selected vision model." else ""
             if (Messages.showOkCancelDialog(project, details, "Enable Confluence Research", "Enable", "Cancel",
                     Messages.getWarningIcon()) != Messages.OK) throw ConfigurationException("Settings unchanged.")

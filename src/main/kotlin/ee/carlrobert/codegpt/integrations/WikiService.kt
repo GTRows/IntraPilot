@@ -48,8 +48,13 @@ internal class WikiService(private val project: Project, private val scope: Coro
                 try {
                     val entries = library.index(key,options).entries
                     if (entries.isEmpty()) continue
-                    val ids = entries.keys.take(24)
-                    val result = run(options, null, ids, background = true)
+                    val grants = wikiBinding(project, options).grants
+                    val ids = entries.keys.filter { id -> grants.any { id in it.pageIds } }.take(24)
+                    val reports = grants.mapNotNull { grant ->
+                        val scoped = ids.filter { it in grant.pageIds }
+                        if (scoped.isEmpty()) null else run(options, null, scoped, background = true, space = grant.scope)
+                    }
+                    val result = WikiReport(reports.flatMap { it.pages }, reports.flatMap { it.warnings }.toSet(), "")
                     val changed = result.pages.count { page ->
                         val old = entries[page.id]
                         old?.version != page.version || old.digest != page.pageDigest
@@ -62,14 +67,32 @@ internal class WikiService(private val project: Project, private val scope: Coro
         }
     }
 
-    suspend fun read(link: IntegrationLink, model: ModelSelection, temporary: Boolean, o: WikiOptions = wikiOptions(project)): String {
-        if (link.provider != IntegrationProvider.CONFLUENCE || !o.enabled) return IntegrationReader.readLink(link)
-        val binding = wikiBinding(project,o)
-        val title = IntegrationReader.wikiTitle(binding.grant.base,binding.grant.scope,link.url)
-        if (title != null) return run(o,model,temporary = temporary,titles = listOf(title)).render()
-        val id = requireNotNull(IntegrationReader.linkId(binding.grant.provider, binding.grant.base,
-            binding.grant.scope, false, link.url))
-        return run(o, model, listOf(id), temporary = temporary).render()
+    suspend fun read(link: IntegrationLink, model: ModelSelection, temporary: Boolean): String {
+        val options = wikiOptions(project)
+        if (!options.enabled || link.provider != IntegrationProvider.CONFLUENCE) return IntegrationReader.readLink(link)
+        return readLinks(listOf(link), model, temporary, options, interactive = false)
+    }
+
+    suspend fun readLinks(links: List<IntegrationLink>, model: ModelSelection, temporary: Boolean, o: WikiOptions,
+                          interactive: Boolean = true): String {
+        require(o.enabled && links.size in 1..IntegrationReader.MAX_LINKS &&
+            links.all { it.provider == IntegrationProvider.CONFLUENCE })
+        val binding = wikiBinding(project, o)
+        if (interactive && o.tree && (binding.grants.any { it.treeRootIds.isNotEmpty() } || !o.links && !o.files)) {
+            return run(o, model, temporary = temporary, treeLinks = links).render()
+        }
+        return IntegrationReader.previewLinks(links) { link ->
+            val grant = binding.grants.singleOrNull {
+                IntegrationReader.wikiTitle(it.base, it.scope, link.url) != null ||
+                    runCatching { IntegrationReader.linkId(it.provider, it.base, it.scope, false, link.url) }.getOrNull() in it.pageIds
+            } ?: return@previewLinks "PARTIAL: root not approved. Check space and pageIds."
+            val title = IntegrationReader.wikiTitle(grant.base, grant.scope, link.url)
+            if (title != null) run(o, model, temporary = temporary, titles = listOf(title), space = grant.scope).render()
+            else {
+                val id = IntegrationReader.linkId(grant.provider, grant.base, grant.scope, false, link.url)
+                run(o, model, listOf(id), temporary = temporary, space = grant.scope).render()
+            }
+        }
     }
 
     suspend fun search(provider: IntegrationProvider, connection: IntegrationConnection, query: String,
@@ -77,34 +100,58 @@ internal class WikiService(private val project: Project, private val scope: Coro
         if (provider != IntegrationProvider.CONFLUENCE || !o.enabled || !connection.readResource)
             return IntegrationReader.search(provider,connection,query,repository)
         require(service<IntegrationSettings>().connection(provider) == connection && connection.searchSpace)
-        return run(o,model,query = query,temporary = temporary).render()
+        val grants = wikiBinding(project, o).grants
+        val reports = grants.take(4).map { run(o, model, query = query, temporary = temporary, space = it.scope) }
+        val warnings = reports.flatMap { it.warnings }.toMutableSet()
+        if (grants.size > 4) warnings.add("space limit. Narrow the space filter")
+        return WikiReport(reports.flatMap { it.pages }, warnings, query).render()
     }
 
     suspend fun evidence(input: String, issue: String, model: ModelSelection, revalidate: Boolean): WikiReport {
         val o = wikiOptions(project)
         check(o.enabled && o.review)
-        val connection = wikiBinding(project,o).connection
+        val binding = wikiBinding(project,o)
+        val connection = binding.connection
         val provider = IntegrationProvider.CONFLUENCE
         val links = IntegrationReader.links(input, mapOf(provider to connection))
         if (links.size > IntegrationReader.MAX_LINKS) throw ReviewProblem("Too many specification links.")
-        val base = IntegrationPolicy.parseBase(connection.baseUrl)
-        val titles = links.mapNotNull { IntegrationReader.wikiTitle(base,connection.scope,it.url) }
-        val ids = links.filter { IntegrationReader.wikiTitle(base,connection.scope,it.url) == null }
-            .map { IntegrationReader.linkId(provider,base,connection.scope,false,it.url) }
         if (links.isEmpty() && (issue.isEmpty() || !connection.searchSpace))
             return WikiReport(emptyList(),setOf("no linked specification"),"")
-        return run(o,model,ids,if (links.isEmpty()) issue else "",review = true, revalidate = revalidate, titles = titles)
+        val bySpace = links.groupBy { link ->
+            binding.grants.singleOrNull { grant ->
+                IntegrationReader.wikiTitle(grant.base, grant.scope, link.url) != null ||
+                    runCatching { IntegrationReader.linkId(provider,grant.base,grant.scope,false,link.url) }.getOrNull() in grant.pageIds
+            } ?: throw WikiScopeProblem()
+        }
+        val selected = if (links.isEmpty()) binding.grants else bySpace.keys.toList()
+        val reports = selected.take(8).map { grant ->
+            val targets = bySpace[grant].orEmpty()
+            val titles = targets.mapNotNull { IntegrationReader.wikiTitle(grant.base,grant.scope,it.url) }
+            val ids = targets.filter { IntegrationReader.wikiTitle(grant.base,grant.scope,it.url) == null }
+                .map { IntegrationReader.linkId(provider,grant.base,grant.scope,false,it.url) }
+            run(o,model,ids,if (links.isEmpty()) issue else "",review = true, revalidate = revalidate,
+                titles = titles, space = grant.scope)
+        }
+        val warnings = reports.flatMap { it.warnings }.toMutableSet()
+        if (selected.size > 8) warnings.add("space limit")
+        return WikiReport(reports.flatMap { it.pages }, warnings, if (links.isEmpty()) issue else "")
     }
 
     private suspend fun run(options: WikiOptions, model: ModelSelection?, ids: List<String> = emptyList(),
                             query: String = "", temporary: Boolean = false, background: Boolean = false,
                             review: Boolean = false, citation: Boolean = false, revalidate: Boolean = false,
-                            titles: List<String> = emptyList()): WikiReport = withContext(Dispatchers.IO) {
+                            titles: List<String> = emptyList(), space: String = "",
+                            treeLinks: List<IntegrationLink> = emptyList()): WikiReport = withContext(Dispatchers.IO) {
         val revision = library.revision(key)
         val binding = wikiBinding(project,options)
         val connection = binding.connection
-        val grant = binding.grant
-        val search = connection.searchSpace && !background && !citation && (query.isNotBlank() || titles.isNotEmpty() ||
+        val selected = binding.grants.filter { grant -> (space.isEmpty() || grant.scope == space) &&
+            (ids.isEmpty() || ids.any { it in grant.pageIds }) }
+        if (treeLinks.isEmpty() && selected.size != 1) throw WikiScopeProblem()
+        val grant = selected.first()
+        val lookupTitles = titles.isNotEmpty() || treeLinks.any { it.url.contains("/display/") }
+        if (lookupTitles && !connection.searchSpace) throw WikiScopeProblem()
+        val search = connection.searchSpace && !background && !citation && (query.isNotBlank() || lookupTitles ||
             access.allows(AgentOperation.INTERNAL_SEARCH, "CONFLUENCE"))
         val config = when {
             background || citation -> options.copy(tree=false,links=false,files=false,vision=false,
@@ -116,11 +163,13 @@ internal class WikiService(private val project: Project, private val scope: Coro
         fun guard() {
             job.ensureActive()
             access.trusted()
-            check(binding.digest == options.binding && options == wikiOptions(project) && revision == library.revision(key))
+            if (binding.digest != options.binding || options != wikiOptions(project) || revision != library.revision(key))
+                throw WikiScopeProblem()
+            if (model != null) approved(model)
             check(service<IntegrationSettings>().connection(grant.provider) == connection)
             IntegrationPolicy.verify(grant, connection)
             if (background || review || citation) access.background(AgentOperation.LINKS, connection.baseUrl)
-            if (query.isNotBlank() || titles.isNotEmpty()) {
+            if (query.isNotBlank() || lookupTitles) {
                 if (review) access.background(AgentOperation.INTERNAL_SEARCH,"CONFLUENCE")
                 else access.recheck(AgentOperation.INTERNAL_SEARCH,"CONFLUENCE")
             } else if (search) {
@@ -157,15 +206,23 @@ internal class WikiService(private val project: Project, private val scope: Coro
             val explorer = WikiExplorer(grant,config,index,{ req ->
                 IntegrationReader.wikiRead(req,connection,grant,::guard)
             },describe,search,background,revalidate)
-            val report = withTimeoutOrNull(if (background) 90000L else 180000L) { explorer.explore(ids,query,titles) }
+            val report = withTimeoutOrNull(if (background) 90000L else 180000L) {
+                if (treeLinks.isEmpty()) explorer.explore(ids,query,titles)
+                else WikiTree(selected, config, index) { approval, req, route ->
+                    IntegrationReader.wikiRead(req, connection, approval, ::guard, route)
+                }.explore(treeLinks)
+            }
                 ?: throw IntegrationIssue("timeout")
             guard()
             IntegrationReader.verifyWikiText(grant,report)
             guard()
             if (config.index) library.remember(key,options,revision,index)
+            if (report.progress.isNotEmpty() && !temporary) status = "Returned ${report.pages.size} page sections." +
+                if (report.partial) " Check the Agent report for gaps." else ""
             if (!background && !temporary) {
                 if (sources.size + report.pages.size > 256) sources.clear()
-                report.pages.forEach { sources[it.url] = binding.digest }
+                report.pages.filter { page -> selected.any { page.id in it.pageIds } }
+                    .forEach { sources[it.url] = binding.digest }
             }
             return report
         }
@@ -181,7 +238,7 @@ internal class WikiService(private val project: Project, private val scope: Coro
             val content = try {
                 val o = wikiOptions(project)
                 require(o.enabled && o.binding == sources[url])
-                val grant = wikiBinding(project,o).grant
+                val grant = wikiBinding(project,o).grants.first()
                 val id = requireNotNull(IntegrationReader.linkId(grant.provider,grant.base,grant.scope,false,url))
                 val report = run(o,null,listOf(id),citation=true)
                 val page = report.pages.single()

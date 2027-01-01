@@ -6869,6 +6869,38 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testAgentGroupsSubmittedConfluenceRootsAcrossSpacesOnce() {
+        val base = "https://docs.invalid/wiki"
+        val connection = IntegrationConnection(true, base)
+        val links = IntegrationReader.links("$base/spaces/DOC/pages/1 $base/spaces/OPS/pages/2",
+            mapOf(IntegrationProvider.CONFLUENCE to connection))
+        assertEquals(2, links.size)
+        val library = service<ee.carlrobert.codegpt.integrations.WikiLibrary>()
+        val original = library.state.options
+        val indexes = library.state.indexes
+        try {
+            val options = ee.carlrobert.codegpt.integrations.WikiOptions(enabled = true, tree = true)
+            library.save(project.locationHash, options)
+            var calls = 0
+            val reader = ReadInternalLinksTool(project, "grouped-roots", approvedLinkHooks(), scoped = { batch, current ->
+                assertEquals(options, current)
+                assertEquals(links, batch)
+                calls++
+                "TREE_EVIDENCE"
+            }) { error("Unexpected fallback read") }
+            val call = requireNotNull(reader.prepare(links + links.first()))
+            val args = ReadInternalLinksTool.Args(IntegrationPolicy.mapper.readTree(call.content).path("requestId").asText())
+            runBlocking {
+                assertEquals("TREE_EVIDENCE", reader.execute(args))
+                assertThat(reader.execute(args)).contains("No pending")
+            }
+            assertEquals(1, calls)
+        } finally {
+            library.state.options = original
+            library.state.indexes = indexes
+        }
+    }
+
     fun testInternalLinkToolRejectsInventedAndReplayedRequests() {
         val base = "https://fixture.internal.example/wiki"
         val connection = IntegrationConnection(true, base, "TEAM")

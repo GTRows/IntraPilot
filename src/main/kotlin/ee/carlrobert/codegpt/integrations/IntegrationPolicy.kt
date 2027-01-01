@@ -22,7 +22,9 @@ internal data class ApprovedIntegration(
     val local: Boolean = false,
     val reviewActions: Set<ReviewAction> = emptySet(),
     val inbox: InboxGrant? = null,
-    val research: Set<WikiFeature> = emptySet()
+    val research: Set<WikiFeature> = emptySet(),
+    val treeRootIds: Set<String> = emptySet(),
+    val deniedPageIds: Set<String> = emptySet()
 ) {
     fun resolve(host: String): Array<InetAddress> {
         require(host == base.host)
@@ -86,8 +88,14 @@ internal object IntegrationPolicy {
         }
     }
 
-    fun wiki(connection: IntegrationConnection): ApprovedIntegration =
-        parse(requireNotNull(managedPolicy()), IntegrationProvider.CONFLUENCE, connection)
+    fun wikiSpaces(connection: IntegrationConnection): List<ApprovedIntegration> =
+        managedPolicy()?.let { matching(it, IntegrationProvider.CONFLUENCE, connection).also { grants ->
+            require(grants.isNotEmpty())
+        } }.orEmpty()
+
+    fun wiki(connection: IntegrationConnection, bytes: ByteArray = requireNotNull(managedPolicy())) =
+        matching(bytes, IntegrationProvider.CONFLUENCE, connection).filter { WikiFeature.RESEARCH in it.research }
+            .also { require(it.isNotEmpty()) }
 
     private fun managedPolicy(): ByteArray? = try {
         ConnectionPolicy.readApprovalFile(POLICY_FILE)
@@ -124,7 +132,10 @@ internal object IntegrationPolicy {
         }
     }
 
-    fun parse(bytes: ByteArray, provider: IntegrationProvider, connection: IntegrationConnection): ApprovedIntegration {
+    fun parse(bytes: ByteArray, provider: IntegrationProvider, connection: IntegrationConnection): ApprovedIntegration =
+        matching(bytes, provider, connection).singleOrNull() ?: error("This internal integration has not been approved")
+
+    private fun matching(bytes: ByteArray, provider: IntegrationProvider, connection: IntegrationConnection): List<ApprovedIntegration> {
         require(connection.enabled && bytes.size in 1..65_536)
         val base = parseBase(connection.baseUrl)
         val scope = connection.scope
@@ -136,7 +147,7 @@ internal object IntegrationPolicy {
         val entries = root["integrations"]
         require(entries.isArray && entries.size() in 1..32)
         val approvals = entries.map { entry ->
-            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions", "reviewInbox", "research") ==
+            require(entry.isObject && entry.fieldNames().asSequence().toSet() - setOf("pageIds", "reviewActions", "reviewInbox", "research", "treeRootIds", "deniedPageIds") ==
                 setOf("provider", "baseUrl", "scope", "addresses", "credentialVersion"))
             val kind = IntegrationProvider.valueOf(entry["provider"].strictText())
             val entryBase = parseBase(entry["baseUrl"].strictText())
@@ -148,11 +159,21 @@ internal object IntegrationPolicy {
                 require(kind == IntegrationProvider.CONFLUENCE)
                 it.textList(2048).onEach { id -> require(identifier.matches(id)) }.toSet()
             }.orEmpty()
+            fun ids(field: String) = entry[field]?.let { values ->
+                require(kind == IntegrationProvider.CONFLUENCE)
+                values.textList(2048).onEach { require(identifier.matches(it)) }.toSet().also {
+                    require(it.isNotEmpty() && it.size == values.size())
+                }
+            }.orEmpty()
+            val roots = ids("treeRootIds")
+            val denied = ids("deniedPageIds")
+            require(pages.containsAll(roots) && pages.none { it in denied })
             val actions = entry["reviewActions"]?.let { values ->
                 require(kind != IntegrationProvider.CONFLUENCE && values.isArray && values.size() <= 2)
                 values.map { ReviewAction.valueOf(it.strictText()) }.toSet().also { require(it.size == values.size()) }
             }.orEmpty()
             ApprovedIntegration(kind, entryBase, entryScope, addresses, credential, pages, digest(bytes),
+                treeRootIds = roots, deniedPageIds = denied,
                 research = entry["research"]?.let { values ->
                     require(kind == IntegrationProvider.CONFLUENCE && pages.isNotEmpty())
                     values.textList(WikiFeature.entries.size).map { WikiFeature.valueOf(it) }.toSet().also {
@@ -165,10 +186,21 @@ internal object IntegrationPolicy {
                     require(segment.matches(user) && inbox["automatic"].isBoolean && inbox["decisions"].isBoolean)
                     InboxGrant(user, inbox["automatic"].booleanValue(), inbox["decisions"].booleanValue(),
                         inbox["jira"]?.strictText()?.also { require(it.matches(Regex("[a-f0-9]{64}"))) }.orEmpty())
-                })
+                }).also { require(roots.isEmpty() || WikiFeature.TREE in it.research) }
         }
-        return approvals.singleOrNull { it.provider == provider && it.base == base && (scope.isEmpty() || it.scope == scope) }
-            ?: error("This internal integration has not been approved")
+        val matches = approvals.filter { it.provider == provider && it.base == base && (scope.isEmpty() || it.scope == scope) }
+        if (provider == IntegrationProvider.CONFLUENCE && matches.size > 1) {
+            val first = matches.first()
+            val ids = mutableSetOf<String>()
+            require(matches.map { it.scope }.distinct().size == matches.size)
+            require(matches.all { entry ->
+                entry.credentialVersion == first.credentialVersion &&
+                    entry.addresses.map { it.toList() }.toSet() == first.addresses.map { it.toList() }.toSet() &&
+                    entry.pageIds.all(ids::add)
+            })
+            require(matches.none { entry -> entry.deniedPageIds.any { it in ids } })
+        }
+        return matches
     }
 
     fun parseBase(value: String): URI {

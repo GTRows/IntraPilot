@@ -47,11 +47,33 @@ internal object IntegrationReader {
 
     suspend fun preview(
         provider: IntegrationProvider, input: String, search: Boolean, repository: String? = null
-    ): String = withConnection(provider, { it.allowsRead(provider, search) },
-        { result, token -> result.replace(token, "[redacted]") }) { connection, approval, fetch ->
-        val target = if (search) approval else resolveTarget(approval, input.trim(), repository)
-        val read = plan(target, input, search, connection)
-        execute(target, read, fetch)
+    ): String = inSpaces(provider, if (search) null else input.trim()) { selected ->
+        withConnection(provider, { it.allowsRead(provider, search) },
+            { result, token -> result.replace(token, "[redacted]") }, selected) { connection, approval, fetch ->
+            val target = if (search) approval else resolveTarget(approval, input.trim(), repository)
+            val read = plan(target, input, search, connection)
+            execute(target, read, fetch)
+        }
+    }
+
+    private suspend fun inSpaces(provider: IntegrationProvider, input: String?,
+                                 read: suspend (ApprovedIntegration?) -> String): String {
+        if (provider != CONFLUENCE) return read(null)
+        val connection = service<IntegrationSettings>().connection(provider)
+        if (connection.scope.isNotEmpty()) return read(null)
+        val grants = withContext(Dispatchers.IO) { IntegrationPolicy.wikiSpaces(connection) }
+        if (grants.isEmpty()) return read(null)
+        if (input != null) {
+            val selected = grants.singleOrNull { grant ->
+                val id = input.takeIf(IntegrationPolicy.identifier::matches) ?: runCatching {
+                    linkId(provider, grant.base, grant.scope, false, input)
+                }.getOrNull()
+                id in grant.pageIds
+            } ?: throw WikiScopeProblem()
+            return read(selected)
+        }
+        val results = grants.take(4).map { read(it) }
+        return results.joinToString("\n\n") + if (grants.size > 4) "\nPARTIAL: Narrow the space filter." else ""
     }
 
     internal fun resolveTarget(approval: ApprovedIntegration, input: String, repository: String?): ApprovedIntegration {
@@ -142,7 +164,7 @@ internal object IntegrationReader {
     }
 
     internal suspend fun wikiRead(request: IntegrationGet, expected: IntegrationConnection,
-                                  approved: ApprovedIntegration, guard: () -> Unit): ByteArray {
+                                  approved: ApprovedIntegration, guard: () -> Unit, route: WikiRoute? = null): ByteArray {
         val key = CONFLUENCE.credentialKey
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
         fun verify() {
@@ -153,14 +175,17 @@ internal object IntegrationReader {
             check(CredentialsStore.bindingId(key) == approved.credentialVersion)
         }
         require(!approved.local && approved.provider == CONFLUENCE && expected.enabled && expected.readResource)
-        require(approved.base == IntegrationPolicy.parseBase(expected.baseUrl) && approved.scope == expected.scope)
+        require(approved.base == IntegrationPolicy.parseBase(expected.baseUrl) && (expected.scope.isEmpty() || approved.scope == expected.scope))
         require(approved.research.contains(WikiFeature.RESEARCH))
         val uri = request.uri
         val download = request.accept == "application/octet-stream"
         require(uri.normalize() == uri && uri.rawFragment == null && uri.scheme == "https" &&
             uri.rawAuthority == approved.base.rawAuthority && uri.rawPath.startsWith(approved.base.rawPath + "/"))
         val path = uri.rawPath.removePrefix(approved.base.rawPath)
-        if (download) {
+        if (route != null) {
+            require(!download && path.startsWith("/rest/api/content/"))
+            require(route.permits(approved, path.removePrefix("/rest/api/content/"), uri.rawQuery))
+        } else if (download) {
             require(WikiFeature.FILES in approved.research && path.startsWith("/download/attachments/"))
             require(path.removePrefix("/download/attachments/").substringBefore('/') in approved.pageIds)
         } else {
@@ -245,13 +270,19 @@ internal object IntegrationReader {
         provider: IntegrationProvider,
         allowed: (IntegrationConnection) -> Boolean,
         sanitize: (T, String) -> T = { result, _ -> result },
+        selected: ApprovedIntegration? = null,
         action: suspend (IntegrationConnection, ApprovedIntegration, suspend (IntegrationGet) -> ByteArray) -> T
     ): T = withContext(Dispatchers.IO) {
         val settings = service<IntegrationSettings>()
         val connection = settings.connection(provider)
         check(allowed(connection)) { "This integration action is disabled" }
         ensureActive()
-        val approval = IntegrationPolicy.approve(provider, connection)
+        val approval = if (selected == null) IntegrationPolicy.approve(provider, connection) else {
+            check(provider == CONFLUENCE && connection.scope.isEmpty() && selected.provider == provider &&
+                selected.base == IntegrationPolicy.parseBase(connection.baseUrl))
+            IntegrationPolicy.verify(selected, connection)
+            selected
+        }
         val key = provider.credentialKey
         fun verify() {
             check(settings.connection(provider) == connection) { "Integration settings changed" }
@@ -463,9 +494,11 @@ internal object IntegrationReader {
 
     internal suspend fun search(
         provider: IntegrationProvider, saved: IntegrationConnection, query: String, repository: String
-    ) = withConnection(provider, { it == saved && it.allowsAgentSearch(provider) },
-        { result: String, token -> result.replace(token, "[redacted]") }) { connection, approval, fetch ->
-        searchResults(approval, connection, query, repository, fetch)
+    ) = inSpaces(provider, null) { selected ->
+        withConnection(provider, { it == saved && it.allowsAgentSearch(provider) },
+            { result: String, token -> result.replace(token, "[redacted]") }, selected) { connection, approval, fetch ->
+            searchResults(approval, connection, query, repository, fetch)
+        }
     }
 
     internal suspend fun searchResults(
@@ -528,7 +561,12 @@ internal object IntegrationReader {
     internal fun wikiTitle(base: URI, scope: String, url: String): String? {
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
         if (uri.scheme != "https" || uri.rawAuthority != base.rawAuthority || uri.rawQuery != null ||
-            uri.normalize() != uri || scope.isBlank()) return null
+            uri.normalize() != uri) return null
+        if (scope.isEmpty()) {
+            val space = uri.rawPath.orEmpty().removePrefix(base.rawPath + "/display/").substringBefore('/')
+            if (runCatching { IntegrationPolicy.validateScope(CONFLUENCE, space) }.isFailure) return null
+            return wikiTitle(base, space, url)
+        }
         val prefix = base.rawPath + "/display/" + scope + "/"
         if (!uri.rawPath.orEmpty().startsWith(prefix)) return null
         return uri.path.substringAfterLast("/display/$scope/").replace('+',' ').takeIf(::validTerms)
@@ -628,7 +666,8 @@ internal object IntegrationReader {
             plan.id == null -> {
                 require(approved.provider == CONFLUENCE && entity.path("results").isArray)
                 entity["results"].asSequence()
-                    .filter { isInSpace(approved, it) && IntegrationPolicy.identifier.matches(it.path("id").asText()) }
+                    .filter { isInSpace(approved, it) && IntegrationPolicy.identifier.matches(it.path("id").asText()) &&
+                        it.path("id").asText() !in approved.deniedPageIds }
                     .take(SEARCH_LIMIT)
                     .joinToString("\n") { "Page ${it.path("id").asText()}: ${it.text("title")}" }
                     .ifBlank { "No matching pages." }

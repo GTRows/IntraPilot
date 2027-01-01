@@ -204,3 +204,7 @@ submission handling for automatic first prompt titles.
 
 IntraPilot contributors updated IntelliJSearchTool and functional tests for
 Java symbol input validation and method name shorthand.
+
+IntraPilot contributors updated managed integration policy, resource reading,
+Agent link handling, review scope, Confluence research and settings for
+multi-space discovery and resumable authorized child traversal.

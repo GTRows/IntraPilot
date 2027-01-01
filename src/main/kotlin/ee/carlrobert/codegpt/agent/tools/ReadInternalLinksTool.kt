@@ -15,7 +15,7 @@ internal class ReadInternalLinksTool(
     project: Project,
     sessionId: String,
     private val hookManager: HookManager,
-    private val scoped: (suspend (IntegrationLink, ee.carlrobert.codegpt.integrations.WikiOptions) -> String)? = null,
+    private val scoped: (suspend (List<IntegrationLink>, ee.carlrobert.codegpt.integrations.WikiOptions) -> String)? = null,
     private val read: suspend (IntegrationLink) -> String = IntegrationReader::readLink
 ) : BaseTool<ReadInternalLinksTool.Args, String>(
     name = "ReadInternalLinks",
@@ -58,7 +58,10 @@ internal class ReadInternalLinksTool(
         val research = ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject)
         val expansion = if (research.enabled && request.links.any {
                 it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE
-            }) "\nConfluence research: " + research.features().joinToString() else ""
+            }) {
+            "\nConfluence research: " + research.features().joinToString() +
+                if (research.tree) ". Include authorized descendants. Resubmit the same roots to continue indexed scans." else ""
+        } else ""
         val requestAccess = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
             ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,
             operation.label, "Read ${request.links.size} links submitted in this message?" + expansion,
@@ -79,14 +82,17 @@ internal class ReadInternalLinksTool(
             if (hookManager.agentEvents?.checkToolAccess(approval) != true) return "Title search denied. Do not retry."
         }
         return try {
-            IntegrationReader.previewLinks(request.links) { link ->
-                if (link.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE) {
-                    check(research == ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject))
-                }
-                scoped?.invoke(link,research) ?: read(link)
-            }
+            val wiki = request.links.filter { it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE }
+            if (research.enabled && scoped != null && wiki.isNotEmpty()) {
+                check(research == ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject))
+                val other = request.links - wiki.toSet()
+                val evidence = scoped.invoke(wiki, research)
+                if (other.isEmpty()) evidence else evidence + "\n\n" + IntegrationReader.previewLinks(other, read)
+            } else IntegrationReader.previewLinks(request.links, read)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: ee.carlrobert.codegpt.integrations.WikiScopeProblem) {
+            "Confluence research blocked. Check Read, the space filter, managed pageIds and treeRootIds. Reconfirm the project scope after policy changes."
         } catch (error: Exception) {
             "The IDE could not retrieve the requested content. " + IntegrationReader.diagnostic(error)
         }
