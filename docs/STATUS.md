@@ -1,5 +1,15 @@
 # Project status
 
+## 0.9.0 Confluence research (development)
+
+[Research setup and acceptance](CONFLUENCE.md) covers internal page trees, topic and title lookup, attachments, citations, index refresh and PR evidence. Existing grants do not turn these features on.
+
+Mac offline validation used a local overlay on the 0.8.0 package, 181 matching source and descriptor inputs and the PDFBox dependency set. All 730 selected tests passed, including 13 dedicated research cases. Plugin Verifier reported Compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API notices remain.
+
+In IU 263.9005.84 Ultimate the registered project settings rendered, the project index round-tripped through XML in memory, an out-of-grant seed made no requests and an incomplete synthetic specification raised a review warning. Four real internal text-model calls answered correctly using synthetic evidence for a child page, a changed rule, a PR specification and a DOCX attachment. The fixture called the explorer and model directly. It did not measure model tool selection. The temporary test services stopped.
+
+Deployment checks still include live Confluence permissions and attachment delivery, Jira and Bitbucket interoperability, vision-model output, sustained background refresh, restart persistence, Windows VDI and independent network and process evidence. No release is authorized for 0.9.0. Keep the startup and publication boundaries in force.
+
 ## 0.8.0 assigned PR reviews
 
 The owner authorized an unsigned GitHub pre-release exception for 0.8.0 only. Both blockers remain. This does not authorize signing, Marketplace distribution or production use. [Setup and limits](PR_REVIEWS.md).

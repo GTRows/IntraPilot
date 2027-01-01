@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.9.0 Confluence research
+
+- Explore approved child pages, local references and multiple search terms. Open versioned citations inside the IDE.
+- Read PDF text, DOCX and XLSX. Describe PNG and JPEG attachments with an approved vision model when enabled.
+- Keep an optional per-project keyword index. Recheck page access and content for every lookup, with optional background refresh.
+- Combine assigned PRs, local context, Jira and Confluence. Hold automatic decisions on incomplete coverage and recheck evidence before publishing.
+- Require independent managed grants and project confirmation. Reject missing approvals for link reads.
+
 ## [0.8.0] - 2027-01-01 (GitHub pre-release)
 
 ### Assigned PR reviews

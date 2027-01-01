@@ -181,3 +181,8 @@ documentation and regression tests for 0.3.1.
 IntraPilot contributors updated the project startup activity, tool window,
 Bitbucket integration, review settings, review engine and confirmation views
 for assigned pull request reviews in 0.8.0.
+
+IntraPilot contributors updated the project startup activity, chat links,
+agent tools, managed integrations, PR review, plugin descriptor, build and
+tests for scoped Confluence research in 0.9.0. The dependency notice index
+lists Apache PDFBox, FontBox, PDFBox IO and Commons Logging.

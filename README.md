@@ -4,6 +4,7 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+- In Agent, paste a Confluence page or ask about an unfamiliar business rule. Enable [Confluence Research](docs/CONFLUENCE.md) to include approved children, references and attachments, refresh a local keyword index or check assigned PRs against specifications.
 - In **PR Reviews**, choose **Settings** to review your assigned Bitbucket Data Center PRs every five minutes while the project is open. Start with **Auto-review, ask before publishing**. Use **Quick** for remote diffs without a local checkout. See [review permissions and limits](docs/PR_REVIEWS.md).
 - Edit shows the reason for a mismatch. When only indentation or verified Read labels differ, review the matched lines before applying. These adjusted edits always require a fresh approval.
 - Ask about your code in Chat and continue previous conversations.
@@ -42,7 +43,7 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 - Use Steer on a queued prompt to add it after the next tool result. If no tool boundary remains it stays in the queue. Prompts with submitted internal links run separately.
 - Edit a Chat prompt in a new draft or branch through its response. If a request failed before it was saved, the draft keeps earlier messages.
 - Enable desktop alerts when the IDE is inactive in the general settings. Notifications omit prompt and file contents.
-- Enable Search pages or Search repositories under Internal integrations. In Agent, ask to search a topic in Confluence or a repository name in Bitbucket. Agent can also propose relevant lookups on its own. Searches ask first by default. Change the internal search permission in Agent settings to control automatic lookups. With read access, Confluence includes up to two permitted page excerpts. For Bitbucket, specify PROJECT/slug to match titles within the first 25 PRs. Results are sent to the configured model.
+- Enable Search pages or Search repositories under Internal integrations. In Agent, ask to search a topic in Confluence or a repository name in Bitbucket. Agent can also propose relevant lookups on its own. Searches ask first by default. Change the internal search permission in Agent settings to control automatic lookups. With read access and research disabled, Confluence includes up to two permitted page excerpts. For Bitbucket, specify PROJECT/slug to match titles within the first 25 PRs. Results are sent to the configured model.
 - Search and read project files with Agent. Review and approve proposed edits in the IDE.
 - Preview or disable each local notification sound under Settings > Tools > IntraPilot. The default Herdr profile plays Done for completed prompts and Request for questions, approvals and failures. Choose Classic for four distinct tones. Preview uses the selected profile before you apply it.
 - Queue follow-up prompts while Agent works. Use Edit to take one back or Stop and run to prioritize it.

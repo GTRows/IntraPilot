@@ -32,6 +32,13 @@
 4. Symlinks/junctions, source instructions, and shell/run tools must not bypass tool boundaries.
 5. Delayed startup/update/background behavior and libraries must not send telemetry or project content.
 
+## 0.9.0 Confluence research
+
+- [x] Test bounded tree and graph research with pagination, policy changes, incomplete reads and synthetic attachments.
+- [x] Support authorized page discovery, ranked local recall and optional background revision checks without storing body text.
+- [x] Add independent project controls, citations, document and vision processing and Agent and PR evidence integration.
+- [x] Validate the candidate on Mac with synthetic Confluence and Jira data and the internal model. Keep deployed service acceptance separate.
+
 ## 0.8.0 assigned reviews
 
 - [x] Bind opt-in discovery to project, approved Agent route, Bitbucket account and repository list.
