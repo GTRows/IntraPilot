@@ -1,5 +1,13 @@
 # Project status
 
+## 0.10.0 managed Confluence roots (unreleased)
+
+The local candidate uses development source 7edeee50 including the Agent, composer and Java search fixes. The validation ZIP covers 252.27397.103 through 263.* with SHA-256 `b0f2f600a304c1ca733c0c5478158911491dc14eb78dd86648dc6441fde55828`. The first packaging pass omitted a caller of the changed wiki service. All five verifiers caught the stale reference. Recompiling the Bitbucket caller resolved it. The final package passed offline Plugin Verifier on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. Java 21 headers passed for 17,270 classes in 165 JARs.
+
+Both Mac and headless Windows passed 759 tests with none skipped or aborted. The first Mac run of this ZIP passed 758. The test-only commit 3ff38d31 drains pending encoding events before forcing indexing mode. The full Mac rerun and 82 focused Windows tests passed with that fixture and unchanged plugin bytes. Coverage included 251 siblings across batches, multiple spaces, credential and scope conflicts, moved and denied descendants, body continuation, version changes, cancellation and project isolation. Mac Ultimate 263.9005.84 rendered the registered settings, stopped with a pending page, fully exited and restored the index on restart. The next scan finished the child without returning the parent again. The fixture used synthetic responses directly. It did not use a model, a live Confluence deployment or a VDI.
+
+[Setup and limits](CONFLUENCE.md) describe managed subtree grants and progress. [Inventory and outstanding checks](security/NETWORK_INVENTORY.md) record the archive review and IDE observations. The independent enforcement and gateway evidence, attributed DNS and process traces, approved test services, feature acceptance, license review and signed distribution remain outstanding. No release, tag or Marketplace submission. Keep both blockers.
+
 ## Java symbol search input (unreleased)
 
 Malformed usages, implementations and callers queries could raise an IDE internal error inside a non-blocking read action. Validation now precedes the read. Empty parentheses after a method name are accepted as shorthand for all overloads. Unsupported signatures return a correction hint with an unknown match count. Scope and protected paths are unchanged.

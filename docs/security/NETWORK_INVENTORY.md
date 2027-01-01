@@ -1,6 +1,14 @@
-# Network and process inventory for 0.9.0 development
+# Network and process inventory
 
-## Scope
+## 0.10.0 development
+
+The offline package built from the 7edeee50 delta has SHA-256 `b0f2f600a304c1ca733c0c5478158911491dc14eb78dd86648dc6441fde55828`. Of 165 JARs, all 164 dependencies matched the prior 0.9.0 validation set byte for byte. The static scan found network references in 32 JARs and process references in four, with no additional matching plugin class paths. There are 185 native binaries by extension. All 63 referenced attribution paths resolved. These checks cannot establish reachability, runtime confinement or license clearance.
+
+The new interactive tree reader constructs requests under the approved base. It resolves explicit roots and issues bounded child listings and storage reads through the existing pinned Confluence client. Child authorization is tied to the current in-memory parent route. A persisted numeric ID or server-supplied next URL cannot select a new destination. Test the same routes against an approved synthetic tenant, including moved pages, ACL changes, rotated credentials, scoped denials and revocation during a request. The local fixture substituted response bytes and did not validate a real server.
+
+Across two real Ultimate sessions with the synthetic project, 166 point-in-time TCP samples included established connections outside loopback and the configured model addresses. These are host IDE observations without plugin attribution. They are not evidence of independent denial. The acceptance requirements below remain outstanding.
+
+## 0.9.0 development scope
 
 This is an interim review of the offline validation overlay with SHA-256 `bc729464dfdf997bec5e90c96fc9323565688e35e445a25a3c003f5f2a4af040`. It covers source candidates, archive contents and observations in a synthetic IDE session. Keep both startup and publication blockers. A signed distribution would require its own review.
 
