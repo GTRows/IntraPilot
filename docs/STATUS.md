@@ -4,7 +4,7 @@
 
 [Research setup and acceptance](CONFLUENCE.md) covers internal page trees, topic and title lookup, attachments, citations, index refresh and PR evidence. Existing grants do not turn these features on.
 
-Mac offline validation used a local overlay on the 0.8.0 package, 183 matching source and descriptor inputs and the PDFBox dependency set. All 737 selected tests passed, including 13 dedicated research cases. Plugin Verifier reported Compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API notices remain.
+Mac offline validation used a local overlay on the 0.8.0 package, 183 matching source and descriptor inputs and the PDFBox dependency set. All 738 selected tests passed, including 13 dedicated research cases. Plugin Verifier reported Compatible on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84. Experimental API notices remain.
 
 In IU 263.9005.84 Ultimate the registered project settings rendered, the project index round-tripped through XML in memory, an out-of-grant seed made no requests and an incomplete synthetic specification raised a review warning. Five real internal text-model calls answered correctly using synthetic evidence for a child page, a changed rule, a PR specification, a DOCX attachment and a JavaScript line. The fixture called the explorer and model directly. It did not measure model tool selection. The temporary test services stopped.
 
@@ -16,15 +16,23 @@ The old 1 MiB search ceiling excluded a synthetic script that Read could inspect
 
 Read-only helper fixtures reproduced the loss of completed reads on a failed final summary. A configured or default budget now permits at most one tool-free summary within available capacity. Missing replies, invalid tools and failures retain bounded evidence. Helper behavior was exercised with scripted executors.
 
+### Runtime compatibility
+
+The first Windows Java 21 run of the overlay failed with UnsupportedClassVersionError. Use `javac --release 21` for Java sources in the offline harness, matching the project target. Before accepting any archive, run `python scripts/verify-plugin-bytecode.py <plugin.zip>` on the exact ZIP and record its digest. The corrected overlay passed the header check for 17,246 applicable class files across 165 JARs. Four Python regression tests cover the checker. This does not check API availability.
+
+Windows native metadata queries failed on a regular local file beyond 260 characters. The repair uses extended paths for long normalized drive paths when querying attributes, file identity and link count. Regression tests cover a deep path, directory identity, traversal and hard links where available. The Windows file picker fixture needs a visible working directory. All 738 selected tests passed again on Windows with the same archive in headless IC 252.27397.103 on Java 21.0.8. This run did not cover a VDI desktop.
+
 ### Release evidence and gaps
 
-The offline validation ZIP had SHA-256 e22f7be26f8a09f12bd68e07a41abac2cd83509f2022e02276b711a2514dda79. The inventory covered 165 JARs, with references to network APIs in 32 and process APIs in four. All 63 notice text paths resolved. Static references require reachability and licensing review. The IDE process had other established connections and child processes during sampling. Sampling cannot attribute activity to the plugin or certify independent enforcement.
+The offline validation ZIP had SHA-256 bc729464dfdf997bec5e90c96fc9323565688e35e445a25a3c003f5f2a4af040. The inventory covered 165 JARs, with references to network APIs in 32 and process APIs in four. All 63 notice text paths resolved. See the [interim network and process inventory](security/NETWORK_INVENTORY.md) for source candidates and 185 native files. Static references require reachability and licensing review. The IDE process had other established connections and child processes during sampling. Sampling cannot attribute activity to the plugin or certify independent enforcement.
 
 The remaining acceptance work includes a reviewed runtime call graph, a controlled IDE baseline and attributable network, DNS and process observations across the SECURITY.md scenarios, synthetic internal Bitbucket access and token lifecycle, external enforcement and gateway evidence, and final license and distribution review. Keep both blocker files in place.
 
 ## 0.8.0 assigned PR reviews
 
 The owner authorized an unsigned GitHub pre-release exception for 0.8.0 only. Both blockers remain. This does not authorize signing, Marketplace distribution or production use. [Setup and limits](PR_REVIEWS.md).
+
+A later inspection of this archived ZIP found 38 Java 25 classes (major 69), including CodeGPTBundle and UIUtil. A Java 21 runtime accepts up to major 65. The five compatibility verdicts alone missed this issue. No previous release was replaced.
 
 The distribution ZIP IntraPilot-0.8.0-252.27397.103.zip has SHA-256 adc58927bcb1ecd0421c8738d462193fc15f9d1202869c94ce92f4968075d818. The main JAR filename, version metadata, change notes and attribution were refreshed from the local validation package. All 2,988 class files and the other 162 archive entries matched. Offline Plugin Verifier repeated all five checks on the distribution ZIP and reported compatibility with the same experimental API warnings.
 

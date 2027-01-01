@@ -58,7 +58,7 @@ IntraPilot is currently in test. Unreviewed development builds must not be insta
 
 ## 0.8.0 preview
 
-[Download the unsigned GitHub test build](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) for IntelliJ IDEA builds 252.27397.103 through 263.*. Install the IntraPilot ZIP from disk and restart the IDE. Independent network and process verification is pending. Use an organization-approved test repository with synthetic changes.
+The [archived 0.8.0 preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) contains 38 classes compiled for Java 25. It cannot run reliably on Java 21, even where the IDE build number matches. Avoid installing it on those runtimes. The 0.9.0 development build targets Java 21 and remains under review. See [validation status](docs/STATUS.md).
 
 For a first Bitbucket Data Center test, follow [the managed inbox setup](docs/PR_REVIEWS.md). Start with a read-only credential, automatic publication and decisions disabled, and **Auto-review, ask before publishing**. Choose **Quick** if the PR branch is not checked out. Opening the plugin alone does not start polling.
 

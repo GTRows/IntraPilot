@@ -37,6 +37,8 @@
 - [x] Reproduce a large script mismatch and compare literal, candidate, clipped and direct reads under different encodings.
 - [x] Reserve bounded final synthesis and retain partial evidence for read-only helpers.
 - [x] Repeat the synthetic Mac suite, Ultimate probes, package inventory and five offline compatibility checks.
+- [x] Check actual class versions against the Java baseline and repeat the headless suite on Windows with deep project paths.
+- [ ] Complete reachability and native dependency review from the [interim inventory](security/NETWORK_INVENTORY.md).
 - [ ] Complete independent runtime and deployment acceptance under SECURITY.md before normal distribution. No test publication.
 
 ## 0.9.0 Confluence research

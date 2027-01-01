@@ -189,3 +189,6 @@ lists Apache PDFBox, FontBox, PDFBox IO and Commons Logging.
 
 IntraPilot contributors updated project file observations, Read, IntelliJSearch,
 search badges, helper budgets, response delivery and tests for 0.9.0.
+
+IntraPilot contributors updated Windows metadata handling and validation
+for long project file paths in 0.9.0.

@@ -21,7 +21,7 @@ Research requires RESEARCH and explicit page IDs, including each eligible child 
 
 ## Ask Agent
 
-- Paste a page link and ask it to trace the rules through child pages, identify exceptions and cite page versions. TREE follows child lists. LINKS follows recognized references within the approved space. The crawler deduplicates page IDs and rebuilds pagination requests locally.
+- Paste a page link and ask it to trace the rules through child pages, identify exceptions and cite page versions. TREE follows child lists. LINKS follows recognized references within the approved space. The crawler deduplicates page IDs and rebuilds pagination requests locally. Each child list uses up to eight batches of 25 entries. A next link signals more results. The client advances the offset by the number of returned rows and never requests the supplied next URL. If another batch remains after the eighth, coverage is partial. Approval of a parent does not grant access to its children.
 - Ask about an unfamiliar rule and request a comparison with its implementation. Agent may propose internal search when the task calls for it. Topic search uses short keywords and up to four variants. The model decides when to use the tool and which links to cite.
 - Prefer a numeric link ending in `/pages/viewpage.action?pageId=101` or `/spaces/DOC/pages/101/Title`. Simple `/display/DOC/Page+Title` links require title search. Use a numeric link for titles with punctuation, short URLs or redirects.
 - In a non-temporary session, click a returned page citation in chat to fetch its current text inside the IDE. The session keeps a bounded set of recognized links. Run the lookup again after a restart or scope change.

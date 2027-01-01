@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.9.0 Windows paths and Java compatibility
+
+- Preserve Windows file and directory identity checks on long local drive paths. A failed native metadata query previously blocked ordinary files in deeply nested modules.
+- Compile the Java portion of offline validation packages for Java 21. Check the class versions in the actual ZIP alongside Plugin Verifier. The archived 0.8.0 preview contains 38 Java 25 classes.
+
 ### 0.9.0 search and helper reliability
 
 - Match the 16 MiB Read ceiling for text and regex scans. Keep edits at 1 MiB. Respect configured encodings and UTF-8 BOMs without converting files. Distinguish encoding, size, clipping and indexing gaps from an empty search.
