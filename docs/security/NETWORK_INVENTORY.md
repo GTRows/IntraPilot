@@ -1,6 +1,6 @@
 # Network and process inventory
 
-## 0.11.0 validation candidate
+## 0.11.0 GitHub preview
 
 The unsigned overlay from 012fa997 has SHA-256 `7fa490b6ee54c3f2905a29b832c4ea513e5ecca3c37dadb84793c89c8d78a438`. The package contains 165 JARs. The 164 dependency digests match the prior 0.10.0 inventory. All 17,276 non-versioned class headers target Java 21 or earlier. A reference scan identified 32 JARs with network candidates and four with process candidates. Matched host references include built-in exclusions, the exact Figma mapping and the upstream OpenAI settings class. The scan does not determine reachability, licensing or runtime confinement.
 
@@ -8,7 +8,7 @@ The integrated project settings reuse the existing token-bound private Confluenc
 
 Other introduces a separate interactive GET surface with an empty project list by default. The user supplies an HTTPS resource and confirms it in the preview. Managed entries require fixed addresses and an exact base and credential binding. Unmanaged sites need a separate approval before DNS. Local resolution excludes special-purpose results, pins IPv4 records and verifies project access, configuration and bindings again during the request. Figma share URLs become a file-key GET on the approved API site. The preview never requests the share host. The administrative confirmation on an unmanaged machine is an attestation. Independent administrators must enforce the managed policy and host network boundaries outside the plugin.
 
-The two sandbox profiles exercised the actual settings and preview components in Ultimate across restarts. Site resolution and page responses used synthetic fixtures. No live service or confidential data was used. Still required are attributed DNS, socket and process observations, credential rotation and redirect checks against an authorized test service, explicit independent outbound rules, gateway evidence, Bitbucket acceptance, licensing and the remaining checks in SECURITY.md. Signing and publication remain blocked.
+The two sandbox profiles exercised the actual settings and preview components in Ultimate across restarts. Site resolution and page responses used synthetic fixtures. No live service or confidential data was used. Still required are attributed DNS, socket and process observations, credential rotation and redirect checks against an authorized test service, explicit independent outbound rules, gateway evidence, Bitbucket acceptance, licensing and the remaining checks in SECURITY.md. The exception covers only the unsigned 0.11.0 GitHub preview. Signing and normal publication remain blocked.
 
 ## 0.10.0 development
 

@@ -1,6 +1,6 @@
 # Project status
 
-## 0.11.0 development, publication on hold
+## 0.11.0 GitHub preview
 
 The local development commits c64b7a6c and 012fa997 add project research in the connection tab, approved local token trees, filters, explicit site GET previews and single-image Chat and Agent input. [Configuration and boundaries](CONFLUENCE.md) cover local versus managed setups. Local site approval is separate from saving the URL and token. Model destinations remain internal.
 
@@ -10,7 +10,7 @@ The final 64-suite synthetic selection passed 768/768 on macOS and 768/768 on Wi
 
 Two isolated Ultimate 263.9005.84 profiles each completed a full exit and restart. The registered integration settings and site preview rendered, a project setting and incomplete page survived restart, and traversal resumed without repeating the parent. The unmanaged fixture retained its project approval without a policy file. The managed model profile lacked a site grant and the UI identified the block. The tests used an isolated resolver and synthetic content. No VDI, external sites, real deployment tokens or live models were used.
 
-Both blockers stay in place. The owner requested a hold until normal acceptance. No tag, signature, preview or Marketplace submission is authorized for this build. Independent network and process observations, gateway validation, approved tenant checks, end-to-end feature acceptance and license review remain open.
+Both blockers stay in place. The owner authorized the [unsigned GitHub pre-release](https://github.com/GTRows/IntraPilot/releases/tag/v0.11.0-252.27397.103) for this version only. The public download matched all 66,100,883 bytes of the tested archive. No Marketplace submission or production approval. Independent network and process observations, gateway validation, approved tenant checks, end-to-end feature acceptance and license review remain open.
 
 ## 0.10.0 managed Confluence roots (GitHub preview)
 

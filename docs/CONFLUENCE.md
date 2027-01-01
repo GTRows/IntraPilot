@@ -1,6 +1,6 @@
 # Confluence research
 
-The following instructions cover the unpublished 0.11.0 build. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
+The following instructions cover the 0.11.0 GitHub preview. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
 
 ## Configure once
 

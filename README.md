@@ -4,9 +4,13 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
-## 0.11.0 development build
+## 0.11.0 GitHub preview
 
-Publication remains blocked. The public 0.10.0 preview does not include these changes.
+[Download the unsigned 0.11.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.11.0-252.27397.103/IntraPilot-0.11.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In **Settings > Plugins**, open the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart IntelliJ IDEA.
+
+Use only approved synthetic test data. This [GitHub pre-release](https://github.com/GTRows/IntraPilot/releases/tag/v0.11.0-252.27397.103) has no production or Marketplace approval. See [verification results and outstanding checks](docs/STATUS.md).
+
+ZIP SHA-256 `7fa490b6ee54c3f2905a29b832c4ea513e5ecca3c37dadb84793c89c8d78a438`
 
 - Open **Settings > Tools > IntraPilot > Connections > Internal Integrations > Confluence**. Enable Read, then Research for this project and optionally descendants and the index. Leave Space key empty to cover permitted spaces. [Token setup, managed restrictions and continuation](docs/CONFLUENCE.md).
 - Each integration has optional comma-separated **Allow only** and **Exclude** fields. Use space keys, Bitbucket PROJECT/repository, GitHub owner/repository or GitLab group/subgroup/project. Existing single values remain additional restrictions. Exclusions win. GitHub and GitLab links require matching managed grants. Specify one repository for their review actions.
@@ -67,7 +71,7 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [the security checklist](SECURITY.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## 0.10.0 GitHub preview
+## Previous 0.10.0 GitHub preview
 
 [Download the unsigned 0.10.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.10.0-252.27397.103/IntraPilot-0.10.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In **Settings > Plugins**, open the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart IntelliJ IDEA.
 
