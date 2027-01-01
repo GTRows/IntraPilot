@@ -5,13 +5,19 @@ under development.
 The inherited ProxyAI runtime still contains public-network paths. It is not
 approved for installation or use with confidential projects.
 
+## 0.11.0 scoped HTTPS preview amendment
+
+The sole external read exception in the development build is **Other** in [Internal Integrations](docs/CONFLUENCE.md#other-https-sites). It starts empty. The user must enter the exact site, separately approve the destination and optional site-specific credential binding, then inspect and confirm a specific GET. On a self-administered installation the separate approval is in the IDE. Managed installations require administrator pins and bindings. A missing required or invalid policy blocks access. Local administrative confirmation is an operator attestation and provides no OS-level role enforcement.
+
+Only the approved resource path and that site's own optional authentication may go to that site. No model-selected requests, redirects, source, prompts, editor state, conversation, other credentials or tool output may cross this boundary. This exception does not allow public inference, hosted Git or Atlassian targets. Use a separate outbound enforcement layer. Verify DNS, TLS, address pinning, credential isolation, redirects, cancellation, managed refusal and the absence of background requests independently before release. All original release checks remain open until evidenced.
+
 ## Required product boundary
 
 Only administrator-approved organization-hosted model endpoints may receive
 model requests. An optional Bitbucket connection may address only separately
 approved organization-hosted Bitbucket API endpoints. Bitbucket Cloud and
-public Bitbucket/Git/Atlassian endpoints are excluded. All other network
-destinations must be denied. No inference
+public Bitbucket/Git/Atlassian endpoints are excluded. Apart from the explicit
+site preview above, all other network destinations must be denied. No inference
 engine runs on the workstation. No telemetry, analytics, cloud provider,
 remote crash reporting, external agent, account service, or fallback is shipped.
 
@@ -23,8 +29,8 @@ serve approved internal models without forwarding requests to public services.
 The product is distributed for free and includes no paid-plugin license checks.
 Code/context sent to an approved internal model server remains inside the
 organization; this is not a promise that no code leaves the workstation.
-No source, prompts, credentials, tool output, statistics, or logs may be sent
-to a public service. Inspect complete source, generated code, transitive/native
+No source, prompts, integration credentials for other services, tool output,
+statistics, or logs may be sent to a public service. Inspect complete source, generated code, transitive/native
 dependencies, and the final package for every destination and network path;
 literal URL search alone is not sufficient evidence.
 

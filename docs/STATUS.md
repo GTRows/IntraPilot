@@ -1,5 +1,17 @@
 # Project status
 
+## 0.11.0 development, publication on hold
+
+The local development commits c64b7a6c and 012fa997 add project research in the connection tab, approved local token trees, filters, explicit site GET previews and single-image Chat and Agent input. [Configuration and boundaries](CONFLUENCE.md) cover local versus managed setups. Local site approval is separate from saving the URL and token. Model destinations remain internal.
+
+The offline validation overlay on the prior preview has SHA-256 `7fa490b6ee54c3f2905a29b832c4ea513e5ecca3c37dadb84793c89c8d78a438`. All 36 overlay inputs matched 012fa997. The archive contained byte-identical copies of all 458 patched classes. Plugin Verifier found compatibility with IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. See the [archive inventory](security/NETWORK_INVENTORY.md).
+
+The final 64-suite synthetic selection passed 768/768 on macOS and 768/768 on Windows headless. An earlier run exposed a stale compiled test and an outdated request expectation. Recompiling the settings fixture and asserting the space-only preflight before the page body fixed those failures. Coverage includes same-Apply token and Research setup, mixed DNS refusal, approval isolation, token filtering, transient image handling, a captured Agent prompt and local Chat JSON serialization without transport.
+
+Two isolated Ultimate 263.9005.84 profiles each completed a full exit and restart. The registered integration settings and site preview rendered, a project setting and incomplete page survived restart, and traversal resumed without repeating the parent. The unmanaged fixture retained its project approval without a policy file. The managed model profile lacked a site grant and the UI identified the block. The tests used an isolated resolver and synthetic content. No VDI, external sites, real deployment tokens or live models were used.
+
+Both blockers stay in place. The owner requested a hold until normal acceptance. No tag, signature, preview or Marketplace submission is authorized for this build. Independent network and process observations, gateway validation, approved tenant checks, end-to-end feature acceptance and license review remain open.
+
 ## 0.10.0 managed Confluence roots (GitHub preview)
 
 The unsigned preview uses development source 7edeee50 including the Agent, composer and Java search fixes. The validation ZIP covers 252.27397.103 through 263.* with SHA-256 `b0f2f600a304c1ca733c0c5478158911491dc14eb78dd86648dc6441fde55828`. The first packaging pass omitted a caller of the changed wiki service. All five verifiers caught the stale reference. Recompiling the Bitbucket caller resolved it. The final package passed offline Plugin Verifier on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. Java 21 headers passed for 17,270 classes in 165 JARs.

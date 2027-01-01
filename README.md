@@ -4,6 +4,17 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+## 0.11.0 development build
+
+Publication remains blocked. The public 0.10.0 preview does not include these changes.
+
+- Open **Settings > Tools > IntraPilot > Connections > Internal Integrations > Confluence**. Enable Read, then Research for this project and optionally descendants and the index. Leave Space key empty to cover permitted spaces. [Token setup, managed restrictions and continuation](docs/CONFLUENCE.md).
+- Each integration has optional comma-separated **Allow only** and **Exclude** fields. Use space keys, Bitbucket PROJECT/repository, GitHub owner/repository or GitLab group/subgroup/project. Existing single values remain additional restrictions. Exclusions win. GitHub and GitLab links require matching managed grants. Specify one repository for their review actions.
+- Under **Other**, add a site, apply and review its access. In Chat or Agent choose **Read approved site**, paste the link, inspect the proposed GET and attach only the excerpt you need. [Site approval and Figma setup](docs/CONFLUENCE.md#other-https-sites).
+- In Connections enable **This internal chat model supports image input** only for an approved Chat Completions model known to accept images. In Chat or Agent, paste a screenshot, drop one local image or use **Attach image**. Check the thumbnail, optionally remove it and send a plain text prompt with it. PNG and JPEG inputs are limited to 6 MiB, 4096 pixels per side and 6 megapixels. The re-encoded PNG must fit 4 MiB. No image queue, commands, simultaneous Agent integration links, delegation or automatic model switching. Image bytes stay out of saved messages and checkpoints. To ask about an image again, attach it again. Text, model answers and attached site excerpts can remain in history.
+
+## Existing features
+
 - In Agent, search a large script by filename and identifier. A file-scoped name lookup can return text candidates. Verify the declaration with the suggested Read line and column. Check the IDE file encoding if search reports a decoding error. Read-only helpers return partial findings and open questions when they hit a limit.
 - In the 0.10.0 preview, leave Space key blank and paste up to eight approved Confluence roots in Agent. A managed subtree grant covers verified descendants. Enable the project index and submit the same roots again to resume. Enable [Confluence Research](docs/CONFLUENCE.md) to include approved children, references and attachments, refresh a local keyword index or check assigned PRs against specifications.
 - In **PR Reviews**, choose **Settings** to review your assigned Bitbucket Data Center PRs every five minutes while the project is open. Start with **Auto-review, ask before publishing**. Use **Quick** for remote diffs without a local checkout. See [review permissions and limits](docs/PR_REVIEWS.md).

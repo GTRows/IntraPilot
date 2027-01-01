@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.11.0 development
+
+- Configure project Research beside the shared Confluence connection. Confirm token-based local roots without maintaining individual page lists. Preserve explicit managed restrictions and existing single-scope records.
+- Narrow all four integrations with allow and exclusion lists. Verify local space membership before fetching a filtered page body.
+- Preview explicit read-only HTTPS requests from Chat and Agent with site-specific credential bindings and Figma file mapping. Sites start empty and require separate approval.
+- Add one in-memory image to a Chat or Agent request. Require explicit vision support, protect local paths and prevent image replay from conversation history.
+- Keep signing and publication blocked pending independent runtime acceptance.
+
 ## [0.10.0] - 2027-01-01 (GitHub pre-release)
 
 - Leave the Confluence space key blank for matching managed spaces. Paste multiple approved roots together in Agent. Existing page grants retain their boundaries. Administrators can grant verified subtree traversal separately.

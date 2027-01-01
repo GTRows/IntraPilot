@@ -1,12 +1,12 @@
 # Confluence research
 
-The 0.10.0 GitHub preview adds managed subtree reads to Agent. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
+The following instructions cover the unpublished 0.11.0 build. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
 
 ## Configure once
 
 1. Open **IntraPilot > Connections > Internal Integrations**. Set the approved Confluence HTTPS base including its context path, keep the credential in PasswordSafe and enable page reads. Leave **Space key** empty to use the approved spaces for that base. Entering a key restricts the connection to that space. **Search pages** is necessary for topics and display titles.
-2. Have an administrator configure the matching entries below. Saving a URL or token grants no research permissions.
-3. Open **IntraPilot > Confluence Research**, enable research and children, then confirm the destination, spaces and grants. Enable the project index to resume long walks across regular sessions. Leave references, files, vision, review and background work off for a page-only scan. Changing the binding, policy or features requires fresh confirmation. Disable and re-enable research to bind a changed policy.
+2. On a local installation with an existing authorized private connection and no managed integration policy, use the saved token or enter it in the same Apply operation. No page list is needed. The token must have permission on the server. Enable **Research approved Confluence pages in Agent**, then **Include children and descendants** to walk trees. The optional project index stores resume state. Topic search uses the ordinary bounded search with up to two excerpts. References, files, vision, background refresh and review evidence require managed grants. A managed integration file takes priority even if empty, malformed, mismatched or unreadable. When rotating a managed token, disable Research, save the token and get its new binding approved before re-enabling.
+3. Stay on the **Confluence** tab. Apply and confirm the destination, spaces and features for this project. Enable the project index to resume long walks across regular sessions. Leave references, files, vision, review and background work off for a page-only scan. Changing the binding, policy or features requires fresh confirmation. Disable and re-enable research to bind a changed policy.
 4. Keep Agent link and search permissions on Ask for interactive operation. Trust, model selection, project rules and service permissions remain mandatory. Unattended operations require separate authorization.
 
 ## Managed version 1 policy
@@ -43,7 +43,7 @@ The IDE groups submitted roots and deduplicates canonical IDs. The managed tree 
 
 - Each batch reads up to 48 page sections, 160 requests, 24 MiB of responses and approximately 23,500 characters of evidence within a three-minute deadline. The JSON response limit is 1.5 MiB. Each child list uses batches of 25, advancing by the actual rows returned. Overlapping roots, cycles, moved pages and missing bodies cannot create new permissions. Depth is limited to 24 edges and the walk tracks up to 4,096 completed pages. Split oversized trees into smaller approved roots.
 - Read the status for fully read pages across batches, sections returned now, omitted branches and pending work. If pending, submit the same roots again in a regular session with INDEX. The plugin rechecks access, replays the active parent chain and validates pagination before continuing. Changed active bodies restart at the beginning. Finished branches are historical observations, not a transactional snapshot. Start a fresh scan after changes to earlier branches. A partial result cannot establish absence.
-- Project-local progress stores at most eight paused walks with IDs, versions, digests, offsets and counts. It stores no raw page bodies. Only complete text enters the keyword index. The index supports local candidate selection with fresh access checks. It does not train the model or provide future sessions with all previous excerpts. Temporary sessions do not persist progress. **Forget index and tree progress** clears both and fences pending saves. Cancelling a batch preserves the last saved checkpoint.
+- Project-local progress stores at most eight paused walks with IDs, versions, digests, offsets and counts. It stores no raw page bodies. Only complete text enters the keyword index. Managed topic searches can use indexed candidates with fresh access checks. Local token mode keeps traversal progress and postings but uses the ordinary search route for topics. It does not train the model or provide future sessions with all previous excerpts. Temporary sessions do not persist progress. **Forget index and tree progress** clears both and fences pending saves. Cancelling a batch preserves the last saved checkpoint.
 
 ## Other research modes
 
@@ -70,3 +70,30 @@ Start with synthetic pages and a preview-only review. Keep real documents, logs 
 3. Confirm the index count after an IDE restart. Check background status after 15 minutes, then forget the index. Exercise the actual image model separately if authorized.
 4. On a synthetic assigned PR with a Jira reference, check the evidence against the code. Edit a requirement between review and delivery. Verify the existing decision is held and there are no automatic writes.
 5. Submit a managed root and a second approved space together. Test a child, grandchild, revoked page, cross-space move, malformed ancestor chain and more than 200 siblings. Resume with the same links after restarting. Verify that a partial body is not recorded as complete and that forgetting invalidates the previous cursor.
+
+## Other HTTPS sites
+
+The project starts with no sites. A site is independent of the built-in integrations. The model cannot issue requests or choose URLs. Site settings are local to the IDE and keyed by project. A permitted public site receives the requested path and its own authentication, if configured. Never paste secrets, chat text, company identifiers or source into a link, filter or site instruction.
+
+1. Under **Internal Integrations > Other**, choose **Add site**. Enter an exact HTTPS base with an optional path prefix. Use the default HTTPS port. Select NONE, BEARER or FIGMA. Use BEARER for an Authorization header with a bearer token. Paste the token value without a header name or scheme. Authenticated sites store their own token in PasswordSafe. Set optional comma-separated relative path prefixes and an instruction for the internal model. For example, allow `/guide,/help` and exclude `/guide/drafts`. Path segments are literal and case sensitive.
+2. Apply, then choose **Review site access**. On an unmanaged installation the local administrator separately confirms DNS, the site and its binding. Changing a site or credential invalidates that grant. Local resolution requires a public IPv4 address and rejects mixed local/private results and special-use ranges. An internal site needs managed pins. Public GitHub, GitLab, Bitbucket and Atlassian hosts remain excluded. Each request pins addresses. A policy for models, context models or integrations, or a `require-managed-sites` marker under the IDE configuration directory's `intrapilot` folder, disables this local path. Existing site policy always takes priority. Missing required, invalid or mismatched policy blocks reads.
+3. In the Chat or Agent composer use **Read approved site**. Select the site and enter a complete link to a resource below the base. Click **Preview GET**, confirm the exact request, then check the plain-text preview before attaching. No redirects, query strings, fragments, userinfo, encoded paths, writes, cookies, project data or model-selected requests are supported. Successful responses must be UTF-8 text, HTML or JSON up to 2 MiB. Only the first 12,000 characters are offered as untrusted evidence. A site instruction goes to the internal model with the excerpt, never to the site.
+4. For Figma select FIGMA and `https://api.figma.com/v1/files`. A share URL such as `https://www.figma.com/design/EXAMPLE/Page?node-id=5` becomes `GET https://api.figma.com/v1/files/EXAMPLE` with the site token in `X-Figma-Token`. The plugin does not contact the share host. This is a file JSON preview, with no rendered frames, subresources or node-specific query. Large designs can exceed the response limit.
+
+A successful local approval grants access only in that project. There is no automatic link capture for Other. Removing a site invalidates its local grant. Review authentication and grants again after changing a base URL.
+
+For a managed deployment the administrator installs `intrapilot/approved-read-sites.json`. The following is a non-routable example. Replace the address pins and use the exact Saved binding ID for authenticated entries. NONE requires an empty binding. Do not store a token in this file.
+
+```json
+{
+  "version": 1,
+  "sites": [
+    {
+      "baseUrl": "https://docs.invalid/reference",
+      "auth": "NONE",
+      "addresses": ["192.0.2.5"],
+      "binding": ""
+    }
+  ]
+}
+```

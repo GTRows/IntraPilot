@@ -4,6 +4,10 @@ Date: 2026-10-14
 Status: project foundation; runtime conversion not implemented
 Upstream baseline: `carlrobertoh/ProxyAI@1c7a8569fe5e34bb64cbc10fa32e6918e8358d98`
 
+## Scope amendment for 0.11.0
+
+The original intent below remains the model and project-data boundary. The only separate internet read path is a user-initiated, site-bound HTTPS preview in Other. It permits a confirmed path and optional site-specific authentication only. Managed access and independent release checks remain mandatory where applicable. See [the security contract](../SECURITY.md) and [site approval guide](CONFLUENCE.md#other-https-sites).
+
 ## Intent
 
 Create a JetBrains plugin based on ProxyAI that preserves useful IDE tools and
