@@ -103,7 +103,12 @@ object ProxyAIAgent {
             .getSession(sessionId)
         val primary = session?.delegation?.primary
         val linkReader = if (primary == null && ee.carlrobert.codegpt.integrations.IntegrationReader.agentReadEnabled())
-            ReadInternalLinksTool(project, sessionId, hookManager, scoped = { links, options ->
+            ReadInternalLinksTool(project, sessionId, hookManager, traversal = { links, options, goal, delivery ->
+                project.getService(ee.carlrobert.codegpt.integrations.WikiService::class.java)
+                    .traverse(links, modelSelection, session?.conversation?.isTemporary != false, options, goal, delivery) {
+                        events.onTextReceived("\n\n" + it + "\n")
+                    }
+            }, scoped = { links, options ->
                 project.getService(ee.carlrobert.codegpt.integrations.WikiService::class.java)
                     .readLinks(links, modelSelection, session?.conversation?.isTemporary != false, options)
             }) else null

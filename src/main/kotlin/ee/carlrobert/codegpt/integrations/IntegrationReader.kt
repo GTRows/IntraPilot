@@ -562,8 +562,9 @@ internal object IntegrationReader {
 
     // Recognition is local. Preview independently checks the policy and credentials for each request.
     internal fun agentLinks(text: String): List<IntegrationLink> {
+        if (text.trim().equals("resume confluence", true)) return listOf(IntegrationLink(CONFLUENCE, "resume confluence"))
         if (!text.contains("https://", ignoreCase = true)) return emptyList()
-        return links(text, IntegrationProvider.entries.associateWith(service<IntegrationSettings>()::connection))
+        return links(text, IntegrationProvider.entries.associateWith(service<IntegrationSettings>()::connection), agent = true)
     }
 
     internal fun searchSources(): Map<IntegrationProvider, IntegrationConnection> {
@@ -652,7 +653,10 @@ internal object IntegrationReader {
         return uri.path.substringAfterLast("/display/$scope/").replace('+',' ').takeIf(::validTerms)
     }
 
-    internal fun links(text: String, connections: Map<IntegrationProvider, IntegrationConnection>): List<IntegrationLink> {
+    internal fun links(text: String, connections: Map<IntegrationProvider, IntegrationConnection>) =
+        links(text, connections, false)
+
+    internal fun links(text: String, connections: Map<IntegrationProvider, IntegrationConnection>, agent: Boolean): List<IntegrationLink> {
         val bases = connections.mapNotNull { (provider, connection) ->
             if (!connection.allowsRead(provider, false)) return@mapNotNull null
             val base = runCatching { IntegrationPolicy.parseBase(connection.baseUrl) }.getOrNull() ?: return@mapNotNull null
@@ -685,7 +689,7 @@ internal object IntegrationReader {
                     }.isSuccess
                 } ?: continue
                 matches.add(IntegrationLink(service.first, if (service.first == CONFLUENCE) url.substringBefore('#') else url))
-                if (matches.size > MAX_LINKS) return matches.toList()
+                if (matches.size > (if (agent) 64 else MAX_LINKS)) return matches.toList()
             }
         }
         return matches.toList()
@@ -741,7 +745,7 @@ internal object IntegrationReader {
         require(IntegrationPolicy.identifier.matches(id))
         val uri = URI(approval.base.toASCIIString() + "/rest/api/content/$id?expand=space")
         val node = IntegrationPolicy.mapper.readTree(fetch(IntegrationGet(uri)))
-        require(node.path("id").asText() == id && isInSpace(approval, node))
+        if (node.path("id").asText() != id || !isInSpace(approval, node)) throw WikiSpaceMismatch()
     }
 
     internal suspend fun execute(

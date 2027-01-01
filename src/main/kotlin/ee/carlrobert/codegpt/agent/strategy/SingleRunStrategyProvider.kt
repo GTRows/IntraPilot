@@ -596,7 +596,7 @@ internal class SingleRunStrategyProvider(
                     }
                     val contextOnly = message.uiVisible && message.uiText == message.text &&
                         ee.carlrobert.codegpt.agent.AgentSystemPrompts.requestsContextOnly(message.text)
-                    if (!contextOnly) linkReader?.prepare(message.submittedLinks)?.let { call ->
+                    if (!contextOnly) linkReader?.prepare(message.submittedLinks, message.uiText)?.let { call ->
                         appendPrompt { message(call) }
                         return@writeSession listOf(call)
                     }
@@ -681,7 +681,7 @@ internal class SingleRunStrategyProvider(
                         if (linkReader != null && results.singleOrNull()?.tool == linkReader.name) {
                             return@writeSession requestAndPublish(
                                 executor, config, tokenizer(), events, sessionId, provider, stream,
-                                clarificationAttempts, progress.searches, finalOnly = stop
+                                clarificationAttempts, progress.searches, finalOnly = stop, wikiReader = linkReader
                             )
                         }
                         appendPrompt { message(stop) }
@@ -771,7 +771,7 @@ internal class SingleRunStrategyProvider(
                         }
                         val guidance = queuedMessages.filter { it.steer }.map { it.uiText }
                         if (guidance.isNotEmpty()) events.onSteeringAccepted(guidance)
-                        linkReader?.prepare(queuedMessages.flatMap { it.submittedLinks })?.let { call ->
+                        linkReader?.prepare(queuedMessages.flatMap { it.submittedLinks }, queuedMessages.joinToString("\n") { it.uiText })?.let { call ->
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)
                         }
@@ -787,7 +787,7 @@ internal class SingleRunStrategyProvider(
                         stream,
                         clarificationAttempts,
                         progress.searches,
-                        answerOnly = finishInspection, lines = lines, trace = trace, editTarget = editTarget
+                        wikiReader = linkReader, answerOnly = finishInspection, lines = lines, trace = trace, editTarget = editTarget
                     ).also { responses ->
                         if (editTarget != null) focusedCall = responses.singleOrNull() as? Message.Tool.Call
                     }
@@ -898,6 +898,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     stream: Boolean,
     clarificationAttempts: AtomicInteger,
     searches: ParentSearchProgress,
+    wikiReader: ReadInternalLinksTool? = null,
     finalOnly: Message.Assistant? = null,
     answerOnly: Boolean = false,
     lines: InspectionLines? = null,
@@ -917,7 +918,10 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     }
     val original = prompt
     val goal = events.currentTaskGoal()
-    val messages = if (image == null) original.messages else original.messages.toMutableList().apply {
+    val wikiEvidence = wikiReader?.takeEvidence()
+    val messages = if (wikiEvidence != null) original.messages + Message.User(
+        wikiEvidence, ai.koog.prompt.message.RequestMetaInfo.Empty
+    ) else if (image == null) original.messages else original.messages.toMutableList().apply {
         require(model.supports(ai.koog.prompt.llm.LLMCapability.Vision.Image)) { "Image input is disabled for this model." }
         val current = removeLast() as Message.User
         add(Message.User(ee.carlrobert.codegpt.ui.textarea.ComposerImage.parts(current.content, image), current.metaInfo))
@@ -971,6 +975,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         if (pinned) rewritePrompt { original }
     }
     currentCoroutineContext().ensureActive()
+    if (wikiEvidence != null && modelResponses.isNotEmpty()) wikiReader.acknowledge()
     val limited = if (focused) {
         val call = modelResponses.filterIsInstance<Message.Tool.Call>().singleOrNull()
         val args = call?.takeIf { it.tool == EditTool.NAME }?.let {

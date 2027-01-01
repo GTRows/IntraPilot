@@ -84,6 +84,17 @@ internal class WikiLibrary : SimplePersistentStateComponent<WikiLibrary.Data>(Da
         return state.indexes[key]?.let { mapper.readValue(it,WikiIndex::class.java) } ?: WikiIndex()
     }
 
+    @Synchronized fun confirm(key: String, options: WikiOptions, revision: Long, previous: List<String>, confirmed: WikiIndex) {
+        if (get(key) != options || revision != revision(key)) return
+        val latest = index(key, options)
+        if (latest.pendingRoots != previous) return
+        latest.pendingRoots = confirmed.pendingRoots
+        latest.walks = confirmed.walks
+        latest.entries.putAll(confirmed.entries)
+        while (latest.entries.size > 256) latest.entries.remove(latest.entries.keys.first())
+        remember(key, options, revision, latest)
+    }
+
     @Synchronized fun remember(key: String, options: WikiOptions, revision: Long, data: WikiIndex) {
         check(options.enabled && options.index && get(key) == options && revision == revision(key))
         state.indexes = state.indexes.toMutableMap().apply { put(key,mapper.writeValueAsString(data)) }
@@ -108,9 +119,10 @@ internal class WikiConfigurable(private val project: Project) {
         val panel = FormBuilder.createFormBuilder()
             .addComponent(JLabel("Research for this project. Leave Space key blank for all permitted spaces."))
             .addComponent(enabled).addComponent(tree).addComponent(links).addComponent(files).addComponent(vision)
-            .addComponent(JLabel("Paste up to 8 roots in Agent. Enable Search pages for title links."))
+            .addComponent(JLabel("Agent accepts 64 tree roots. Enable Search pages for title links."))
             .addComponent(JLabel("Token access supports pages, descendants and index. Other features need a managed grant."))
             .addSeparator().addComponent(index).addComponent(background).addComponent(status)
+            .addComponent(JLabel("In a regular Agent session, send 'resume confluence' to continue indexed roots."))
             .addComponent(JButton("Forget index and tree progress").apply { addActionListener {
                 library.clear(key)
                 project.service<WikiService>().restart()
@@ -126,7 +138,7 @@ internal class WikiConfigurable(private val project: Project) {
     private fun updateStatus() {
         val data = library.index(key, library.get(key))
         val progress = project.service<WikiService>().status
-        status.text = "Indexed pages: ${data.entries.size}    Paused scans: ${data.walks.size}"
+        status.text = "Indexed pages: ${data.entries.size}    Pending roots: ${data.pendingRoots.size}    Paused scans: ${data.walks.size}"
         status.toolTipText = progress.takeIf { it.isNotBlank() }
     }
 

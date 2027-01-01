@@ -36,6 +36,7 @@ internal data class WikiOptions(
 
 internal data class WikiPosting(var version: Int = 0, var digest: String = "", var terms: List<String> = emptyList())
 internal data class WikiIndex(var entries: MutableMap<String, WikiPosting> = linkedMapOf()) {
+    var pendingRoots = mutableListOf<String>()
     var walks: MutableMap<String, WikiWalk> = linkedMapOf()
     private fun words(text: String) = Regex("""[\p{L}\p{N}]{2,48}""").findAll(text.lowercase(Locale.ROOT))
         .map { it.value }.distinct().take(192).map { fingerprint(it).take(16) }.toList()

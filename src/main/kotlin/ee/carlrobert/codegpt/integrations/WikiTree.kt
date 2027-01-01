@@ -6,6 +6,8 @@ import kotlinx.coroutines.ensureActive
 import java.net.URI
 import java.net.URLEncoder
 
+internal class WikiSpaceMismatch : IllegalArgumentException()
+
 internal class WikiFrame {
     var id = ""
     var digest = ""
@@ -83,6 +85,8 @@ internal class WikiTree(
         val uri = URI(grant.base.toASCIIString() + "/rest/api/content/" + path)
         val data = try {
             fetch(grant, IntegrationGet(uri), route)
+        } catch (_: WikiSpaceMismatch) {
+            throw Missing()
         } catch (failure: IntegrationIssue) {
             if (failure.status in setOf(403,404)) throw Missing()
             if (failure.key == "timeout" || failure.status == 429 || (failure.status ?: 0) >= 500) throw Pause()
@@ -115,7 +119,17 @@ internal class WikiTree(
         return WikiRoute.seed(grant, row.path("id").asText())
     }
 
-    suspend fun explore(links: List<IntegrationLink>): WikiReport {
+    var pending = false
+        private set
+    var rootId = ""
+        private set
+    var completed = 0
+        private set
+    var gaps = 0
+        private set
+    val relations = mutableListOf<String>()
+
+    suspend fun explore(links: List<IntegrationLink>, automatic: Boolean = false): WikiReport {
         require(options.tree && grants.isNotEmpty() && links.size in 1..IntegrationReader.MAX_LINKS)
         grants.forEach(options::verify)
         var rejected = 0
@@ -127,7 +141,8 @@ internal class WikiTree(
         }.distinctBy { it.id }.sortedWith(compareBy({ it.id !in it.grant.treeRootIds }, { it.id }))
         if (roots.isEmpty()) return WikiReport(emptyList(), warnings, "")
         val key = fingerprint(options.binding + "|" + grants.first().digest + "|" + roots.joinToString { it.grant.scope + "/" + it.id })
-        walk = if (options.index) index.walks.remove(key) ?: WikiWalk() else WikiWalk()
+        rootId = roots.first().id
+        walk = if (options.index || automatic) index.walks.remove(key) ?: WikiWalk() else WikiWalk()
         require(walk.root in roots.indices && walk.frames.size <= 25 && walk.completed.size <= 4096)
         val before = walk.completed.size
         var paused = false
@@ -141,11 +156,14 @@ internal class WikiTree(
             paused = true
         }
         currentCoroutineContext().ensureActive()
+        pending = paused
+        completed = walk.completed.size
+        gaps = walk.missing + rejected
         if (paused) {
-            if (options.index) {
+            if (options.index || automatic) {
                 index.walks[key] = walk
-                while (index.walks.size > 8) index.walks.remove(index.walks.keys.first())
-                warnings.add("batch limit. Submit the same root links to resume")
+                while (index.walks.size > (if (automatic) 64 else 8)) index.walks.remove(index.walks.keys.first())
+                if (!automatic) warnings.add("batch limit. Submit the same root links to resume")
             } else warnings.add("batch limit. Use a regular session with Index to resume or narrow the roots")
         }
         if (walk.missing > 0) warnings.add("unavailable or excluded branches")
@@ -218,6 +236,8 @@ internal class WikiTree(
                     val end = minOf(text.length, frame.position + remaining - 768)
                     val section = text.substring(frame.position, if (text[end - 1].isHighSurrogate()) end - 1 else end)
                     val url = route.grant.base.toASCIIString() + "/pages/viewpage.action?pageId=" + route.id
+                    relations.add("Root $rootId | parent " + (route.path.dropLast(1).lastOrNull() ?: "-") +
+                        " | page ${route.id} v$version | chars ${frame.position + 1}-${frame.position + section.length}/${text.length}")
                     pages.add(WikiPage(route.id, version, title, url, section))
                     remaining -= section.length + title.length + url.length + 64
                     frame.position += section.length
