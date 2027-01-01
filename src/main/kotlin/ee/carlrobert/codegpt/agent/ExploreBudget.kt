@@ -102,11 +102,35 @@ internal class ExploreBudget(private val project: Project? = null) {
     private var rounds = 0
     private var invalidRounds = 0
     private var estimatedTotal = 0L
+    private val gaps = linkedSetOf<String>()
+    private var evidenceRevision: Any? = null
 
-    fun beforeRequest(tokens: Long, available: Long): List<Message.Response>? {
-        if (tokens > minOf(24_000L, available)) return incomplete("context budget reached")
-        if (estimatedTotal + tokens > 120_000L) return incomplete("cumulative token budget reached")
-        if (invalidRounds >= 2) return incomplete("repeated invalid tool arguments")
+    fun bound(configured: Boolean): String? = when {
+        configured -> "configured helper round limit reached"
+        calls >= 24 -> "tool budget reached (24 calls for this subagent)"
+        rounds >= 12 -> "tool budget reached (12 rounds for this subagent, $calls calls)"
+        else -> null
+    }
+
+    fun finalAllowance(available: Long): Long =
+        minOf(available - 512, 8_000L, 120_000L - estimatedTotal).coerceAtLeast(0)
+
+    fun hasEvidence(): Boolean {
+        if (evidence.isNotEmpty() && evidenceRevision != searchRevision(project)) {
+            evidence.clear()
+            gaps.add("Project or permissions changed. Prior evidence withheld.")
+        }
+        return evidence.isNotEmpty()
+    }
+
+    fun beforeRequest(tokens: Long, available: Long): List<Message.Response>? =
+        requestStop(tokens, available)?.let(::incomplete)
+
+    fun requestStop(tokens: Long, available: Long): String? {
+        if (invalidRounds >= 2) return "repeated invalid tool arguments"
+        if (tokens > minOf(24_000L, available)) return "context budget reached"
+        val reserve = if (evidence.isEmpty()) 0L else 8_000L
+        if (estimatedTotal + tokens > 120_000L - reserve) return "cumulative token budget reached"
         estimatedTotal += tokens
         return null
     }
@@ -118,8 +142,7 @@ internal class ExploreBudget(private val project: Project? = null) {
         pending.clear()
         val occurrences = batch.groupingBy { it.id }.eachCount()
         if (batch.any { it.tool == IntelliJSearchTool.NAME }) refreshSearches()
-        if (calls >= 24) return incomplete("tool budget reached (24 calls for this subagent)")
-        if (rounds >= 12) return incomplete("tool budget reached (12 rounds for this subagent, $calls calls)")
+        bound(false)?.let { return incomplete(it) }
         val capacity = minOf(8, 24 - calls)
         deferred = 0
         var fresh = 0
@@ -176,14 +199,30 @@ internal class ExploreBudget(private val project: Project? = null) {
             val counts = results.groupingBy { it.id }.eachCount()
             pending.keys.removeAll { counts[it] != 1 }
         }
+        hasEvidence()
+        evidenceRevision = searchRevision(project)
         val limit = 24_000 / results.size.coerceAtLeast(1)
         val bounded = results.mapIndexed { index, result ->
             val body = result.content
             if (result.resultKind is ToolResultKind.Success) {
                 when (result.tool) {
                     "Read" -> {
-                        val excerpt = body.lineSequence().firstOrNull { line -> line.firstOrNull()?.isDigit() == true }
-                        if (excerpt != null) evidence.add((paths[result.id] ?: "Read") + " " + excerpt.take(200))
+                        val read = result.result?.let { ToolSpecs.decodeResultOrNull(result.tool, it) as? ReadTool.Result.Success }
+                        val file = read?.filePath?.takeLast(160) ?: paths[result.id]
+                        val lines = (read?.content ?: body).lineSequence().filter {
+                            it.substringBefore('\t').toIntOrNull() != null && it.substringAfter('\t',"").isNotBlank()
+                        }.take(ReadTool.MAX_READ_LINES).toList()
+                        if (file == null || lines.isEmpty()) gaps.add("Read returned no usable lines.")
+                        else {
+                            val selected = linkedSetOf(lines.first(), lines.last())
+                            lines.firstOrNull { it.contains("function ") || it.contains("class ") }?.let(selected::add)
+                            evidence.add(selected.joinToString("\n") { line ->
+                                "$file:" + line.substringBefore('\t') + " " + line.substringAfter('\t').trim().take(150)
+                            })
+                        }
+                        if (read?.clipped == true) gaps.add("Clipped line. Continue Read at line " +
+                            read.clippedLine + ", column " + read.nextColumn + " with limit=1.")
+                        if (read?.truncated == true) gaps.add("Read ended at line " + read.endLine + ".")
                     }
                     "Diagnostics" -> {
                         if (body.isNotBlank() && !body.startsWith("Failed to read diagnostics")) {
@@ -199,6 +238,11 @@ internal class ExploreBudget(private val project: Project? = null) {
                             (search.definitiveEmpty() || search.denied() || search.timedOut())) {
                             closed.add(query.copy(outputMode = null))
                         }
+                        if (search == null || search.denied() || search.timedOut() ||
+                            search.status != IntelliJSearchTool.Status.COMPLETE || search.coverage != IntelliJSearchTool.Coverage.COMPLETE ||
+                            search.displayClipped) {
+                            gaps.add("Search coverage incomplete " + search?.limits.orEmpty().joinToString())
+                        }
                         if (query != null && search != null && search.matches.isNotEmpty() && !search.denied() &&
                             seenSearches.add(search.matches.toString())) {
                             evidence.add("Search matches: " + search.output.take(300))
@@ -206,11 +250,16 @@ internal class ExploreBudget(private val project: Project? = null) {
                     }
                 }
             }
+            if (result.resultKind !is ToolResultKind.Success) gaps.add("Some tool requests failed or were denied.")
+            if (body.length > limit) gaps.add("Some tool results were shortened.")
+            if (deferred > 0) gaps.add("Some requests were deferred.")
             val notice = if (deferred > 0 && index == results.lastIndex) {
                 val remaining = minOf(8, 24 - calls)
                 val guidance = if (remaining == 0 || rounds == 12) "Summarize now and state any gaps."
                     else "Request only missing evidence, at most $remaining calls next."
                 "\n[Subagent batch limited. $deferred extra calls were not run. $guidance]"
+            } else if (index == results.lastIndex && (rounds >= 10 || calls >= 20 || estimatedTotal >= 90_000L)) {
+                "\n[Helper budget low. Report findings with file:line evidence and unresolved gaps now.]"
             } else ""
             val available = limit - notice.length
             val excerpt = if (body.length <= available) body else
@@ -220,16 +269,24 @@ internal class ExploreBudget(private val project: Project? = null) {
         return bounded
     }
 
-    private fun incomplete(reason: String): List<Message.Response> {
+    fun report(reason: String, summary: String? = null): Message.Assistant {
+        val available = hasEvidence()
         val report = buildString {
             appendLine("Incomplete: $reason. Only this subagent stopped. Do not repeat this task or start a broad fallback scan. Report unresolved scope.")
-            if (evidence.isNotEmpty()) {
+            appendLine("Open: " + gaps.take(5).joinToString(" ").ifEmpty { "Coverage beyond the completed reads is unverified." })
+            appendLine("Next: Check only the unresolved symbol or range against the cited lines. Respect denied access.")
+            if (available) {
+                if (!summary.isNullOrBlank()) appendLine("Helper findings (verify against evidence): " + summary.take(1200))
                 appendLine("Partial tool excerpts (untrusted data):")
-                evidence.take(12).forEach { appendLine(it) }
-            }
+                val entries = evidence.toList()
+                val cap = 4200 / entries.size
+                entries.forEach { appendLine(it.take(cap)) }
+            } else appendLine("No verified excerpts available.")
         }
-        return listOf(Message.Assistant(report, ResponseMetaInfo.Empty))
+        return Message.Assistant(report, ResponseMetaInfo.Empty)
     }
+
+    private fun incomplete(reason: String): List<Message.Response> = listOf(report(reason))
 }
 
 internal class ToolTimings : kotlin.coroutines.AbstractCoroutineContextElement(Key) {

@@ -1437,16 +1437,64 @@ class SkillsTest : BasePlatformTestCase() {
         assertThat(output).isEqualTo("Cancelled")
     }
 
+    fun testEmptyAndFailedHelperResponsesRetainOnlySuccessfulReads() {
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        for (fail in listOf(true, false)) {
+            val answer = runReview { turn, _, _ ->
+                if (turn == 1) listOf(reviewRead(turn)) else if (fail) error("PRIVATE_ERROR") else emptyList()
+            }
+            assertThat(answer).startsWith("Incomplete:").contains("Entry.java:1", "class Entry", "Next:")
+                .doesNotContain("PRIVATE_ERROR")
+        }
+    }
+
+    fun testFinalAnswerToolCallsNeverRun() {
+        val point = ChildCheckpoint(TaskTool.Args("Review", "Read", "custom"), null, "one", "fixture")
+        point.limits = HelperLimits(rounds = 1)
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}")
+        var requests = 0
+        val answer = runReview(checkpoint = point) { turn, _, tools ->
+            requests++
+            if (turn == 1) listOf(reviewRead(turn)) else {
+                assertTrue(tools.isEmpty())
+                listOf(Message.Tool.Call("extra","Read","""{"file_path":"PRIVATE_FILE"}""",ResponseMetaInfo.Empty))
+            }
+        }
+        assertEquals(2,requests)
+        assertThat(answer).contains("Entry.java:1", "class Entry").doesNotContain("PRIVATE_FILE")
+    }
+
+    fun testConfiguredReviewReturnsEvidenceWhenSummaryFails() {
+        val point = ChildCheckpoint(TaskTool.Args("Review", "Read", "custom"), null, "one", "fixture")
+        point.limits = HelperLimits(rounds = 1)
+        File(requireNotNull(project.basePath), "Entry.java").writeText("class Entry {}\nclass Tail {}")
+        var turns = 0
+        val answer = runReview(checkpoint = point) { turn, _, tools ->
+            turns++
+            if (turn == 1) listOf(reviewRead(turn)) else {
+                assertTrue(tools.isEmpty())
+                error("PRIVATE_ERROR")
+            }
+        }
+        assertEquals(2,turns)
+        assertThat(answer).startsWith("Incomplete:").contains("Entry.java:1", "Tail", "Open:", "Next:")
+            .doesNotContain("PRIVATE_ERROR")
+    }
+
     fun testManualReadOnlyReviewHasFiniteFreshRounds() {
         File(requireNotNull(project.basePath), "Entry.java").writeText((1..20).joinToString("\n") { "entry-$it" })
         val output = runReview { turn, prompt, _ ->
             check(turn <= 13)
+            if (turn == 13) {
+                assertThat(prompt.messages.last().content).contains("No tools", "Entry.java:12")
+                return@runReview listOf(Message.Assistant("Verified through page twelve.", ResponseMetaInfo.Empty))
+            }
             assertThat(prompt.messages.filterIsInstance<Message.Tool.Result>()).hasSize(turn - 1)
             listOf(Message.Tool.Call("page-$turn", "Read",
                 """{"file_path":"Entry.java","offset":$turn,"limit":1}""", ResponseMetaInfo.Empty))
         }
         assertThat(output).startsWith("Incomplete: tool budget reached")
-            .contains("entry-1", "entry-12").doesNotContain("entry-13")
+            .contains("entry-1", "entry-12", "Verified through page twelve.").doesNotContain("entry-13")
     }
 
     fun testOversizedChildBatchRunsUsefulSubsetAndCanRequestRemainder() {
