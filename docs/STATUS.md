@@ -1,5 +1,11 @@
 # Project status
 
+## Agent and Chat Enter shortcut (unreleased)
+
+In a focused IntelliJ IDEA Ultimate 263.9005.84 prompt on Mac, the 0.9.0 validation classes inserted a newline instead of submitting on plain Enter after typing, pasting or immediately following a paste. The IDE can handle editor shortcuts before the AWT dispatcher. A field-local action now shares the configured modifier check with that dispatcher. Replacement editors receive their own paste and input handlers.
+
+On the local patch, 28 synthetic keyboard scenarios in the real IDE passed across Agent and Chat, including combined modifiers and paste after editor recreation. The fixture checked exact text and callback count without calling a model. All 14 focused tests passed on both Mac and headless Windows. The local overlay passed Plugin Verifier on the five builds below with experimental API notices. Windows desktop behavior remains unverified. The public 0.9.0 archive is unchanged.
+
 ## 0.9.0 Confluence research (GitHub pre-release)
 
 [Research setup and acceptance](CONFLUENCE.md) covers internal page trees, topic and title lookup, attachments, citations, index refresh and PR evidence. Existing grants do not turn these features on.

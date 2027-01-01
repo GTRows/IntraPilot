@@ -5,14 +5,11 @@ package ee.carlrobert.codegpt.ui.textarea
 import com.intellij.ide.IdeEventQueue
 import com.intellij.openapi.application.runUndoTransparentWriteAction
 import com.intellij.openapi.ide.CopyPasteManager
-import com.intellij.openapi.util.TextRange
 import com.intellij.ui.ComponentUtil.findParentByCondition
-import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.KeyboardFocusManager
 import java.awt.datatransfer.DataFlavor
-import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.util.*
@@ -21,7 +18,7 @@ internal class PromptTextFieldEventDispatcher(
     private val dispatcherId: UUID,
     private val onBackSpace: () -> Unit,
     private val slashMenu: SlashCommandMenu?,
-    private val onSubmit: (KeyEvent) -> Unit
+    private val onEnter: (KeyEvent) -> Unit
 ) : IdeEventQueue.EventDispatcher {
 
     override fun dispatch(e: AWTEvent): Boolean {
@@ -46,38 +43,7 @@ internal class PromptTextFieldEventDispatcher(
                             }
                         }
 
-                        KeyEvent.VK_ENTER -> {
-                            val settings =
-                                ConfigurationSettings.getState().chatCompletionSettings
-                            val anyModifierConfigured =
-                                settings.sendWithCtrlEnter || settings.sendWithAltEnter || settings.sendWithShiftEnter
-
-                            if (anyModifierConfigured) {
-                                var expectedModifiers = 0
-                                if (settings.sendWithCtrlEnter) expectedModifiers =
-                                    expectedModifiers or InputEvent.CTRL_DOWN_MASK
-                                if (settings.sendWithAltEnter) expectedModifiers =
-                                    expectedModifiers or InputEvent.ALT_DOWN_MASK
-                                if (settings.sendWithShiftEnter) expectedModifiers =
-                                    expectedModifiers or InputEvent.SHIFT_DOWN_MASK
-
-                                val eventModifiers =
-                                    e.modifiersEx and (InputEvent.CTRL_DOWN_MASK or InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)
-
-                                if (eventModifiers == expectedModifiers) {
-                                    onSubmit(e)
-                                } else {
-                                    handleNewline(e)
-                                }
-                            } else {
-                                // No modifiers configured: send on plain Enter
-                                if (!e.isControlDown && !e.isAltDown && !e.isShiftDown) {
-                                    onSubmit(e)
-                                } else {
-                                    handleNewline(e)
-                                }
-                            }
-                        }
+                        KeyEvent.VK_ENTER -> onEnter(e)
                     }
                 }
 
@@ -90,30 +56,6 @@ internal class PromptTextFieldEventDispatcher(
     private fun findParent(): Component? {
         return findParentByCondition(KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner) { component ->
             component is PromptTextField && component.dispatcherId == dispatcherId
-        }
-    }
-
-    private fun handleNewline(e: KeyEvent) {
-        val parent = findParent()
-        if (parent is PromptTextField) {
-            runUndoTransparentWriteAction {
-                val document = parent.document
-                val caretModel = parent.editor?.caretModel
-                val offset = caretModel?.offset ?: return@runUndoTransparentWriteAction
-
-                val lineEndOffset = document.getLineEndOffset(document.getLineNumber(offset))
-                val remainingText = if (offset < lineEndOffset) {
-                    val textAfterCursor = document.getText(TextRange(offset, lineEndOffset))
-                    document.deleteString(offset, lineEndOffset)
-                    textAfterCursor
-                } else {
-                    ""
-                }
-
-                document.insertString(offset, "\n" + remainingText)
-                caretModel.moveToOffset(offset + 1)
-            }
-            e.consume()
         }
     }
 

@@ -6,8 +6,12 @@ import com.intellij.codeInsight.lookup.LookupEvent
 import com.intellij.codeInsight.lookup.LookupListener
 import com.intellij.codeInsight.lookup.impl.LookupImpl
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.runUndoTransparentWriteAction
@@ -28,6 +32,7 @@ import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.markup.*
 import com.intellij.openapi.fileTypes.FileTypes
 import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.InputValidator
 import com.intellij.openapi.ui.Messages
@@ -40,6 +45,7 @@ import com.intellij.util.ui.JBUI
 import ee.carlrobert.codegpt.CodeGPTBundle
 import ee.carlrobert.codegpt.CodeGPTKeys.IS_PROMPT_TEXT_FIELD_DOCUMENT
 import ee.carlrobert.codegpt.agent.tools.ModelFileAccess
+import ee.carlrobert.codegpt.settings.configuration.ConfigurationSettings
 import ee.carlrobert.codegpt.settings.service.FeatureType
 import ee.carlrobert.codegpt.settings.skills.SkillDiscoveryService
 import ee.carlrobert.codegpt.ui.dnd.FileDragAndDrop
@@ -53,12 +59,15 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.nio.file.Path
 import java.awt.event.MouseMotionAdapter
 import java.util.*
 import javax.swing.JComponent
+import javax.swing.KeyStroke
 import javax.swing.TransferHandler
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -149,21 +158,53 @@ class PromptTextField(
     private fun installDispatcher() {
         if (dispatcherInstalled) return
         dispatcherInstalled = true
-        val dispatcher = PromptTextFieldEventDispatcher(dispatcherId, onBackSpace, slashMenu) { event ->
-            if (lookup?.let { it.isShown && !it.isLookupDisposed } == true) return@PromptTextFieldEventDispatcher
-            onSubmit(getExpandedText())
-            event.consume()
+        if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
+            installEnterShortcut()
         }
+        val dispatcher = PromptTextFieldEventDispatcher(dispatcherId, onBackSpace, slashMenu, ::handleEnter)
         val manager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
         val handler = java.awt.KeyEventDispatcher { !it.isConsumed && dispatcher.dispatch(it) }
         manager.addKeyEventDispatcher(handler)
         com.intellij.openapi.util.Disposer.register(this) { manager.removeKeyEventDispatcher(handler) }
     }
 
-    override fun onEditorAdded(editor: Editor) {
-        if (isFieldDisposed) {
-            return
+    private fun installEnterShortcut() {
+        // IntelliJ can dispatch EditorEnter before AWT keyboard focus dispatchers run.
+        val modifiers = listOf(InputEvent.CTRL_DOWN_MASK, InputEvent.ALT_DOWN_MASK, InputEvent.SHIFT_DOWN_MASK)
+        val masks = modifiers.fold(listOf(0)) { masks, bit -> masks + masks.map { it or bit } }
+        val shortcuts = masks.map { KeyboardShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, it), null) }
+        object : DumbAwareAction() {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+            override fun update(e: AnActionEvent) {
+                e.presentation.isEnabled = !isFieldDisposed && !hasActiveLookup()
+            }
+
+            override fun actionPerformed(e: AnActionEvent) {
+                val key = e.inputEvent as? KeyEvent ?: return
+                if (slashMenu?.handleKey(key) != true) handleEnter(key)
+            }
+        }.registerCustomShortcutSet(CustomShortcutSet(*shortcuts.toTypedArray()), this, this)
+    }
+
+    private fun hasActiveLookup() = lookup?.let { !it.isLookupDisposed && it.isShown } == true
+
+    private fun handleEnter(event: KeyEvent) {
+        if (isFieldDisposed || hasActiveLookup()) return
+        val settings = ConfigurationSettings.getState().chatCompletionSettings
+        event.consume()
+        if (event.isControlDown == settings.sendWithCtrlEnter &&
+            event.isAltDown == settings.sendWithAltEnter &&
+            event.isShiftDown == settings.sendWithShiftEnter
+        ) {
+            onSubmit(getExpandedText())
+        } else {
+            val editor = editor as? EditorEx ?: return
+            runUndoTransparentWriteAction { replaceSelectionOrInsert(editor, "\n") }
         }
+    }
+
+    private fun installPromptInput(editor: Editor) {
         installDispatcher()
         val highlightTarget = (parent as? JComponent) ?: this
 
@@ -480,6 +521,7 @@ class PromptTextField(
         }
         editorEx.settings.isUseSoftWraps = true
         editorEx.backgroundColor = service<EditorColorsManager>().globalScheme.defaultBackground
+        installPromptInput(editorEx)
         setupDocumentListener(editorEx)
         adjustHeight(editorEx)
         return editorEx
