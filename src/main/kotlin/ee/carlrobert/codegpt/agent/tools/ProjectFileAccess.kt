@@ -28,6 +28,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+// Use extended paths only for native metadata checks on normalized local drive paths.
+private fun Path.win32MetadataPath(): String {
+    val value = toString()
+    if (value.length < 248) return value
+    require(isAbsolute && value[1] == ':' && value[2] == '\\' && normalize() == this)
+    return "\\\\?\\" + value
+}
+
 internal class ProjectFileAccess(basePath: String?) {
     private val root = Path.of(requireNotNull(basePath) { "Project root is unavailable" }).toAbsolutePath().normalize()
     init { ModelFileAccess.requireAllowed(root.toString()) }
@@ -85,7 +93,7 @@ internal class ProjectFileAccess(basePath: String?) {
     private fun noLink(path: Path, attrs: BasicFileAttributes) {
         require(!attrs.isSymbolicLink && !attrs.isOther) { "Linked project paths are not supported" }
         if (System.getProperty("os.name").startsWith("Windows", true)) {
-            val flags = Kernel32.INSTANCE.GetFileAttributes(path.toString())
+            val flags = Kernel32.INSTANCE.GetFileAttributes(path.win32MetadataPath())
             require(flags != -1 && flags and 0x400 == 0) { "Reparse project path denied" }
         }
         if (attrs.isRegularFile) ModelFileAccess.requireSingleLink(path)
@@ -169,7 +177,7 @@ internal class ProjectFileAccess(basePath: String?) {
         // BasicFileAttributes can omit the file key on Windows even on NTFS.
         require(System.getProperty("os.name").startsWith("Windows", true)) { unavailable }
         val kernel = Kernel32.INSTANCE
-        val handle = kernel.CreateFile(path.toString(), WinNT.FILE_READ_ATTRIBUTES,
+        val handle = kernel.CreateFile(path.win32MetadataPath(), WinNT.FILE_READ_ATTRIBUTES,
             WinNT.FILE_SHARE_READ or WinNT.FILE_SHARE_WRITE or WinNT.FILE_SHARE_DELETE, null,
             WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_OPEN_REPARSE_POINT or
                 (if (attrs.isDirectory) WinNT.FILE_FLAG_BACKUP_SEMANTICS else 0), null)
@@ -410,7 +418,7 @@ object ModelFileAccess {
 
     internal fun requireSingleLink(path: Path) {
         if (System.getProperty("os.name").startsWith("Windows", true)) {
-                val handle = Kernel32.INSTANCE.CreateFile(path.toString(), WinNT.FILE_READ_ATTRIBUTES,
+                val handle = Kernel32.INSTANCE.CreateFile(path.win32MetadataPath(), WinNT.FILE_READ_ATTRIBUTES,
                     WinNT.FILE_SHARE_READ or WinNT.FILE_SHARE_WRITE or WinNT.FILE_SHARE_DELETE,
                     null, WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_OPEN_REPARSE_POINT, null)
                 require(handle != null && handle != WinBase.INVALID_HANDLE_VALUE) { "File link information is unavailable" }
@@ -459,7 +467,7 @@ object ModelFileAccess {
             require(!attrs.isSymbolicLink && !attrs.isOther) { "Linked model file paths are not permitted" }
             if (attrs.isRegularFile) requireSingleLink(part)
             if (windows) {
-                val flags = Kernel32.INSTANCE.GetFileAttributes(part.toString())
+                val flags = Kernel32.INSTANCE.GetFileAttributes(part.win32MetadataPath())
                 require(flags != -1 && flags and 0x400 == 0) { "Reparse model file paths are not permitted" }
             }
         }

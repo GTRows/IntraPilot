@@ -4453,6 +4453,24 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         }
     }
 
+    fun testLongLocalPathRetainsFileAndDirectoryChecks() {
+        val root = useSearchContentRoot()
+        val access = ee.carlrobert.codegpt.agent.tools.ProjectFileAccess(project.basePath)
+        val relative = "module/".repeat(42) + "LongPath.java"
+        val path = root.resolve(relative)
+        assertTrue(path.toString().length > 260)
+        Files.createDirectories(path.parent)
+        Files.writeString(path,"class LongPath {}")
+        assertEquals(path,access.resolve(relative))
+        access.directoryIdentity(relative.substringBeforeLast('/'))
+        assertEquals(path,access.resolve(path.toString()))
+        assertTrue(runCatching { access.resolve(relative.replaceFirst("module/", "../")) }.isFailure)
+        val alias = path.resolveSibling("Linked.java")
+        if (runCatching { Files.createLink(alias,path) }.isSuccess) {
+            assertTrue(runCatching { access.resolve(relative) }.isFailure)
+        }
+    }
+
     fun testLargeScriptReadSearchAndClippedColumnAgree() {
         val root = useSearchContentRoot()
         val hooks = HookManager(project)
