@@ -1,6 +1,6 @@
 # Confluence research
 
-The 0.10.0 development build adds managed subtree reads to Agent. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
+The 0.10.0 GitHub preview adds managed subtree reads to Agent. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
 
 ## Configure once
 

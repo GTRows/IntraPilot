@@ -1,32 +1,32 @@
 # Project status
 
-## 0.10.0 managed Confluence roots (unreleased)
+## 0.10.0 managed Confluence roots (GitHub preview)
 
-The local candidate uses development source 7edeee50 including the Agent, composer and Java search fixes. The validation ZIP covers 252.27397.103 through 263.* with SHA-256 `b0f2f600a304c1ca733c0c5478158911491dc14eb78dd86648dc6441fde55828`. The first packaging pass omitted a caller of the changed wiki service. All five verifiers caught the stale reference. Recompiling the Bitbucket caller resolved it. The final package passed offline Plugin Verifier on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. Java 21 headers passed for 17,270 classes in 165 JARs.
+The unsigned preview uses development source 7edeee50 including the Agent, composer and Java search fixes. The validation ZIP covers 252.27397.103 through 263.* with SHA-256 `b0f2f600a304c1ca733c0c5478158911491dc14eb78dd86648dc6441fde55828`. The first packaging pass omitted a caller of the changed wiki service. All five verifiers caught the stale reference. Recompiling the Bitbucket caller resolved it. The final package passed offline Plugin Verifier on IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. Java 21 headers passed for 17,270 classes in 165 JARs.
 
 Both Mac and headless Windows passed 759 tests with none skipped or aborted. The first Mac run of this ZIP passed 758. The test-only commit 3ff38d31 drains pending encoding events before forcing indexing mode. The full Mac rerun and 82 focused Windows tests passed with that fixture and unchanged plugin bytes. Coverage included 251 siblings across batches, multiple spaces, credential and scope conflicts, moved and denied descendants, body continuation, version changes, cancellation and project isolation. Mac Ultimate 263.9005.84 rendered the registered settings, stopped with a pending page, fully exited and restored the index on restart. The next scan finished the child without returning the parent again. The fixture used synthetic responses directly. It did not use a model, a live Confluence deployment or a VDI.
 
-[Setup and limits](CONFLUENCE.md) describe managed subtree grants and progress. [Inventory and outstanding checks](security/NETWORK_INVENTORY.md) record the archive review and IDE observations. The independent enforcement and gateway evidence, attributed DNS and process traces, approved test services, feature acceptance, license review and signed distribution remain outstanding. No release, tag or Marketplace submission. Keep both blockers.
+[Setup and limits](CONFLUENCE.md) describe managed subtree grants and progress. [Inventory and outstanding checks](security/NETWORK_INVENTORY.md) record the archive review and IDE observations. The independent enforcement and gateway evidence, attributed DNS and process traces, approved test services, feature acceptance, license review and signed distribution remain outstanding. The owner authorized only this unsigned 0.10.0 ZIP for a public GitHub pre-release with synthetic test data. Both blockers stay in place. No stable release, Marketplace submission or production approval.
 
-## Java symbol search input (unreleased)
+## Java symbol search input (0.10.0 preview)
 
 Malformed usages, implementations and callers queries could raise an IDE internal error inside a non-blocking read action. Validation now precedes the read. Empty parentheses after a method name are accepted as shorthand for all overloads. Unsupported signatures return a correction hint with an unknown match count. Scope and protected paths are unchanged.
 
 The previous search code reproduced both failures on Mac with synthetic inputs. The local patch passed 20 focused tests on Mac and 20 on headless Windows. Neither fixture logged the exceptions after the change. Java 21 class headers passed and all five offline Plugin Verifier verdicts were compatible with experimental API notices. These checks used no live model or deployment data.
 
-## First prompt tab titles (unreleased)
+## First prompt tab titles (0.10.0 preview)
 
 New Agent tabs use a short local title from the first accepted visible prompt, before the model responds. The extractor looks at up to 2,048 characters and limits the base title to seven words and 44 characters. Links, fenced blocks and common credential patterns are filtered. Generic content gets a fallback label. A task list is no longer required. Follow-ups and task list updates preserve the title. Temporary names stay out of history.
 
 A synthetic Agent submission in Ultimate 263.9005.84 on Mac replaced the numbered tab immediately. The title matched the saved checkpoint name after the turn. Duplicate tabs, manual naming and isolation passed. The focused suite passed 33 tests on Mac and 33 on headless Windows. The local patch passed five offline Plugin Verifier checks with experimental API notices. Existing archived names and published packages are unchanged.
 
-## Ctrl+Enter and Next Edit (unreleased)
+## Ctrl+Enter and Next Edit (0.10.0 preview)
 
 The global manual completion action could run in a prompt, even with Next Edit disabled in settings. The unsupported coordinator threw on a worker thread both with and without a configured model. The action is no longer registered or promoted. Accepting an inline completion stops if there is no import preview. Existing inline edit and import acceptance actions remain registered.
 
 The action registration regression test failed on the previous Enter patch. With the corrected descriptor, 20 focused tests passed in each isolated Mac and headless Windows run. The real Mac Ultimate 263.9005.84 fixture passed 30 synthetic keyboard cases in Agent and Chat, including Ctrl+Enter after a long paste with the Ctrl option on and off. The submit callback recorded the text without a model request. All five offline Plugin Verifier checks passed with experimental API notices.
 
-## Agent and Chat Enter shortcut (unreleased)
+## Agent and Chat Enter shortcut (0.10.0 preview)
 
 In a focused IntelliJ IDEA Ultimate 263.9005.84 prompt on Mac, the 0.9.0 validation classes inserted a newline instead of submitting on plain Enter after typing, pasting or immediately following a paste. The IDE can handle editor shortcuts before the AWT dispatcher. A field-local action now shares the configured modifier check with that dispatcher. Replacement editors receive their own paste and input handlers.
 

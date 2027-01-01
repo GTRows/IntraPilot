@@ -5,7 +5,7 @@
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
 - In Agent, search a large script by filename and identifier. A file-scoped name lookup can return text candidates. Verify the declaration with the suggested Read line and column. Check the IDE file encoding if search reports a decoding error. Read-only helpers return partial findings and open questions when they hit a limit.
-- In 0.10.0 development, leave Space key blank and paste up to eight approved Confluence roots in Agent. A managed subtree grant covers verified descendants. Enable the project index and submit the same roots again to resume. Enable [Confluence Research](docs/CONFLUENCE.md) to include approved children, references and attachments, refresh a local keyword index or check assigned PRs against specifications.
+- In the 0.10.0 preview, leave Space key blank and paste up to eight approved Confluence roots in Agent. A managed subtree grant covers verified descendants. Enable the project index and submit the same roots again to resume. Enable [Confluence Research](docs/CONFLUENCE.md) to include approved children, references and attachments, refresh a local keyword index or check assigned PRs against specifications.
 - In **PR Reviews**, choose **Settings** to review your assigned Bitbucket Data Center PRs every five minutes while the project is open. Start with **Auto-review, ask before publishing**. Use **Quick** for remote diffs without a local checkout. See [review permissions and limits](docs/PR_REVIEWS.md).
 - Edit shows the reason for a mismatch. When only indentation or verified Read labels differ, review the matched lines before applying. These adjusted edits always require a fresh approval.
 - Ask about your code in Chat and continue previous conversations.
@@ -56,15 +56,15 @@ See [Getting Started](GETTING_STARTED.md) for model setup and [Privacy and Secur
 
 IntraPilot is currently in test. Unreviewed development builds must not be installed or launched. Use a published package approved by your organization. The project tracks publication acceptance in [the security checklist](SECURITY.md). Report issues with synthetic examples in the [IntraPilot issue tracker](https://github.com/GTRows/IntraPilot/issues).
 
-## 0.9.0 GitHub preview
+## 0.10.0 GitHub preview
 
-0.10.0 is pending acceptance and has no published installer. The previous preview does not include managed subtree traversal.
+[Download the unsigned 0.10.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.10.0-252.27397.103/IntraPilot-0.10.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In **Settings > Plugins**, open the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart IntelliJ IDEA.
 
-[Download the unsigned 0.9.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.9.0-252.27397.103/IntraPilot-0.9.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. In Settings > Plugins use the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart the IDE.
+Use an organization-approved test environment and synthetic data only. Independent network and process verification, live service acceptance and production approval are pending. This preview is available on GitHub only. See [validation status](docs/STATUS.md).
 
-Use only approved test environments with synthetic data. Independent network and process verification is pending. The preview has no production approval. See [validation status](docs/STATUS.md).
+To try [Confluence research](docs/CONFLUENCE.md), enable Read, Research and child traversal. Leave **Space key** blank for approved spaces. Submit up to eight approved root links together in Agent. Descendants require a managed subtree grant or explicit approval. Enable indexing in a regular session and resubmit the same roots to resume a partial scan.
 
-For [Confluence research](docs/CONFLUENCE.md) on 0.9.0, approve a synthetic parent and its child separately. Enable research and child traversal for the project, then paste the parent link into Agent. Check the cited child revision after editing the test page. A partial scan cannot establish that a rule is absent.
+The [0.9.0 preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.9.0-252.27397.103) requires an explicit page grant for each child.
 
 The [archived 0.8.0 preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.8.0-252.27397.103) contains 38 classes compiled for Java 25. It cannot run reliably on Java 21, even where the IDE build number matches. Avoid installing it on those runtimes.
 

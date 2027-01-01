@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.10.0 development
+## [0.10.0] - 2027-01-01 (GitHub pre-release)
 
 - Leave the Confluence space key blank for matching managed spaces. Paste multiple approved roots together in Agent. Existing page grants retain their boundaries. Administrators can grant verified subtree traversal separately.
 - Resume paged child scans by resubmitting the same roots with project indexing enabled. Report skipped branches and unfinished text, recheck access and keep temporary sessions out of persistent progress.
