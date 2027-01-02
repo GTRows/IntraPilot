@@ -6,6 +6,8 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 ## 0.13.4
 
+[Download the signed ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.13.4-252.27397.103/IntraPilot-0.13.4-252.27397.103.zip) or see [checksums and the public certificate](https://github.com/GTRows/IntraPilot/releases/tag/v0.13.4-252.27397.103). Keep the ZIP on a persistent local drive until restart completes. [Distribution exception and outstanding acceptance checks](docs/STATUS.md#0134-distribution).
+
 This maintenance release corrects binary compatibility issues on IDEA Ultimate 2025.2 and 2025.3. Database metadata is restricted to project data sources on both API generations. Native terminal block previews and selection need the public terminal block API in 2025.3 or newer. Command approval and managed background terminals remain separate.
 
 ## 0.13.3

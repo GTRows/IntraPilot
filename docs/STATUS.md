@@ -1,5 +1,13 @@
 # Project status
 
+## 0.13.4 distribution
+
+- The 0.13.3 signed package reproduced 12 binary compatibility problems on IU-252.28539.187 and two on IU-253.33813.136. The previous verification used different builds and Community at the minimum. Verification now requires the exact Marketplace editions and patches plus both minimum editions.
+- Reviewed code d53c1a03, additional synthetic checks fda93acf. The offline candidate layers eight compiled classes from three sources onto the 0.13.3 validation baseline, removing one obsolete generated class. Independent review caught a range restriction on terminal selection. The revision bounds output reads separately.
+- Signed SHA-256 `37452b8e16975afb43093b89eddb839a92cc4e6e44084547f6005193b427e460`. All 167 archive entries matched the unsigned verification ZIP `f91caf8f06171fe4254a9a323f5d80a083f15ebe3ca547b1b67f02ac1ca606f7`. Plugin Verifier 1.411 reported Compatible on IC-252.27397.103, IU-252.27397.103, IU-252.28539.187, IU-253.33813.136, IU-261.27258.209, IU-262.13339.17 and IU-263.9005.84. Experimental API usages remain (25 on the first five and 23 on the last two).
+- The IDE runtime probes tested block API availability and synthetic range handling, and filtered synthetic project and global sources on Ultimate. The same 155 headless tests passed on Windows and macOS and in a network-disabled container. The first macOS run ran out of disk space. The repeat used a fresh test profile. The signed package also passed the isolated HTTPS fixture. Interactive shell and live database behavior remain outside this evidence.
+- Release lab returned HOLD. The owner authorized regular GitHub and Marketplace Stable distribution only for 0.13.4. Both safeguards remain. A clean Gradle build, independent network and process controls, gateway verification, internal Bitbucket acceptance and full sandbox and license review remain outstanding.
+
 ## 0.13.3 distribution
 
 Development commit 7dc5fd69 includes the composer change from 9ba35cc5. The first Chat submission transfers to the new tab. See [Confluence recovery, current limits and the separate write requirement](CONFLUENCE.md#recover-a-scan-after-an-upgrade).
