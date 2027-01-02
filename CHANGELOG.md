@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.13.2 candidate
+
+- Recover from empty, thinking-only, oversized and transient section responses. Retain bounded note and section recall, per-root progress, safe numeric continuation and separate topic diagnostics.
+- Show partial tool results and keep incomplete research from reporting success. Check the approved queue inside the project lock.
+- Reject malformed and duplicate Edit and MultiEdit arguments before execution, separate skipped calls from file receipts and keep stale or declined changes out of automatic replay.
+- Recognize the SSL event mask race during HTTP reactor shutdown. Keep other reactor errors visible.
+
 ## [0.13.1] - 2027-01-02
 
 - Sign the offline package under a 0.13.1-only exception. Plugin Verifier found all five target IDE builds compatible. See [validation scope and outstanding checks](docs/STATUS.md#0131-package-checks).
