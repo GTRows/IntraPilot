@@ -4,9 +4,11 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
-## 0.13.2 development
+## 0.13.2
 
-[Confluence recovery](docs/CONFLUENCE.md#recover-a-scan-after-an-upgrade) keeps a failed note range open while independent roots proceed. Use `resume confluence` in each original indexed project. An invalid topic handle cannot cancel tree evidence. The Agent distinguishes rejected arguments from file receipts. This version requires release acceptance before distribution.
+[Download the signed ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.13.2-252.27397.103/IntraPilot-0.13.2-252.27397.103.zip) for IntelliJ IDEA 252.27397.103 through 263.*. Choose **Settings > Plugins > Install Plugin from Disk** and leave the ZIP in a persistent local folder until restart completes. [Release assets](https://github.com/GTRows/IntraPilot/releases/tag/v0.13.2-252.27397.103) include the public certificate and SHA256SUMS.
+
+[Confluence recovery](docs/CONFLUENCE.md#recover-a-scan-after-an-upgrade) keeps a failed note range open while independent roots proceed. Use `resume confluence` in each original indexed project. An invalid topic handle cannot cancel tree evidence. The Agent distinguishes rejected arguments from file receipts. A version-specific distribution exception applies. See [validation and deployment limits](docs/STATUS.md#0132-distribution).
 
 ## 0.13.1
 

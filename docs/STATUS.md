@@ -1,6 +1,10 @@
 # Project status
 
-## 0.13.2 validation candidate
+## 0.13.2 distribution
+
+A separate 0.13.2-only exception authorizes signing and normal distribution through GitHub and JetBrains Marketplace Stable. This does not constitute deployment acceptance. The signed archive has SHA-256 `0bc96159e3bb845aea90acea6c03bde85e7ae0782bbcd8c621b2aecefb496319`. Its signature verified against the author certificate. All 167 ZIP entries match the validation archive byte for byte after extraction. Plugin Verifier checked the signed ZIP again on the five builds below with the same verdicts. The signed ZIP also passed all 149 network-disabled tests and one isolated HTTPS fixture.
+
+### Validation candidate
 
 The offline candidate uses the 0.13.1 validation base and runtime revision d02fa098. Revision 40314daf separates test fixture paths after two tests reused a sample path and triggered IntelliJ memory/disk conflict detection. No runtime classes changed in that follow-up. The local preflight matched 34 inputs, 424 compiled classes and the packaged descriptor. ZIP SHA-256 `95666d1ed48c2a2f87365b6c2f27b8a94c07ab258b19164ed7f7760bc49b6b99`. The Java 21 header check covered 17,363 classes in 165 JARs.
 
@@ -9,7 +13,7 @@ The offline candidate uses the 0.13.1 validation base and runtime revision d02fa
 - Selected IntelliJ platform checks passed on macOS (796) and headless Windows (234). An additional offscreen Swing fixture on macOS checked partial research, failed edit and successful edit cards. No real model, employer content or live corporate service was involved.
 - Plugin Verifier reported Compatible on IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84. Experimental API usages remain (25, 25, 93, 91 and 91). The network-disabled lab passed 149 checks and isolated HTTPS passed one. The author key pair check passed. These checks do not prove independent egress containment.
 
-Release lab exit 2 (HOLD). Both safeguards remain active. No signing, upload, push or tag for 0.13.2. A clean Gradle build and source-boundary review, complete sandbox and license review, approved internal Bitbucket acceptance, independent host and subprocess controls, and gateway-side forwarding verification remain outstanding under [SECURITY.md](../SECURITY.md). No earlier exception transfers. See [recovery steps](CONFLUENCE.md#recover-a-scan-after-an-upgrade).
+The release lab returned exit 2 (HOLD) before the distribution exception. Both safeguards remain active. A clean Gradle build and source-boundary review, complete sandbox and license review, approved internal Bitbucket acceptance, independent host and subprocess controls, and gateway-side forwarding verification remain outstanding under [SECURITY.md](../SECURITY.md). No earlier exception transfers. See [recovery steps](CONFLUENCE.md#recover-a-scan-after-an-upgrade).
 
 ## 0.13.1 validation
 

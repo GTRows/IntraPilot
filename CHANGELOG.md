@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.13.2 candidate
+## [0.13.2] - 2027-01-02
+
+- Sign the offline build under the distribution exception for 0.13.2. See [compatibility and outstanding acceptance checks](docs/STATUS.md#0132-distribution).
 
 - Recover from empty, thinking-only, oversized and transient section responses. Retain bounded note and section recall, per-root progress, safe numeric continuation and separate topic diagnostics.
 - Show partial tool results and keep incomplete research from reporting success. Check the approved queue inside the project lock.
