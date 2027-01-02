@@ -61,12 +61,13 @@ internal class TerminalBlocksAdapter(private val project: Project) : NativeTermi
             bridge.before(end, NativeWorkspace.recoveredOutputLength(bridge.executed(block), rendered))
         } else output
         val startAt = bridge.position(start)
-        if (startAt < bridge.first(model) || startAt > endAt || endAt - startAt > 65536) return null
+        if (startAt < bridge.first(model) || startAt > endAt) return null
         val identity = Triple(view, bridge.id(block), startAt to endAt)
         if (action == "terminal_select") return NativePreview(label(block), identity) {
             bridge.select(view, start, end)
             com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.activate(null)
         }
+        if (endAt - startAt > 65536) return null
         val raw = bridge.text(model, start, end)
         return NativePreview(label(block) + (if (endAt - startAt > 4096) " (tail)" else "") + "\n" + NativeWorkspace.cleanOutput(raw), identity)
     }
