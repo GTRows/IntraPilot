@@ -1,5 +1,17 @@
 # Project status
 
+## Development after 0.13.0
+
+Local changes d177c642 and 2430afcd address misleading research and file completion reports. The topic tool previously collapsed several exceptions into a single partial result. Listing metadata did not distinguish attempted bodies from unread children. The card renderer treated a completed tool invocation as successful even for typed edit and write errors. An existing immediate content check did not provide per-file evidence at the end of the run. None of these observations establishes what happened on a particular deployment.
+
+Synthetic acceptance used the 0.13.0 offline validation package with locally compiled class overrides. The 26 changed Kotlin sources and tests matched the checked revisions. On macOS 788 selected tests passed. On headless Windows 65 focused and 16 Agent tests passed. No selected test was skipped or aborted. An isolated IntelliJ IDEA Ultimate IU-263.9005.84 window rendered synthetic tool cards. Missing text, a changed file and a declined edit showed Failed. The successful example showed Done. This check exercised rendering with supplied tool outcomes. Separate platform tests executed file operations.
+
+- 43 authorized listing rows described 42 unique children. Three unique body attempts produced one complete read, one partial read and one explicit refusal. The other 39 children remained unread. Tests also cover independent search handles after a denied listing, an unread intermediate parent, overlapping roots, invalid handles, cancellation, version changes and retrieval of early, middle and late sections from a 198-page scan.
+- An Agent fixture proposed eight edits. Two saved, six missed their targets and a synthetic claim of complete success did not reach the final answer. A separate test checked a fresh correction and an external change after save. Other checks cover partial multi-file selection, unchanged writes, rejected operations, rollback, malformed arguments and helper continuation.
+- Source coverage describes the current scan. It does not certify model understanding or delivery of every section. Save verification reflects a point in time. It cannot protect against later changes by an external process.
+
+No deployed service, workstation VDI, live model or confidential data was used. This validation does not include a clean distribution build, Plugin Verifier on a new archive or production acceptance. No release was requested for these changes.
+
 ## 0.13.0
 
 The [release verification laboratory](security/RUNTIME_ACCEPTANCE.md) ran the same 0.13.0 overlay in two restricted Linux containers. All 140 selected tests passed offline. The isolated HTTPS test passed against synthetic review and model endpoints. Both runs recorded JNA library discovery through ldconfig. The offline run recorded no JVM socket reads or writes. A separate offline Plugin Verifier run reproduced the five compatibility results. The author identity challenge passed. A version-specific exception authorizes signing and distribution of 0.13.0 only. The repository startup and release safeguards remain in place. Independent deployment and gateway evidence, actual internal Bitbucket acceptance, source-boundary review and full release review are still outstanding.

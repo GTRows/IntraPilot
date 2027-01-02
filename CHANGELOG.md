@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Separate Confluence listing rows, unique children, attempts, complete sections, partial reads, refusals and unknown results. Classify failures without forwarding raw errors and stop retries on denied routes.
+- Recheck Edit, MultiEdit and Write saves against the target revision. Keep unresolved files visible across tool calls, prevent false success in tool cards and stop incomplete work from triggering completion callbacks for successful runs.
+
 ## [0.13.0] - 2027-01-02
 
 - Distribute a signed ZIP for IDEA 252.27397.103 through 263.* under a version-specific exception. See [verification results and open acceptance checks](docs/STATUS.md).

@@ -4,6 +4,11 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+## Development changes after 0.13.0
+
+- [Confluence coverage](docs/CONFLUENCE.md#reading-a-coverage-report-development) separates search hits, verified child listings, body reads, explicit refusals and unknown outcomes. An issue with one sampled page does not establish the status of the rest of the branch.
+- Build rechecks saved content and reports unresolved targets. A preview, an unchanged file or a rejected change cannot count as a verified save. After a conflict, inspect the current file and review a fresh edit. A later verified correction replaces the earlier failure for that target.
+
 ## 0.13.0
 
 Agent can now choose a Confluence result beyond the initial excerpts, page through children and read a specific section. Under **Connections > Internal Integrations > Confluence**, enable Read, Search, project research and **Allow Agent to select pages from approved topic results**. Enable descendants separately. Use **Auto** for normal work, **Direct** for submitted pages only, **Research** for a focused search or **Deep Research** to explore more branches. See [permissions, examples and budgets](docs/CONFLUENCE.md#choose-how-agent-researches-a-topic).
