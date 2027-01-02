@@ -6,6 +6,8 @@ IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an
 
 ## 0.13.1
 
+[Download the signed ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.13.1-252.27397.103/IntraPilot-0.13.1-252.27397.103.zip) for IDEA 252.27397.103 through 263.*. Keep it in a persistent local folder through restart. In **Settings > Plugins > Install Plugin from Disk**, select the ZIP and restart the IDE. [Release assets](https://github.com/GTRows/IntraPilot/releases/tag/v0.13.1-252.27397.103) include the public certificate and checksums. See [verification and acceptance limits](docs/STATUS.md#0131-package-checks).
+
 - [Confluence coverage](docs/CONFLUENCE.md#reading-a-coverage-report-0131) separates search hits, verified child listings, body reads, explicit refusals and unknown outcomes. An issue with one sampled page does not establish the status of the rest of the branch.
 - Build rechecks saved content and reports unresolved targets. A preview, an unchanged file or a rejected change cannot count as a verified save. After a conflict, inspect the current file and review a fresh edit. A later verified correction replaces the earlier failure for that target.
 

@@ -12,6 +12,16 @@ Synthetic acceptance used the 0.13.0 offline validation package with locally com
 
 No deployed service, workstation VDI, live model or confidential data was used. This validation does not include a clean distribution build, Plugin Verifier on a new archive or production acceptance. The 0.13.1 packaging checks are recorded separately below.
 
+## 0.13.1 package checks
+
+The packaging run used revision a6699343. The changed sources were checked against the validation manifest. All 350 recompiled classes matched the earlier test build byte for byte. The main JAR was rebuilt with those classes and updated plugin metadata. The 164 dependency JARs were unchanged. The signed and unsigned archives had identical entry contents. Signed ZIP SHA-256 `dd94c73618dc9cba8c1d079fb2b3664b38ac6afa69c8900c7682579ef61b8f10`.
+
+The signed ZIP passed the Java 21 header check for 17,355 classes in 165 JARs. JetBrains Plugin Verifier reported Compatible for IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84. Experimental API usage remains (25, 25, 93, 91 and 91 respectively).
+
+Package tests passed on macOS (788 selected) and headless Windows (65 focused and 16 Agent). The network-disabled Linux container passed 144 checks. The separate isolated HTTPS fixture passed one check. No selected tests were skipped or aborted. Both Linux runs observed JNA library discovery through ldconfig. The network-disabled run recorded no JVM socket reads or writes. The HTTPS run used a private synthetic endpoint.
+
+A release exception covers signing and distribution of 0.13.1 only. The offline package reuses the previously tested 0.13.0 base. A clean Gradle build, independent deployment network and process controls, model gateway forwarding checks and real internal Bitbucket acceptance remain outstanding. Repository safeguards remain active. These tests do not establish production approval. Use synthetic data in an authorized environment.
+
 ## 0.13.0
 
 The [release verification laboratory](security/RUNTIME_ACCEPTANCE.md) ran the same 0.13.0 overlay in two restricted Linux containers. All 140 selected tests passed offline. The isolated HTTPS test passed against synthetic review and model endpoints. Both runs recorded JNA library discovery through ldconfig. The offline run recorded no JVM socket reads or writes. A separate offline Plugin Verifier run reproduced the five compatibility results. The author identity challenge passed. A version-specific exception authorizes signing and distribution of 0.13.0 only. The repository startup and release safeguards remain in place. Independent deployment and gateway evidence, actual internal Bitbucket acceptance, source-boundary review and full release review are still outstanding.

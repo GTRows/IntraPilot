@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.1] - 2027-01-02
 
+- Sign the offline package under a 0.13.1-only exception. Plugin Verifier found all five target IDE builds compatible. See [validation scope and outstanding checks](docs/STATUS.md#0131-package-checks).
 - Separate Confluence listing rows, unique children, attempts, complete sections, partial reads, refusals and unknown results. Classify failures without forwarding raw errors and stop retries on denied routes.
 - Recheck Edit, MultiEdit and Write saves against the target revision. Keep unresolved files visible across tool calls, prevent false success in tool cards and stop incomplete work from triggering completion callbacks for successful runs.
 
