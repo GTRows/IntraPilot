@@ -1,5 +1,15 @@
 # Project status
 
+## 0.13.0 development
+
+The [research guide](CONFLUENCE.md) describes project modes, per-task search and page decisions, budgets, fresh retrieval, indexed tree continuation and limits. Topic handles are temporary. A search result is not a body read. A topic task is not an exhaustive scan. The feature does not grant write access or automatically create knowledge files.
+
+The offline validation overlay of 6acb434c passed 781 selected tests on macOS and 781 on headless Windows. After independent review, ae11adbd corrected the per-root count of shared pages across slices. The final package passed all 781 selected tests on macOS. All 77 Windows integration tests and seven targeted Agent tests rerun on that package passed. Only classes compiled from WikiBatch.kt differed between the two overlays. The selected tests include 18 roots with 180 children and 180 grandchildren, an Agent turn with 198 pages, 50 roots, later results and sections, unrelated parents, cyclic paths, denied ancestors, stale versions, interruption and overlapping long bodies.
+
+On macOS, an isolated IntelliJ IDEA Ultimate IU-263.9005.84 fixture exercised the settings form and research engine with synthetic responses, selected the third result and recovered a marker beyond 5,000 characters. After cancellation and a full IDE restart it retained Deep Research, the topic opt-in, a 45-request budget and the pending child. The remaining body was delivered without the original URL. The fixture called the engine directly. It did not test a live service or model selection of tool actions.
+
+Plugin Verifier reported compatibility with IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84 with experimental API notices. See [archive checks](security/NETWORK_INVENTORY.md). This is an offline overlay, without a clean Gradle build, Windows UI acceptance, production network validation or publication.
+
 ## 0.12.0 GitHub preview
 
 The 0.11.0 link parser returned early on the ninth distinct link and the tool refused oversized requests. A separate composer test reproduced a multi-line paste appearing as a placeholder to the link parser. Changes 4b734d81, 3022181a and 8b9e7da3 cover automatic Agent tree batches, source section recall, explicit indexed resume and expanded input. [Usage and limits](CONFLUENCE.md) describe the resulting scope.

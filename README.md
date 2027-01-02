@@ -4,6 +4,12 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
+## 0.13.0 development
+
+Agent can now choose a Confluence result beyond the initial excerpts, page through children and read a specific section. Under **Connections > Internal Integrations > Confluence**, enable Read, Search, project research and **Allow Agent to select pages from approved topic results**. Enable descendants separately. Use **Auto** for normal work, **Direct** for submitted pages only, **Research** for a focused search or **Deep Research** to explore more branches. See [permissions, examples and budgets](docs/CONFLUENCE.md#choose-how-agent-researches-a-topic).
+
+These features are in development. The downloadable 0.12.0 preview below supports bulk roots and resume.
+
 ## 0.12.0 GitHub preview
 
 [Download the unsigned 0.12.0 test ZIP](https://github.com/GTRows/IntraPilot/releases/download/v0.12.0-252.27397.103/IntraPilot-0.12.0-252.27397.103.zip) for IntelliJ IDEA builds 252.27397.103 through 263.*. Go to **Settings > Plugins**, open the gear menu, choose **Install Plugin from Disk**, select the ZIP and restart the IDE.

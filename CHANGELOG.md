@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.13.0 development
+
+- Add project research modes, advanced depth, page and request limits, and separate opt-in for selecting results from approved Confluence queries.
+- Let Agent page through results and verified children, revisit a page and read later sections with per-task handles. Keep internal references separate from hierarchy and evidence separate from writing project files.
+- Preserve the 64-root workflow and indexed resume. Deliver shared content once per source revision and character range within a scan, retaining the relationships to each root.
+
 ## [0.12.0] - 2027-01-02 (GitHub pre-release)
 
 - Publish the [unsigned GitHub preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.12.0-252.27397.103) under a version-specific exception. Production and Marketplace publication remain blocked.
