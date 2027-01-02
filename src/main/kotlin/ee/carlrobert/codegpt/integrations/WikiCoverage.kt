@@ -50,6 +50,20 @@ internal class WikiCoverage {
         }
     }
 
+    private val digests = mutableMapOf<String, String>()
+    fun observe(id: String, digest: String, node: com.fasterxml.jackson.databind.JsonNode) {
+        val previous = digests.put(id, digest)
+        bodies[id]?.apply {
+            if (previous != digest) parts.clear()
+            else if (gap == WikiGap.TRANSIENT && parts.isNotEmpty()) gap = null
+        }
+        rememberParents(id, node)
+    }
+
+    fun current(id: String, digest: String): Boolean =
+        digests[id] == digest && id !in blocked && bodies[id]?.gap == null &&
+            ancestry[id].orEmpty().none(::blockedBranch)
+
     private val bodies = mutableMapOf<String, Body>()
     private val edges = mutableSetOf<Pair<String,String>>()
     private val children = mutableSetOf<String>()
@@ -104,7 +118,7 @@ internal class WikiCoverage {
         if (gap == WikiGap.DENIED) blocked.add(operation)
         bodies[operation]?.apply {
             this.gap = gap
-            parts.clear()
+            if (gap != WikiGap.TRANSIENT) parts.clear()
         }
     }
 

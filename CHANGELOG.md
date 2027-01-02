@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - Candidate
+
+- Process Confluence notes independently. Keep long answers as numbered, source-linked parts and expose bounded previews and outstanding ranges to Agent.
+- Automatically advance through batches and retry eligible gaps during an approved task. Reuse compatible numeric checkpoints from 0.13.2 and reject obsolete evidence. Keep file permissions and confirmed saves separate.
+
 - Recall submitted text with Up and Down in the empty Agent and Chat composer. History stays in the open tab and leaves drafts and suggestion menus alone.
 
 ## [0.13.2] - 2027-01-02

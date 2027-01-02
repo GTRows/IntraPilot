@@ -243,6 +243,7 @@ internal class WikiTree(
                 it.path("truncated").asBoolean() || it.path("isTruncated").asBoolean() || it.path("_links").hasNonNull("next")
             }
             val digest = fingerprint("$version\n$incomplete\n$title\n$text")
+            coverage.observe(route.id, digest, node)
             if (frame.digest != digest) {
                 index.entries.remove(route.id)
                 if (frame.digest.isNotEmpty()) {

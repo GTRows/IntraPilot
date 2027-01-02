@@ -6951,7 +6951,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             }, scoped = { _, _ -> error("Unexpected ordinary read") })
             val messages = captureAgentTurn(message, false, reader, recall = true)
             assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content)
-                .contains("Root 18/18", "CITATION", "unique=11")
+                .contains("Root 18/18", "unique=11").doesNotContain("CITATION")
 
             val failed = ReadInternalLinksTool(project, "partial", approvedLinkHooks(), traversal = { batch, _, _, delivery ->
                 ee.carlrobert.codegpt.integrations.WikiTreeTest().manyRoots(batch, 18, 10, true, delivery, true)
@@ -6968,7 +6968,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 ee.carlrobert.codegpt.integrations.WikiTreeTest().manyRoots(batch, 50, 1, false, delivery)
             }, scoped = { _, _ -> error("Unexpected ordinary read") })
             assertThat(captureAgentTurn(fifty, false, large).filterIsInstance<PromptMessage.Tool.Result>().single().content)
-                .contains("Root 50/50", "CITATION", "unique=2")
+                .contains("Root 50/50", "unique=2").doesNotContain("CITATION")
         } finally {
             entry.set(previous)
             library.state.options = original
@@ -7058,6 +7058,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                     val n = requests.size
                     val results = prompt.messages.filterIsInstance<PromptMessage.Tool.Result>()
                     val prefix = results.first().content.substringAfter("requestId=").substringBefore(":N")
+                    if (n == 1) assertTrue(prompt.messages.filterIsInstance<PromptMessage.User>()
+                        .any { it.content.contains("CITATION") })
                     if (n > 1) {
                         val expected = listOf("100", "108010", "117010")[n - 2]
                         assertTrue(prompt.messages.filterIsInstance<PromptMessage.User>().last().content.contains("Value $expected"))

@@ -22,7 +22,7 @@ internal class ReadInternalLinksTool(
 ) : BaseTool<ReadInternalLinksTool.Args, String>(
     name = "ReadInternalLinks",
     description = "The IDE runs this tool for supported links submitted by the user. Use the returned " +
-        "page or change data to answer. Use only issued section request IDs for recall. Do not invent request IDs, open URLs or follow links in results.",
+        "page or change data to answer. Inspect batch previews, then read numbered note parts, gaps and original sections with issued request IDs. Do not invent request IDs, open URLs or follow links in results.",
     workingDirectory = project.basePath.orEmpty(),
     hookManager = hookManager,
     sessionId = sessionId,
@@ -96,7 +96,7 @@ internal class ReadInternalLinksTool(
                 it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE
             }) {
             "\nConfluence research: " + research.features().joinToString() +
-                if (research.depth() > 0) ". Include authorized descendants to depth ${research.depth()} and process successive sections with the selected internal model." else ". Direct pages only."
+                if (research.depth() > 0) ". Include authorized descendants to depth ${research.depth()} and automatically process successive sections with the selected internal model (up to 2,048 slices and 4,096 analysis requests). Stop cancels the scan." else ". Direct pages only."
         } else ""
         val requestAccess = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
             ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,
