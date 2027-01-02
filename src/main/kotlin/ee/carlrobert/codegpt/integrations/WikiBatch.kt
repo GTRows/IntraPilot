@@ -68,6 +68,7 @@ internal object WikiBatch {
         for ((group, batch) in roots.chunked(IntegrationReader.MAX_LINKS).withIndex()) {
             for ((position, link) in batch.withIndex()) {
                 val number = group * IntegrationReader.MAX_LINKS + position + 1
+                val sharedPages = mutableSetOf<String>()
                 val rootStart = (delivery?.count ?: 0) + 1
                 var last = ""
                 var stalled = 0
@@ -107,6 +108,7 @@ internal object WikiBatch {
                             if (receipt.start >= end) break
                             if (receipt.end <= start) continue
                             deliver(receipt.start)
+                            sharedPages.add(page.id)
                             shared.add("${page.id} v${page.version} via ${receipt.source}")
                             start = receipt.end
                         }
@@ -141,7 +143,7 @@ internal object WikiBatch {
                             partial = true
                             if (path != null) backlog.add(path)
                         }
-                        ledger.add(line + (if (shared.isEmpty()) "" else " shared=${shared.size}") + if (engine.pending) " stalled" else "")
+                        ledger.add(line + (if (sharedPages.isEmpty()) "" else " shared=${sharedPages.size}") + if (engine.pending) " stalled" else "")
                         break
                     }
                     if (stalled == 0) save()

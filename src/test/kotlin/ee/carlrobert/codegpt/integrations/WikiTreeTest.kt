@@ -338,6 +338,9 @@ class WikiTreeTest {
     }
 
     @Test fun overlappingLongBodiesKeepUniqueCharactersAcrossUnequalSliceBoundaries() = runBlocking {
+        children["2"] = listOf("3", "4")
+        parents["4"] = listOf("1", "2")
+        text["4"] = "a".repeat(40000)
         text["1"] = "p".repeat(8200)
         text["2"] = "Z".repeat(70000)
         val local = listOf(IntegrationPolicy.research(connection,"opaque").single())
@@ -349,7 +352,7 @@ class WikiTreeTest {
         }
         assertEquals(70000, actual.count { it == 'Z' })
         assertTrue(actual.contains("Root 2 | parent - | page 2"))
-        assertTrue(result.contains("shared="))
+        assertTrue(result.contains("shared=3"))
     }
 
     @Test fun deepTraversalVisitsGrandchildrenOfAllEighteenRoots() = runBlocking {
