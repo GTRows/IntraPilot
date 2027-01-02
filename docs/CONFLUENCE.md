@@ -9,6 +9,18 @@ These instructions cover 0.13.0. The 0.12.0 preview supports bulk roots and resu
 3. Stay on the **Confluence** tab. Apply and confirm the destination, spaces and features for this project. Enable the project index to resume long walks across regular sessions. Leave references, files, vision, review and background work off for a page-only scan. Changing the binding, policy or features requires fresh confirmation. Disable and re-enable research to bind a changed policy.
 4. Keep Agent link and search permissions on Ask for interactive operation. Trust, model selection, project rules and service permissions remain mandatory. Unattended operations require separate authorization.
 
+## Reading a coverage report (development)
+
+The link scan and the topic tool have separate scopes. Do not add their counts. Each report describes source reads during that scan. Model delivery and indexed continuation have their own receipts.
+
+- `searchHits` counts distinct search results. Only verified parent-child metadata contributes to `listingRows`, `edges` and `children`. Listing rows use parent, offset and child ID, so retrying a listing does not inflate the count. Two rows can name the same child.
+- `childBodies` classifies unique listed children. `allBodies` also includes roots, search hits and other attempted pages. `attempted` counts distinct body targets. `requests` counts body attempts including repeated requests and sections.
+- `full` requires complete source coverage of one revision. `partial` includes clipped bodies and incomplete ranges. `unread` means no body attempt. A failed read without definitive evidence is `unknown`. Only explicit body refusals count as `denied`. An unavailable space or a refused child listing does not establish a denial for every page.
+- For example, 43 authorized listing rows can describe 42 unique children. Reading one in full and one in part, with one explicit refusal, leaves 39 unread. The unread children have no inferred access status.
+- `INVALID_HANDLE` requires a handle issued in the current task. `REVISION_CHANGED` requires fresh metadata. `LIMIT` leaves open work. `TRANSIENT` indicates interrupted access. `UNKNOWN` includes ambiguous HTTP 404 responses. Do not repeat a denied operation. Local approval refusal is separate from server permissions.
+
+The Agent can list an approved intermediate page's children without reading that page's body. Filters, verified ancestry, explicit denials, depth and task budgets still apply. Linked references do not establish a parent-child relationship.
+
 ## Choose how Agent researches a topic
 
 Turn on **Search pages**, **Read pages**, project research and **Allow Agent to select pages from approved topic results**. This last switch defaults to off, including for upgraded projects. Enable descendants separately to list children. Numeric user links can be read without Search. Enabling Search alone does not grant page selection. A space allow list narrows server access and exclusions take priority. A blank key does not override filters or managed approval.

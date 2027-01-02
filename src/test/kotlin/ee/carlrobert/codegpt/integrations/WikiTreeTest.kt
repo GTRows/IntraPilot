@@ -220,7 +220,10 @@ class WikiTreeTest {
             } else {
                 val actual = requireNotNull(route)
                 assertTrue(actual.permits(grant, path, query))
-                if (path.endsWith("/child/page")) listing(children[actual.id].orEmpty(), 25)
+                if (path.endsWith("/child/page")) {
+                    if (restricted == path) throw IntegrationIssue("httpError",403)
+                    listing(children[actual.id].orEmpty(), 25)
+                }
                 else {
                     if (restricted == path) throw IntegrationIssue("httpError",403)
                     val body = mapOf("value" to (text[path] ?: "Value $path"), "truncated" to (path == truncated))
@@ -236,6 +239,93 @@ class WikiTreeTest {
     private fun ResearchResult.handle(n: Int = 0) =
         Regex("handle=([a-z0-9-]+)").findAll(evidence).toList()[n].groupValues[1]
     private fun ResearchResult.next() = Regex("next=([a-z0-9-]+)").find(status)!!.groupValues[1]
+
+    @Test fun listingIsNotBodyCoverageAndOnlyExplicitDenialsAreCounted() = runBlocking {
+        searchRows = listOf("1", "4")
+        for ((n, id) in searchRows.withIndex()) {
+            children[id] = (100+n*21..120+n*21).map(Int::toString).onEach { parents[it] = listOf(id) }
+        }
+        children["1"] = children.getValue("1") + "100"
+        val session = topic()
+        val hits = session.ask("search")
+        assertTrue(hits.status.contains("searchHits=2 listingRows=0 edges=0 children=0"))
+        val first = session.ask("children", hits.handle())
+        session.ask("children", hits.handle(1))
+        session.ask("children", hits.handle())
+        val before = traffic.size
+        val report = session.checked("page", "", "expired", 0)
+        assertTrue(report.status.contains("reason=INVALID_HANDLE"))
+        assertTrue(report.status.contains("unread=42 denied=0"))
+        assertEquals("", report.evidence)
+        val invalid = runCatching { session.ask("page","expired-2") }.exceptionOrNull()
+        assertEquals(WikiGap.INVALID_HANDLE, (invalid as WikiScopeProblem).gap)
+        assertEquals(before, traffic.size)
+        session.ask("page", first.handle())
+        session.ask("page", first.handle())
+        restricted = "101"
+        repeat(2) {
+            val failure = runCatching { session.ask("page", first.handle(1)) }.exceptionOrNull()
+            assertEquals(WikiGap.DENIED, WikiGap.classify(requireNotNull(failure) as Exception))
+        }
+        assertEquals(1, traffic.count { it == "101" })
+        val denied = session.checked("section", "", first.handle(1), 0)
+        assertTrue(denied.status.contains("reason=DENIED"))
+        assertTrue(denied.status.contains("unread=40 denied=1"))
+        assertEquals(1, traffic.count { it == "101" })
+        truncated = "102"
+        val status = session.ask("page", first.handle(2)).status
+        assertTrue(status, status.contains("listingRows=43 edges=42 children=42 childBodies[full=1 partial=1 unread=39 denied=1 unknown=0]"))
+        assertTrue(status.contains("attempted=3 requests=4"))
+        assertEquals(WikiGap.UNKNOWN, WikiGap.classify(IntegrationIssue("httpError",404)))
+        assertEquals(WikiGap.TRANSIENT, WikiGap.classify(IntegrationIssue("timeout")))
+        assertFalse(WikiGap.classify(IllegalStateException("private")).report().contains("private"))
+    }
+
+    @Test fun previouslyIssuedIndependentSearchHitHonorsDeniedListing() = runBlocking {
+        searchRows = listOf("1","2")
+        val session = topic()
+        val hits = session.ask("search")
+        restricted = "1/child/page"
+        val denial = session.checked("children", "", hits.handle(), 0)
+        assertTrue(denial.status.contains("reason=DENIED"))
+        assertTrue(denial.status.contains("attempted=0"))
+        val before = traffic.size
+        val skipped = session.checked("page", "", hits.handle(1), 0)
+        assertTrue(skipped.status.contains("reason=SCOPE"))
+        assertTrue(skipped.status.contains("unread=2 denied=0"))
+        assertEquals(before, traffic.size)
+        assertFalse(session.ask("search").evidence.contains("page=2 "))
+    }
+
+    @Test fun staleChildHandleCannotTraverseABlockedParent() = runBlocking {
+        searchRows = listOf("1")
+        val session = topic()
+        val root = session.ask("search").handle()
+        val child = session.ask("children", root).handle()
+        restricted = "1"
+        assertTrue(runCatching { session.ask("page", root) }.isFailure)
+        val before = traffic.size
+        assertTrue(runCatching { session.ask("children", child) }.isFailure)
+        assertTrue(runCatching { session.ask("page", child) }.isFailure)
+        assertEquals(before, traffic.size)
+        assertTrue(session.coverage.report().contains("unread=1 denied=0"))
+    }
+
+    @Test fun outOfOrderSectionsAndRevisionGapsStayDistinct() = runBlocking {
+        searchRows = listOf("1")
+        text["1"] = "a".repeat(5001)
+        val session = topic()
+        val handle = session.ask("search").handle()
+        val tail = session.checked("section", "", handle, 5000)
+        assertTrue(tail.status.contains("full=0 partial=1"))
+        val complete = session.checked("page", "", handle, 0)
+        assertTrue(complete.status.contains("full=1 partial=0"))
+        versions["1"] = 2
+        val changed = session.checked("page", "", handle, 0)
+        assertTrue(changed.status.contains("reason=REVISION_CHANGED"))
+        assertTrue(changed.status.contains("denied=0 unknown=1"))
+        assertEquals("", changed.evidence)
+    }
 
     @Test fun topicSelectionReachesThirdResultAndLastSectionUnderOnePageBudget() = runBlocking {
         val session = topic(topicOptions.copy(maxPages = 1))
@@ -271,6 +361,7 @@ class WikiTreeTest {
         val leaf = session.ask("children",child).handle()
         assertFalse(traffic.contains("1"))
         assertTrue(session.ask("page",leaf).evidence.endsWith("nested-evidence"))
+        assertFalse("2" in traffic)
         assertTrue(session.ask("children",leaf).status.contains("PARTIAL"))
         val o = topicOptions.copy(links = true)
         val managed = topic(o, listOf(grants().first().copy(research = o.features())))

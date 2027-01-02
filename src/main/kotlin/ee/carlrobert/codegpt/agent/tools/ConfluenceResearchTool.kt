@@ -72,6 +72,18 @@ internal class ConfluenceResearchTool(
         return binding
     }
 
+    fun coverage(): String? {
+        val current = engine ?: return null
+        return try {
+            verify(true)
+            current.coverage.report()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun take(): String? {
         val (read, text) = pending ?: return null
         pending = null
@@ -109,7 +121,7 @@ internal class ConfluenceResearchTool(
                         operation = AgentOperation.INTERNAL_SEARCH, target = provider.name)
                     val allowed = permissions[permission] ?: (hooks.agentEvents?.checkToolAccess(approval) == true)
                         .also { permissions[permission] = it }
-                    if (!allowed) return@withLock "Permission denied. Do not retry."
+                    if (!allowed) return@withLock "reason=APPROVAL_DECLINED. No page access attempted. Do not retry."
                 }
                 currentCoroutineContext().ensureActive()
                 verify(read)
@@ -117,7 +129,7 @@ internal class ConfluenceResearchTool(
                     val body = !request.uri.path.endsWith("/content/search")
                     IntegrationReader.wikiRead(request, binding.connection, grant, { verify(body) }, route)
                 }.also { engine = it }
-                val result = current.request(action, query, args.handle, args.offset)
+                val result = current.checked(action, query, args.handle, args.offset)
                 currentCoroutineContext().ensureActive()
                 verify(read)
                 if (result.evidence.isNotEmpty()) {
@@ -128,9 +140,9 @@ internal class ConfluenceResearchTool(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: WikiScopeProblem) {
-                failure.reason
-            } catch (_: Exception) {
-                "PARTIAL. Check the issued handle, current page access, model and project permissions. Do not assume absence."
+                "${failure.gap.report()} ${failure.reason} ${coverage().orEmpty()}"
+            } catch (failure: Exception) {
+                "${WikiGap.classify(failure).report()} ${coverage().orEmpty()}"
             }
         }
     }

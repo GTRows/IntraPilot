@@ -36,6 +36,8 @@ internal class ReadInternalLinksTool(
     var research: ConfluenceResearchTool? = null
     fun takeEvidence() = listOfNotNull(research?.take(), delivery.take()).takeIf { it.isNotEmpty() }?.joinToString("\n")
     fun acknowledge() = delivery.acknowledge()
+    fun coverage() = listOfNotNull(delivery.summary()?.let { "Link scan: $it" },
+        research?.coverage()?.let { "Topic: $it" }).takeIf { it.isNotEmpty() }?.joinToString("\n")
 
     private val wikiProject = project
     private data class Pending(val id: String, val links: List<IntegrationLink>, val goal: String)

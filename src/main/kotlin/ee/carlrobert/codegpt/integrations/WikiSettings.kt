@@ -8,7 +8,14 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.util.ui.FormBuilder
 import javax.swing.*
 
-internal class WikiScopeProblem(val reason: String = "Check the selected spaces, page access and project approval.") : IllegalStateException(reason)
+internal class WikiScopeProblem(
+    val reason: String = "Check the selected spaces, page access and project approval."
+) : IllegalStateException(reason) {
+    var gap = WikiGap.SCOPE
+        private set
+
+    constructor(reason: String, gap: WikiGap) : this(reason) { this.gap = gap }
+}
 
 internal data class WikiBinding(val connection: IntegrationConnection, val grants: List<ApprovedIntegration>, val digest: String) {
     val summary get() = grants.first().base.toASCIIString() + " / " + if (grants.first().local)

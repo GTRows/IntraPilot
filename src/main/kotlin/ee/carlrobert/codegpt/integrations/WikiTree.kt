@@ -68,6 +68,7 @@ internal class WikiTree(
     private val grants: List<ApprovedIntegration>, private val options: WikiOptions, private val index: WikiIndex,
     private val fetch: suspend (ApprovedIntegration, IntegrationGet, WikiRoute?) -> ByteArray
 ) {
+    var coverage = WikiCoverage()
     private class Pause : RuntimeException()
     private class Missing : RuntimeException()
     private val started = System.nanoTime()
@@ -82,17 +83,29 @@ internal class WikiTree(
         currentCoroutineContext().ensureActive()
         if (calls >= 160 || bytes >= 24 * 1024 * 1024 - 1536 * 1024 ||
             System.nanoTime() - started > 140_000_000_000L) throw Pause()
-        calls++
         val uri = URI(grant.base.toASCIIString() + "/rest/api/content/" + path)
+        try {
+            coverage.before(path, grant.scope, route)
+        } catch (_: WikiScopeProblem) {
+            throw Missing()
+        }
+        calls++
         val data = try {
             fetch(grant, IntegrationGet(uri), route)
         } catch (_: WikiSpaceMismatch) {
+            coverage.failed(path, WikiGap.SCOPE, grant.scope)
+            warnings.add(WikiGap.SCOPE.report())
             throw Missing()
         } catch (failure: IntegrationIssue) {
+            val gap = WikiGap.classify(failure)
+            coverage.failed(path, gap, grant.scope)
+            warnings.add(gap.report())
             if (failure.status in setOf(403,404)) throw Missing()
             if (failure.key == "timeout" || failure.status == 429 || (failure.status ?: 0) >= 500) throw Pause()
             throw failure
         } catch (_: java.io.IOException) {
+            coverage.failed(path, WikiGap.TRANSIENT)
+            warnings.add(WikiGap.TRANSIENT.report())
             throw Pause()
         }
         currentCoroutineContext().ensureActive()
@@ -178,7 +191,7 @@ internal class WikiTree(
             "Missing or excluded: " + (walk.missing + rejected) + ". Pending: " + paused +
             (if (gaps.isNotEmpty()) ". Check pages: " + gaps.joinToString() else "") +
             if (before > 0) ". Earlier batches are not included in this response." else ""
-        return WikiReport(pages, warnings, "").also { it.progress = summary }
+        return WikiReport(pages, warnings, "").also { it.progress = summary + "\n" + coverage.report() }
     }
 
     private fun trim(depth: Int) {
@@ -203,6 +216,7 @@ internal class WikiTree(
             walk.frames.add(WikiFrame().apply { id = route.id })
         }
         val frame = walk.frames[depth]
+        var bodyChecked = false
         try {
             val node = get(route.grant, route.id + "?expand=space,ancestors,version,body.storage", route)
             if (!route.matches(node)) throw Missing()
@@ -232,6 +246,7 @@ internal class WikiTree(
             }
             if (!frame.delivered) {
                 if (incomplete) {
+                    coverage.section(route.id, version, 0, 0, text.length, true)
                     missing("missing or truncated body", route.id)
                     index.entries.remove(route.id)
                 } else {
@@ -244,6 +259,7 @@ internal class WikiTree(
                         " | page ${route.id} v$version | chars ${frame.position + 1}-${frame.position + section.length}/${text.length}")
                     pages.add(WikiPage(route.id, version, title, url, section))
                     remaining -= section.length + title.length + url.length + 64
+                    coverage.section(route.id, version, frame.position, frame.position + section.length, text.length, false)
                     frame.position += section.length
                     if (frame.position < text.length) {
                         warnings.add("page excerpt. More text pending")
@@ -254,6 +270,7 @@ internal class WikiTree(
                 }
                 frame.delivered = true
             }
+            bodyChecked = true
             val pinned = if (route.grant.local && route.grant.scope.isEmpty())
                 WikiRoute.seed(route.grant.copy(scope = node.path("space").path("key").asText()), route.id)
             else route
@@ -263,6 +280,7 @@ internal class WikiTree(
                 else children(pinned, frame)
             }
         } catch (_: Missing) {
+            if (!bodyChecked) coverage.invalidate(route.id)
             index.entries.remove(route.id)
             missing("page or listing inaccessible, moved or invalid", route.id)
         }
@@ -298,6 +316,9 @@ internal class WikiTree(
             if (pending != null && pending.id != rows.path(0).path("id").asText()) {
                 missing("previous child moved or became unavailable")
                 trim(route.path.size)
+            }
+            rows.forEachIndexed { index, row ->
+                route.child(row)?.let { coverage.child(route.id, it.id, start + index, row) }
             }
             for (row in rows) {
                 if (walk.completed.size >= options.maxPages) {
