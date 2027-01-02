@@ -4381,13 +4381,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     fun testMalformedFourthCallDoesNotCreateAFourthFileReceipt() {
         val root = useSearchContentRoot()
-        for (n in 1..3) addSearchFile(root, "samples/$n.txt", "before")
+        for (n in 1..3) addSearchFile(root, "receipt-check/$n.txt", "before")
         var approvals = 0
         val output = runParentFixture(approve = { approvals++; true }, maxSteps = 40) { turn, _ ->
             when (turn) {
                 1 -> (1..3).map { n ->
                     PromptMessage.Tool.Call("edit-$n", "Edit",
-                        """{"file_path":"samples/$n.txt","old_string":"before","new_string":"after","short_description":"Update"}""",
+                        """{"file_path":"receipt-check/$n.txt","old_string":"before","new_string":"after","short_description":"Update"}""",
                         ResponseMetaInfo.Empty)
                 }
                 2 -> listOf(PromptMessage.Tool.Call("invalid", "Edit", "{}", ResponseMetaInfo.Empty))
