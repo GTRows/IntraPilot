@@ -1,6 +1,6 @@
 # Confluence research
 
-These instructions cover 0.12.0 development. The 0.11.0 GitHub preview accepts eight links and requires manual resubmission. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
+These instructions cover the 0.12.0 GitHub preview. The 0.11.0 GitHub preview accepts eight links and requires manual resubmission. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
 
 ## Configure once
 

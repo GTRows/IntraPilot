@@ -1,12 +1,12 @@
 # Project status
 
-## 0.12.0 development
+## 0.12.0 GitHub preview
 
 The 0.11.0 link parser returned early on the ninth distinct link and the tool refused oversized requests. A separate composer test reproduced a multi-line paste appearing as a placeholder to the link parser. Changes 4b734d81, 3022181a and 8b9e7da3 cover automatic Agent tree batches, source section recall, explicit indexed resume and expanded input. [Usage and limits](CONFLUENCE.md) describe the resulting scope.
 
 The [offline validation overlay](security/NETWORK_INVENTORY.md) on 0.11.0 passed 774 selected tests on macOS and 774 on headless Windows. An earlier Windows run used a hidden working directory and failed two picker checks. The final run used a visible fixture path. The synthetic composer test applied real paste placeholders and submitted 18 and 50 numeric roots to the Agent strategy. A fixture model requested sections 1, 99 and 198 of the 198-page case. All page markers were checked across the section stream. The tests also exercised long bodies, cancellation, denied access, overlapping paths, stalled roots and acknowledgment boundaries.
 
-An isolated Ultimate IU-263.9005.84 fixture cancelled delivery, exited the IDE, reopened the project and used the stored queue to finish the pending child without redelivering its parent. The fixture used synthetic responses and invoked the batch engine directly. Plugin Verifier reported compatibility with IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. No live model, enterprise Confluence, VDI or Windows foreground tests were performed. Both blockers remain. No release, tag or Marketplace submission was authorized.
+An isolated Ultimate IU-263.9005.84 fixture cancelled delivery, exited the IDE, reopened the project and used the stored queue to finish the pending child without redelivering its parent. The fixture used synthetic responses and invoked the batch engine directly. Plugin Verifier reported compatibility with IC 252.27397.103 and IU 253.33813.120, 261.27258.136, 262.13037.15 and 263.9005.84 with experimental API notices. No live model, enterprise Confluence, VDI or Windows foreground tests were performed. Both blockers remain. The owner approved this [unsigned GitHub pre-release](https://github.com/GTRows/IntraPilot/releases/tag/v0.12.0-252.27397.103) for 0.12.0 only. The public download matched all 66,145,945 bytes of the verified archive. No Marketplace submission or production approval.
 
 ## 0.11.0 GitHub preview
 

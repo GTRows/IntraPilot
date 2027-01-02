@@ -1,6 +1,6 @@
 # Network and process inventory
 
-## 0.12.0 development
+## 0.12.0 GitHub preview
 
 The offline validation archive from 8b9e7da3 has SHA-256 `09a88c532896b0a4b6125a2c6dba91fcf0058d48bc25ba9de469630cad7a7cc3`. The 164 dependency JARs are byte-identical to the 0.11.0 preview. All 271 compiled overlay classes matched the packaged main JAR. Its 3,118 non-versioned classes target Java 21 or earlier.
 

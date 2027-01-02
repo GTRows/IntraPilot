@@ -8,8 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.12.0 development
+## [0.12.0] - 2027-01-02 (GitHub pre-release)
 
+- Publish the [unsigned GitHub preview](https://github.com/GTRows/IntraPilot/releases/tag/v0.12.0-252.27397.103) under a version-specific exception. Production and Marketplace publication remain blocked.
 - Extract targets from the expanded composer text when a multi-line paste is displayed as a placeholder. Keep attached site excerpts outside target selection.
 - Preserve up to 64 submitted Agent tree links and process them in groups of eight under the original request approval. Retain separate permission for title resolution.
 - Continue native paginated traversal across slices, reporting root counts, page versions, relationships, text ranges and gaps.
