@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.13.0 development
+## [0.13.0] - 2027-01-02
+
+- Distribute a signed ZIP for IDEA 252.27397.103 through 263.* under a version-specific exception. See [verification results and open acceptance checks](docs/STATUS.md).
 
 - Add project research modes, advanced depth, page and request limits, and separate opt-in for selecting results from approved Confluence queries.
 - Let Agent page through results and verified children, revisit a page and read later sections with per-task handles. Keep internal references separate from hierarchy and evidence separate from writing project files.

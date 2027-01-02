@@ -1,10 +1,12 @@
 # Network and process inventory
 
-## 0.13.0 development
+## 0.13.0
 
 The [isolated test harness](RUNTIME_ACCEPTANCE.md) runs outside the product and uses a temporary private bridge for synthetic HTTPS or no network for the headless suite. Recorded process stacks identified the JNA library lookup in each run. The HTTPS fixture uses an ephemeral test certificate, synthetic model responses and synthetic Bitbucket-compatible routes. It never uses publisher credentials. This evidence covers only the exercised code paths.
 
 The offline validation overlay has SHA-256 `643df24a1efe69607d8da041dc6bc5d55c78a51ce0a72fbb1e664d46ab5c5f11`. All 294 overlay classes matched the main JAR. Its 3,139 non-versioned classes target Java 21 or earlier. The 164 dependency JARs match 0.12.0.
+
+The signed 0.13.0 ZIP has SHA-256 `5cd11f0df3ea77a8c207499eb1f77bb68754c257101f1287f15bf2a2e7967153`. All 167 entries matched the tested archive byte for byte after decompression. The signature verified against the author certificate with SHA-256 fingerprint `01cbf589213209e729461261f99f065b7b2b95ae6a6ce10573cf058d1f7573f6`. The distribution exception applies only to this version.
 
 Interactive topic selection uses the existing Confluence GET transport for approved keyword search, child listings and storage bodies. Section reads fetch the current page again. Pagination uses locally constructed offsets and issued task handles. Page data and titles can reach the selected internal model. Confirm the query terms and page scope independently. No new host, credential store, process, upload or write endpoint is added. The credential binding, connection filters, project approval, selected model, trust, tool permissions and index revision are checked again during the task. See [research limits](../CONFLUENCE.md#choose-how-agent-researches-a-topic). Independent runtime confinement and gateway acceptance remain outstanding.
 

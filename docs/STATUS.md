@@ -1,8 +1,8 @@
 # Project status
 
-## 0.13.0 development
+## 0.13.0
 
-The [release verification laboratory](security/RUNTIME_ACCEPTANCE.md) ran the same 0.13.0 overlay in two restricted Linux containers. All 140 selected tests passed offline. The isolated HTTPS test passed against synthetic review and model endpoints. Both runs recorded JNA library discovery through ldconfig. The offline run recorded no JVM socket reads or writes. A separate offline Plugin Verifier run reproduced the five compatibility results. The author identity challenge passed. No release was signed or published. Independent deployment and gateway evidence, actual internal Bitbucket acceptance, source-boundary review and full release review are still outstanding.
+The [release verification laboratory](security/RUNTIME_ACCEPTANCE.md) ran the same 0.13.0 overlay in two restricted Linux containers. All 140 selected tests passed offline. The isolated HTTPS test passed against synthetic review and model endpoints. Both runs recorded JNA library discovery through ldconfig. The offline run recorded no JVM socket reads or writes. A separate offline Plugin Verifier run reproduced the five compatibility results. The author identity challenge passed. A version-specific exception authorizes signing and distribution of 0.13.0 only. The repository startup and release safeguards remain in place. Independent deployment and gateway evidence, actual internal Bitbucket acceptance, source-boundary review and full release review are still outstanding.
 
 The [research guide](CONFLUENCE.md) describes project modes, per-task search and page decisions, budgets, fresh retrieval, indexed tree continuation and limits. Topic handles are temporary. A search result is not a body read. A topic task is not an exhaustive scan. The feature does not grant write access or automatically create knowledge files.
 
@@ -10,7 +10,7 @@ The offline validation overlay of 6acb434c passed 781 selected tests on macOS an
 
 On macOS, an isolated IntelliJ IDEA Ultimate IU-263.9005.84 fixture exercised the settings form and research engine with synthetic responses, selected the third result and recovered a marker beyond 5,000 characters. After cancellation and a full IDE restart it retained Deep Research, the topic opt-in, a 45-request budget and the pending child. The remaining body was delivered without the original URL. The fixture called the engine directly. It did not test a live service or model selection of tool actions.
 
-Plugin Verifier reported compatibility with IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84 with experimental API notices. See [archive checks](security/NETWORK_INVENTORY.md). This is an offline overlay, without a clean Gradle build, Windows UI acceptance, production network validation or publication.
+Plugin Verifier reported compatibility with IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84 with experimental API notices. See [archive checks](security/NETWORK_INVENTORY.md). The signed ZIP passed the same five checks. This is an offline overlay, without a clean Gradle build, Windows UI acceptance or production network validation.
 
 ## 0.12.0 GitHub preview
 
