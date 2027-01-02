@@ -32,6 +32,19 @@ class ConnectionPolicyTest {
             assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(error))
         }
         assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(java.util.concurrent.CancellationException()))
+        fun frame(type: String, name: String) = StackTraceElement("org.apache.hc.core5.reactor.$type", name, null, 1)
+        val ssl = arrayOf(StackTraceElement("sun.nio.ch.SelectionKeyImpl", "interestOps", null, 1),
+            frame("IOSessionImpl", "getEventMask"), frame("ssl.SSLIOSession", "updateEventMask"),
+            frame("ssl.SSLIOSession", "setEvent"), frame("ssl.SSLIOSession", "enqueue"),
+            frame("InternalDataChannel", "enqueue"), shutdown)
+        error.stackTrace = ssl
+        assertTrue(HttpClientProvider.cancelledDuringSessionShutdown(error))
+        for (n in 1..6) {
+            error.stackTrace = ssl.filterIndexed { i, _ -> i != n }.toTypedArray()
+            assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(error))
+        }
+        error.stackTrace = arrayOf(event, shutdown, enqueue)
+        assertFalse(HttpClientProvider.cancelledDuringSessionShutdown(error))
     }
 
     private val url = "https://model.internal.example/v1/chat/completions"

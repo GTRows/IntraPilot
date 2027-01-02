@@ -114,12 +114,21 @@ object HttpClientProvider {
     internal fun cancelledDuringSessionShutdown(error: Exception): Boolean {
         if (error !is java.nio.channels.CancelledKeyException) return false
         val frames = error.stackTrace
-        val enqueue = frames.indexOfFirst {
-            it.className == "org.apache.hc.core5.reactor.IOSessionImpl" && it.methodName == "setEvent"
+        val reactor = "org.apache.hc.core5.reactor."
+        val shutdown = frames.indexOfFirst {
+            it.className == reactor + "SingleCoreIOReactor" && it.methodName == "initiateSessionShutdown"
         }
-        return enqueue >= 0 && frames.drop(enqueue + 1).any {
-            it.className == "org.apache.hc.core5.reactor.SingleCoreIOReactor" &&
-                it.methodName == "initiateSessionShutdown"
+        if (shutdown < 1) return false
+        val path = frames.take(shutdown)
+        fun StackTraceElement.matches(type: String, method: String) =
+            className == reactor + type && methodName == method
+        val session = path.indexOfFirst { it.matches("IOSessionImpl", "setEvent") }
+        if (session >= 0) return path.drop(session + 1).any { it.matches("IOSessionImpl", "enqueue") }
+        val ssl = "ssl.SSLIOSession"
+        return path.windowed(5).any { chain ->
+            chain[0].matches("IOSessionImpl", "getEventMask") &&
+                chain[1].matches(ssl, "updateEventMask") && chain[2].matches(ssl, "setEvent") &&
+                chain[3].matches(ssl, "enqueue") && chain[4].matches("InternalDataChannel", "enqueue")
         }
     }
 
