@@ -1,6 +1,6 @@
 # Project status
 
-## Development after 0.13.0
+## 0.13.1 validation
 
 Local changes d177c642 and 2430afcd address misleading research and file completion reports. The topic tool previously collapsed several exceptions into a single partial result. Listing metadata did not distinguish attempted bodies from unread children. The card renderer treated a completed tool invocation as successful even for typed edit and write errors. An existing immediate content check did not provide per-file evidence at the end of the run. None of these observations establishes what happened on a particular deployment.
 
@@ -10,7 +10,7 @@ Synthetic acceptance used the 0.13.0 offline validation package with locally com
 - An Agent fixture proposed eight edits. Two saved, six missed their targets and a synthetic claim of complete success did not reach the final answer. A separate test checked a fresh correction and an external change after save. Other checks cover partial multi-file selection, unchanged writes, rejected operations, rollback, malformed arguments and helper continuation.
 - Source coverage describes the current scan. It does not certify model understanding or delivery of every section. Save verification reflects a point in time. It cannot protect against later changes by an external process.
 
-No deployed service, workstation VDI, live model or confidential data was used. This validation does not include a clean distribution build, Plugin Verifier on a new archive or production acceptance. No release was requested for these changes.
+No deployed service, workstation VDI, live model or confidential data was used. This validation does not include a clean distribution build, Plugin Verifier on a new archive or production acceptance. The 0.13.1 packaging checks are recorded separately below.
 
 ## 0.13.0
 

@@ -1,6 +1,6 @@
 # Confluence research
 
-These instructions cover 0.13.0. The 0.12.0 preview supports bulk roots and resume without the new mode selector or interactive topic handles. The 0.11.0 GitHub preview accepts eight links and requires manual resubmission. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
+These instructions cover 0.13.0 and 0.13.1. The 0.12.0 preview supports bulk roots and resume without the new mode selector or interactive topic handles. The 0.11.0 GitHub preview accepts eight links and requires manual resubmission. The 0.10.0 GitHub preview requires managed grants and uses a separate Research settings page. The published 0.9.0 preview still requires one space and explicit approval for every page. Use only an approved deployment, a trusted project and synthetic fixtures for acceptance.
 
 ## Configure once
 
@@ -9,7 +9,7 @@ These instructions cover 0.13.0. The 0.12.0 preview supports bulk roots and resu
 3. Stay on the **Confluence** tab. Apply and confirm the destination, spaces and features for this project. Enable the project index to resume long walks across regular sessions. Leave references, files, vision, review and background work off for a page-only scan. Changing the binding, policy or features requires fresh confirmation. Disable and re-enable research to bind a changed policy.
 4. Keep Agent link and search permissions on Ask for interactive operation. Trust, model selection, project rules and service permissions remain mandatory. Unattended operations require separate authorization.
 
-## Reading a coverage report (development)
+## Reading a coverage report (0.13.1)
 
 The link scan and the topic tool have separate scopes. Do not add their counts. Each report describes source reads during that scan. Model delivery and indexed continuation have their own receipts.
 

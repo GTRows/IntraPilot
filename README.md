@@ -4,9 +4,9 @@
 
 IntraPilot is a free, open-source coding assistant for IntelliJ IDEA. It uses an OpenAI-compatible Chat Completions server hosted and approved by your organization.
 
-## Development changes after 0.13.0
+## 0.13.1
 
-- [Confluence coverage](docs/CONFLUENCE.md#reading-a-coverage-report-development) separates search hits, verified child listings, body reads, explicit refusals and unknown outcomes. An issue with one sampled page does not establish the status of the rest of the branch.
+- [Confluence coverage](docs/CONFLUENCE.md#reading-a-coverage-report-0131) separates search hits, verified child listings, body reads, explicit refusals and unknown outcomes. An issue with one sampled page does not establish the status of the rest of the branch.
 - Build rechecks saved content and reports unresolved targets. A preview, an unchanged file or a rejected change cannot count as a verified save. After a conflict, inspect the current file and review a fresh edit. A later verified correction replaces the earlier failure for that target.
 
 ## 0.13.0
