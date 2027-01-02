@@ -2,6 +2,8 @@
 
 ## 0.13.0 development
 
+The [release verification laboratory](security/RUNTIME_ACCEPTANCE.md) ran the same 0.13.0 overlay in two restricted Linux containers. All 140 selected tests passed offline. The isolated HTTPS test passed against synthetic review and model endpoints. Both runs recorded JNA library discovery through ldconfig. The offline run recorded no JVM socket reads or writes. A separate offline Plugin Verifier run reproduced the five compatibility results. The author identity challenge passed. No release was signed or published. Independent deployment and gateway evidence, actual internal Bitbucket acceptance, source-boundary review and full release review are still outstanding.
+
 The [research guide](CONFLUENCE.md) describes project modes, per-task search and page decisions, budgets, fresh retrieval, indexed tree continuation and limits. Topic handles are temporary. A search result is not a body read. A topic task is not an exhaustive scan. The feature does not grant write access or automatically create knowledge files.
 
 The offline validation overlay of 6acb434c passed 781 selected tests on macOS and 781 on headless Windows. After independent review, ae11adbd corrected the per-root count of shared pages across slices. The final package passed all 781 selected tests on macOS. All 77 Windows integration tests and seven targeted Agent tests rerun on that package passed. Only classes compiled from WikiBatch.kt differed between the two overlays. The selected tests include 18 roots with 180 children and 180 grandchildren, an Agent turn with 198 pages, 50 roots, later results and sections, unrelated parents, cyclic paths, denied ancestors, stale versions, interruption and overlapping long bodies.
