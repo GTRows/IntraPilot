@@ -72,4 +72,4 @@ python scripts/verify-idea-matrix.py $archive --sha256 $digest --verifier $cli -
 python scripts/check-native-apis.py $archive --sha256 $digest --ides @homes
 ```
 
-Run the last command with a JDK 21 compiler on PATH. It exercises the packaged terminal resolver and offset arithmetic, and project and global synthetic database sources on Ultimate. It does not open an IDE window, connect to a database or start a terminal session. Verify the signed archive separately before distribution.
+Run the last command with a JDK 21 compiler on PATH. It exercises the packaged terminal resolver, offset arithmetic, synthetic selection and output ranges, and project and global synthetic database sources on Ultimate. It does not open an IDE window, connect to a database or start a terminal session. Verify the signed archive separately before distribution.

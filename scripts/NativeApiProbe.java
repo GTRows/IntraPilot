@@ -19,6 +19,33 @@ public final class NativeApiProbe {
             if (!Long.valueOf(12L).equals(api.getMethod("position", Object.class).invoke(bridge, start))) {
                 throw new AssertionError("Offset conversion");
             }
+            var viewType = Class.forName("com.intellij.terminal.frontend.view.TerminalView");
+            var selectionType = Class.forName("com.intellij.terminal.frontend.view.TerminalTextSelection");
+            var modelType = Class.forName("com.intellij.terminal.frontend.view.TerminalTextSelectionModel");
+            var count = new java.util.concurrent.atomic.AtomicInteger();
+            var model = Proxy.newProxyInstance(loader, new Class<?>[]{modelType}, (proxy, method, arguments) -> {
+                if (!method.getName().equals("updateSelection")) throw new AssertionError(method);
+                var from = selectionType.getMethod("getStartOffset").invoke(arguments[0]);
+                var to = selectionType.getMethod("getEndOffset").invoke(arguments[0]);
+                if (!start.equals(from) || !end.equals(to)) throw new AssertionError("Changed selection");
+                count.incrementAndGet();
+                return null;
+            });
+            var view = Proxy.newProxyInstance(loader, new Class<?>[]{viewType}, (proxy, method, arguments) -> {
+                if (method.getName().equals("getTextSelectionModel")) return model;
+                throw new AssertionError(method);
+            });
+            api.getMethod("select", Object.class, Object.class, Object.class).invoke(bridge, view, start, end);
+            if (count.get() != 1) throw new AssertionError("Incorrect update count");
+            var outputType = Class.forName("org.jetbrains.plugins.terminal.view.TerminalOutputModel");
+            var output = Proxy.newProxyInstance(loader, new Class<?>[]{outputType}, (proxy, method, arguments) -> {
+                if (method.getName().equals("getText") && start.equals(arguments[0]) && end.equals(arguments[1])) {
+                    return "synthetic";
+                }
+                throw new AssertionError(method);
+            });
+            if (!"synthetic".equals(api.getMethod("text", Object.class, Object.class, Object.class)
+                    .invoke(bridge, output, start, end))) throw new AssertionError("Expected synthetic output");
         }
         if (build.startsWith("IU-")) {
             var source = Class.forName("com.intellij.database.model.RawDataSource");
