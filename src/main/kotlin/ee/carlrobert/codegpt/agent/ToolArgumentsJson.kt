@@ -219,6 +219,12 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
         return Message.Tool.Call(response.id, response.tool, args, response.metaInfo)
     }
     val normalized = when (response.tool) {
+        EditTool.NAME, MultiEditTool.NAME -> runCatching {
+            val root = lookupParser.readTree(response.content)
+            val text = if (root.isTextual) root.textValue() else response.content
+            require(lookupParser.readTree(text).isObject)
+            normalizeToolArgumentsJson(text)
+        }.getOrNull()
         ReadTool.NAME -> normalizedLookup(response.content, search = false)
         IntelliJSearchTool.NAME -> normalizedLookup(response.content, search = true)
         else -> normalizeToolArgumentsJson(response.content)
@@ -227,12 +233,20 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
         val decoded = ToolSpecs.decodeArgsOrNull(response.tool, it)
         when (decoded) {
             null -> false
-            is EditTool.Args -> validEdit(it, decoded)
+            is EditTool.Args -> validEdit(it, decoded) && runCatching {
+                kotlinx.serialization.json.Json.decodeFromString(EditTool.Args.serializer(), it) == decoded
+            }.getOrDefault(false)
             is EditSymbolTool.Args -> runCatching {
                 kotlinx.serialization.json.Json.decodeFromString(EditSymbolTool.Args.serializer(), it) == decoded
             }.getOrDefault(false)
             is MultiEditTool.Args -> runCatching {
-                kotlinx.serialization.json.Json.decodeFromString(MultiEditTool.Args.serializer(), it) == decoded
+                val changes = decoded.edits
+                val targets = changes.map { edit -> edit.filePath ?: decoded.filePath }.toSet()
+                kotlinx.serialization.json.Json.decodeFromString(MultiEditTool.Args.serializer(), it) == decoded &&
+                    decoded.shortDescription.isNotBlank() && decoded.filePath in targets &&
+                    targets.size <= 5 && targets.none(String::isBlank) && changes.size in 2..20 &&
+                    changes.all { edit -> edit.oldString.isNotEmpty() && edit.oldString != edit.newString } &&
+                    changes.distinctBy { edit -> (edit.filePath ?: decoded.filePath) to edit.oldString }.size == changes.size
             }.getOrDefault(false)
             is IntelliJSearchTool.Args -> decoded.validationError() == null
             else -> true
@@ -259,9 +273,12 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(
             else -> return@map null
         }
         saves?.invalid(call.tool)
+        val diagnostic = if (call.tool in setOf("Edit", "MultiEdit"))
+            "$reason NOT_EXECUTED. Read the current target and submit fresh valid arguments only if still needed. Never replay a declined change."
+        else reason
         val empty = JSONObject(emptyMap())
-        ReceivedToolResult(call.id, call.tool, empty, call.tool, reason,
-            ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", reason, "")), empty)
+        ReceivedToolResult(call.id, call.tool, empty, call.tool, diagnostic,
+            ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", diagnostic, "")), empty)
     }
     val valid = prepared.filterIndexed { index, _ -> errors[index] == null }
     val executed = (readers ?: ReaderBatch(1) { null }).dispatch(valid) { batch ->

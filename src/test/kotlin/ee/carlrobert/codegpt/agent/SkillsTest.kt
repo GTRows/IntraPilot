@@ -1569,7 +1569,7 @@ class SkillsTest : BasePlatformTestCase() {
                 else -> error("Unexpected retry")
             }
         }
-        assertThat(output).startsWith("Incomplete:").contains("UNVERIFIED <invalid Edit arguments>")
+        assertThat(output).startsWith("Incomplete:").contains("NOT_EXECUTED Edit invalid arguments")
             .doesNotContain("PRIVATE_VALUE", "Entry.java")
         assertEquals("before", File(requireNotNull(project.basePath), "Entry.java").readText())
     }

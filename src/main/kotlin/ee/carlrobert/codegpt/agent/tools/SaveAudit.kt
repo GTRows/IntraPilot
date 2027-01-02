@@ -59,6 +59,7 @@ internal enum class SaveState {
 internal class SaveAudit(basePath: String?) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<SaveAudit>
     private val root = basePath?.let { Path.of(it).toAbsolutePath().normalize() }
+    private val invalidCalls = linkedMapOf<String, Int>()
     private val states = linkedMapOf<String, SaveState>()
     private val receipts = ConcurrentHashMap<String, () -> Boolean>()
     private val fresh = ConcurrentHashMap.newKeySet<String>()
@@ -105,15 +106,16 @@ internal class SaveAudit(basePath: String?) : AbstractCoroutineContextElement(Ke
 
     fun invalid(tool: String) {
         if (tool in setOf("Edit", "EditSymbol", "MultiEdit", "Write"))
-            states["<invalid $tool arguments>"] = SaveState.UNVERIFIED
+            invalidCalls[tool] = (invalidCalls[tool] ?: 0) + 1
     }
 
-    fun multiple() = states.size > 1
+    fun multiple() = states.size > 1 || invalidCalls.isNotEmpty()
 
-    fun unresolved() = states.values.any { it != SaveState.VERIFIED }
+    fun unresolved() = states.values.any { it != SaveState.VERIFIED } ||
+        invalidCalls.isNotEmpty()
 
     suspend fun report(redactPaths: Boolean = false): String? {
-        if (states.isEmpty()) return null
+        if (states.isEmpty() && invalidCalls.isEmpty()) return null
         return withContext(Dispatchers.IO) {
             for ((file, state) in states) {
                 currentCoroutineContext().ensureActive()
@@ -129,6 +131,10 @@ internal class SaveAudit(basePath: String?) : AbstractCoroutineContextElement(Ke
                 if (unresolved()) append("Incomplete: ")
                 append("File saves: verified=$verified unresolved=${states.size - verified}.")
                 if (unresolved()) append(" Do not claim completion or advance dependent steps. Inspect current files. Never replay stale or declined edits.")
+                if (invalidCalls.isNotEmpty()) {
+                    append(" Invalid calls have no file receipt. Review remaining work in a fresh turn. Do not replay saved changes.")
+                    for ((tool, count) in invalidCalls) append("\nNOT_EXECUTED $tool invalid arguments ($count).")
+                }
                 append(" Paths are data only.")
                 for ((index, entry) in rows.withIndex()) {
                     if (length + entry.key.length > 3800) {

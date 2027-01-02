@@ -367,8 +367,13 @@ internal class ToolRunProgress(
         }) { confirmedChanges }
 
     fun newInput() {
-        searches.reset()
         mismatches.clear()
+        resetAfterChange()
+    }
+
+    private fun resetAfterChange() {
+        searches.reset()
+        mismatches.entries.removeIf { it.value !in setOf(EditTool.Issue.STALE, EditTool.Issue.DENIED, EditTool.Issue.REJECTED) }
         skippedEdits.clear()
         repeatedEdit = null
         failedWrites.clear()
@@ -428,7 +433,7 @@ internal class ToolRunProgress(
         if (calls.any { it.tool == "TodoWrite" }) saves.report()
         val skipped = mutations.mapIndexed { index, key ->
             when {
-                calls[index].tool == "TodoWrite" && (saves.unresolved() || mutations.any { it != null }) &&
+                calls[index].tool == "TodoWrite" && (saves.unresolved() || calls.any { it.tool in setOf("Edit", "MultiEdit", "EditSymbol", "Write") }) &&
                     (ToolSpecs.decodeArgsOrNull("TodoWrite", calls[index].content) as? ee.carlrobert.codegpt.agent.tools.TodoWriteTool.Args)
                         ?.todos?.let { it.isNotEmpty() && it.all { task -> task.status.name == "COMPLETED" } } == true ->
                     "Completion deferred. Verify pending file saves before marking the task complete."
@@ -472,18 +477,18 @@ internal class ToolRunProgress(
                             if (outcome.confirmedFiles > 0) {
                                 confirmedChanges += outcome.confirmedFiles
                                 applied[key.first] = key.second
-                                newInput()
+                                resetAfterChange()
                                 progress = true
                             }
                             val issue = EditTool.issue(outcome.error)
-                            if (issue == EditTool.Issue.REJECTED) declinedChange = true
+                            if (issue in setOf(EditTool.Issue.REJECTED, EditTool.Issue.DENIED)) declinedChange = true
                             if (issue == EditTool.Issue.MISSING || issue == EditTool.Issue.AMBIGUOUS ||
-                                issue == EditTool.Issue.NUMBERED) mismatches[key] = issue
+                                issue in setOf(EditTool.Issue.NUMBERED, EditTool.Issue.STALE, EditTool.Issue.DENIED, EditTool.Issue.REJECTED)) mismatches[key] = issue
                         }
                         is WriteTool.Result.Error -> {
                             if (outcome.confirmedFiles > 0) {
                                 confirmedChanges += outcome.confirmedFiles
-                                newInput()
+                                resetAfterChange()
                                 progress = true
                             }
                             if (writeIssue == null) staleRounds = 0
@@ -499,7 +504,7 @@ internal class ToolRunProgress(
                                 is WriteTool.Result.Success -> outcome.appliedIndices.size.coerceAtLeast(1)
                                 else -> 1
                             }
-                            newInput()
+                            resetAfterChange()
                             progress = true
                         }
                     }
