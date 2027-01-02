@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.4] - 2027-01-02
+
+- Use the database scope API available in the IDE and reject application-wide data sources. Check the legacy global flag only on builds without the newer scope method.
+- Require a complete public block API before inspecting the selected terminal. Older IDEs can still run approved commands.
+- Require Plugin Verifier verdicts for the exact five Marketplace Ultimate builds and both minimum editions. Probe the packaged adapters on the matching IDE runtimes.
+
 ## [0.13.3] - 2027-01-02
 
 - Distribute the signed offline build under the 0.13.3 exception. See [compatibility and outstanding checks](docs/STATUS.md#0133-distribution).

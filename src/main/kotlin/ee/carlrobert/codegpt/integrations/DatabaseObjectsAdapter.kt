@@ -1,10 +1,27 @@
 package ee.carlrobert.codegpt.integrations
 
+import com.intellij.database.model.RawDataSource
 import com.intellij.database.psi.DbPsiFacade
 import com.intellij.database.util.DasUtil
 import com.intellij.database.view.DatabaseView
 import com.intellij.openapi.project.Project
 import ee.carlrobert.codegpt.agent.context.contextDigest
+
+private val storageScope = try {
+    RawDataSource::class.java.getMethod("getStorageScope")
+} catch (_: NoSuchMethodException) {
+    RawDataSource::class.java.getMethod("isGlobal")
+}
+
+internal fun projectSource(source: RawDataSource): Boolean {
+    return try {
+        val scope = storageScope.invoke(source)
+        if (storageScope.name == "isGlobal") scope == false
+        else (scope as? Enum<*>)?.name == "DSSS_PROJECT"
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+        throw e.targetException
+    }
+}
 
 internal class DatabaseObjectsAdapter(private val project: Project) : NativeDatabase {
     override fun inspect(action: String, name: String): NativePreview? {
@@ -14,7 +31,7 @@ internal class DatabaseObjectsAdapter(private val project: Project) : NativeData
         var scanned = 0
         val sources = DbPsiFacade.getInstance(project).dataSources
         for (source in sources.take(24)) {
-            if (!source.isValid || source.delegateDataSource.storageScope != com.intellij.database.dataSource.DataSourceStorageScope.DSSS_PROJECT) continue
+            if (!source.isValid || !projectSource(source.delegateDataSource)) continue
             for (table in DasUtil.getTables(source)) {
                 if (++scanned > 4096 || rows.size >= 32) break
                 val label = listOfNotNull(DasUtil.getCatalog(table), DasUtil.getSchema(table), table.name).filter { it.isNotEmpty() }.joinToString(".")

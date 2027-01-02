@@ -61,3 +61,15 @@ byte-identical. Synthetic callback checks verified nonblocking automatic
 compaction, rejection of missing manual checkpoints, routing of unapproved
 restores to project documents, and the Windows launcher. These are offline
 callback checks, not native Codex event acceptance.
+
+## Marketplace compatibility regression checks
+
+Use a reviewed archive and seven different installations with their bundled runtimes. Pass each IDE home containing build.txt, lib and plugins. The exact builds for this release are in scripts/verify_idea_targets.py. Update those pins and fixtures together when the Marketplace matrix moves. A branch number alone does not identify an edition or patch.
+
+```powershell
+python -m unittest discover -s scripts -p "test_*.py"
+python scripts/verify-idea-matrix.py $archive --sha256 $digest --verifier $cli --ides @homes --out $freshReportDir
+python scripts/check-native-apis.py $archive --sha256 $digest --ides @homes
+```
+
+Run the last command with a JDK 21 compiler on PATH. It exercises the packaged terminal resolver and offset arithmetic, and project and global synthetic database sources on Ultimate. It does not open an IDE window, connect to a database or start a terminal session. Verify the signed archive separately before distribution.
