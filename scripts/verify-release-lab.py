@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
+from verify_idea_targets import validate
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 ID = "io.github.gtrows.intrapilot"
@@ -64,6 +66,7 @@ def verify_archive(directory, expected):
         checks[ide] = result
     require("IC-252.27397.103" in checks and {x[3:6] for x in checks} == {"252","253","261","262","263"}
             and (directory / "packed2/verifier.exit").read_text().strip() == "0", "Missing verifier line")
+    validate(checks)
     return archive, checks
 
 
