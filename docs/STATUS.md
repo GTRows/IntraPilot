@@ -1,5 +1,16 @@
 # Project status
 
+## 0.13.2 validation candidate
+
+The offline candidate uses the 0.13.1 validation base and runtime revision d02fa098. Revision 40314daf separates test fixture paths after two tests reused a sample path and triggered IntelliJ memory/disk conflict detection. No runtime classes changed in that follow-up. The local preflight matched 34 inputs, 424 compiled classes and the packaged descriptor. ZIP SHA-256 `95666d1ed48c2a2f87365b6c2f27b8a94c07ab258b19164ed7f7760bc49b6b99`. The Java 21 header check covered 17,363 classes in 165 JARs.
+
+- The previous scan aborted on a blank or oversized note and discarded the delivery object. Topic results could then obscure tree progress. The new synthetic Agent case processes 18 roots with 10 children each, leaves one affected root pending and retrieves the first, middle and final sections. Additional cases cover a changed revision, split recovery, cancellation between roots, rejected handles and independent file verification. The actual cause of any particular unavailable model note or submitted link discrepancy remains unknown.
+- The shutdown filter now recognizes a specific SSL event mask chain. This test does not establish a relationship between session shutdown and interrupted research. Invalid edit calls are tracked separately from file receipts. Three verified edits and one malformed call report three verified targets, zero unresolved file targets and one unexecuted call. The task remains incomplete.
+- Selected IntelliJ platform checks passed on macOS (796) and headless Windows (234). An additional offscreen Swing fixture on macOS checked partial research, failed edit and successful edit cards. No real model, employer content or live corporate service was involved.
+- Plugin Verifier reported Compatible on IC-252.27397.103, IU-253.33813.120, IU-261.27258.136, IU-262.13037.15 and IU-263.9005.84. Experimental API usages remain (25, 25, 93, 91 and 91). The network-disabled lab passed 149 checks and isolated HTTPS passed one. The author key pair check passed. These checks do not prove independent egress containment.
+
+Release lab exit 2 (HOLD). Both safeguards remain active. No signing, upload, push or tag for 0.13.2. A clean Gradle build and source-boundary review, complete sandbox and license review, approved internal Bitbucket acceptance, independent host and subprocess controls, and gateway-side forwarding verification remain outstanding under [SECURITY.md](../SECURITY.md). No earlier exception transfers. See [recovery steps](CONFLUENCE.md#recover-a-scan-after-an-upgrade).
+
 ## 0.13.1 validation
 
 Local changes d177c642 and 2430afcd address misleading research and file completion reports. The topic tool previously collapsed several exceptions into a single partial result. Listing metadata did not distinguish attempted bodies from unread children. The card renderer treated a completed tool invocation as successful even for typed edit and write errors. An existing immediate content check did not provide per-file evidence at the end of the run. None of these observations establishes what happened on a particular deployment.
