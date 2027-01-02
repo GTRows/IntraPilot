@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.3] - Candidate
+## [0.13.3] - 2027-01-02
+
+- Distribute the signed offline build under the 0.13.3 exception. See [compatibility and outstanding checks](docs/STATUS.md#0133-distribution).
 
 - Process Confluence notes independently. Keep long answers as numbered, source-linked parts and expose bounded previews and outstanding ranges to Agent.
 - Automatically advance through batches and retry eligible gaps during an approved task. Reuse compatible numeric checkpoints from 0.13.2 and reject obsolete evidence. Keep file permissions and confirmed saves separate.
