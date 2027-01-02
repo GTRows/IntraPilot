@@ -72,6 +72,7 @@ class WriteTool(
     companion object {
         const val NAME = "Write"
         internal const val UNTRUSTED = "Project trust is required to change files. Do not retry automatically."
+        internal const val NO_CHANGE = "No change. The requested content is already present. No save performed."
         internal const val NOT_APPROVED = "Write was not approved. Do not retry without user direction."
 
         internal fun failure(error: Exception): String {
@@ -86,6 +87,7 @@ class WriteTool(
                 error is java.nio.file.NotDirectoryException || (error as? java.nio.file.FileSystemException)?.reason == "Not a directory" ||
                     message in setOf("Unsupported project path", "A parent is not a local directory") ->
                     "A parent is not a directory. Choose a different project path."
+                message == NO_CHANGE -> NO_CHANGE
                 message == UNTRUSTED -> UNTRUSTED
                 message == "Build run changed" -> "Build run changed. Review the remaining files in a new turn."
                 message == "Write denied" -> "Project permissions deny this write. Do not retry."
@@ -235,7 +237,9 @@ class WriteTool(
         require(!project.service<ProxyAISettingsService>().isPathIgnored(args.filePath)) { "File is ignored" }
         require(args.content.isNotEmpty()) { "Content field is required and cannot be empty" }
         checkTarget(access.resolveWriteTarget(args.filePath))
-        access.capture(project, args.filePath, args, true) { args.content }
+        access.capture(project, args.filePath, args, true) { args.content }.also {
+            require(!it.disk.exists || it.before != it.after) { NO_CHANGE }
+        }
     }
 
     internal suspend fun executeApproved(args: Args, mutation: ProjectFileAccess.Mutation): Result {
@@ -270,7 +274,7 @@ class WriteTool(
                         project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     }
                 }
-                access.confirmSaved(mutation)
+                access.confirmSaved(mutation, ::checkTarget)
             } else {
                 withContext(Dispatchers.IO) {
                     checkTarget(mutation.path)
@@ -282,7 +286,7 @@ class WriteTool(
                     }
                     project.service<RollbackService>().recordAppliedMutation(trackingId, access, mutation)
                     LocalFileSystem.getInstance().refreshAndFindFileByNioFile(mutation.path)
-                    access.confirmSaved(mutation)
+                    access.confirmSaved(mutation, ::checkTarget)
                 }
             }
             Result.Success(mutation.path.toString(), bytes,

@@ -19,6 +19,7 @@ interface AgentEvents {
     fun onThinkingReceived(text: String) {}
     fun onThinkingDelta(text: String) {}
     fun onAgentCompleted(agentId: String) {}
+    fun onAgentIncomplete(agentId: String) = onAgentCompleted(agentId)
     fun onPlanReady(messageId: UUID, answer: String) {}
     fun onToolStarting(id: String, toolName: String, args: Any?) {}
     fun onToolCompleted(id: String?, toolName: String, result: Any?) {}

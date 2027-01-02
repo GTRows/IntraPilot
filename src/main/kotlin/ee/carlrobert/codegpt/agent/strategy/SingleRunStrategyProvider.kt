@@ -684,9 +684,12 @@ internal class SingleRunStrategyProvider(
                                 clarificationAttempts, progress.searches, finalOnly = stop, wikiReader = linkReader
                             )
                         }
-                        appendPrompt { message(stop) }
-                        if (stream) events.onTextReceived("\n\n" + stop.content)
-                        return@writeSession listOf(stop)
+                        val status = listOfNotNull(stop.content, progress.searches.saves.report(redactPaths = true),
+                            linkReader?.coverage()).joinToString("\n\n")
+                        val stopped = Message.Assistant(status, ai.koog.prompt.message.ResponseMetaInfo.Empty)
+                        appendPrompt { message(stopped) }
+                        if (stream) events.onTextReceived("\n\n" + status)
+                        return@writeSession listOf(stopped)
                     }
 
                     val messages = prompt.messages
@@ -734,6 +737,7 @@ internal class SingleRunStrategyProvider(
                         val args = ToolSpecs.decodeArgsOrNull(EditTool.NAME, proposed.content) as? EditTool.Args
                         val instruction = (agentInput as? MessageWithContext)?.text.orEmpty()
                         if (args != null && outcome is EditTool.Result.Success && outcome.replacementsMade == 1 &&
+                            progress.searches.saves.report() != null && !progress.searches.saves.unresolved() &&
                             !Regex("""\b(?:explain|why|describe|summarize|review|show|diff|compare|a\u00e7\u0131kla)\b""",
                                 RegexOption.IGNORE_CASE).containsMatchIn(instruction)) {
                             val done = Message.Assistant("Updated " + args.filePath + ". One replacement confirmed. Tests not run.",
@@ -835,7 +839,7 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
             return responses
         }
         val streamFrames = mutableListOf<StreamFrame>()
-        val direct = answerOnly || recovery != null || editing
+        val direct = answerOnly || recovery != null || editing || bufferText
         val frames = if (direct) executor.executeStreaming(prompt, model, available) else requestLLMStreaming()
         // Direct executor streams skip the graph's onLLMStreamingFrameReceived callback.
         val text = if (direct && !bufferText) ee.carlrobert.codegpt.util.ReasoningFrameTextAdapter() else null
@@ -918,15 +922,17 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     }
     val original = prompt
     val goal = events.currentTaskGoal()
+    val saves = searches.saves
+    val snapshot = saves.report()
     val wikiEvidence = wikiReader?.takeEvidence()
-    val messages = if (wikiEvidence != null) original.messages + Message.User(
-        wikiEvidence, ai.koog.prompt.message.RequestMetaInfo.Empty
-    ) else if (image == null) original.messages else original.messages.toMutableList().apply {
+    val messages = if (image == null || wikiEvidence != null) original.messages else original.messages.toMutableList().apply {
         require(model.supports(ai.koog.prompt.llm.LLMCapability.Vision.Image)) { "Image input is disabled for this model." }
         val current = removeLast() as Message.User
         add(Message.User(ee.carlrobert.codegpt.ui.textarea.ComposerImage.parts(current.content, image), current.metaInfo))
     }
-    val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(messages, goal)
+    val facts = listOfNotNull(snapshot, wikiReader?.coverage(), wikiEvidence).joinToString("\n")
+    val goalMessages = ee.carlrobert.codegpt.agent.withTaskGoal(if (facts.isBlank()) messages else
+        messages + Message.User(facts, ai.koog.prompt.message.RequestMetaInfo.Empty), goal)
     val guidance = listOfNotNull(events.projectGuidance(), localContext).takeIf { it.isNotEmpty() }?.joinToString("\n")
     val turn = currentCoroutineContext()[TurnEvidence]
     val reviewing = turn?.active() == true
@@ -970,7 +976,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     if (pinned) rewritePrompt { original.copy(messages = outgoing) }
     val modelResponses = try {
         discardPrematureAgentExit(requestResponses(stream, executor, config, events,
-            answerOnly || contextOnly, recovery, lines != null || focused, focused)).map(::prepareToolCall)
+            answerOnly || contextOnly, recovery, lines != null || focused || snapshot != null, focused)).map(::prepareToolCall)
     } finally {
         if (pinned) rewritePrompt { original }
     }
@@ -1016,9 +1022,19 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         listOf(finalOnly)
     } else searches.select(limitAgentClarifications(modelResponses, clarificationAttempts))
     val exitResponse = resolveAgentExit(limited)
-    val response = exitResponse?.let(::listOf) ?: limited
+    val candidate = exitResponse?.let(::listOf) ?: limited
+    val terminal = candidate.none { it is Message.Tool.Call }
+    val report = if (terminal) saves.report() else null
+    val coverage = if (terminal) wikiReader?.coverage() else null
+    val footer = listOfNotNull(report?.takeIf { saves.unresolved() || saves.multiple() }, coverage).joinToString("\n\n")
+    val response = if (footer.isBlank()) candidate else {
+        val summary = if (saves.unresolved()) footer else listOf(assistantText(candidate), footer)
+            .filter { it.isNotBlank() }.joinToString("\n\n")
+        listOf(Message.Assistant(summary, ai.koog.prompt.message.ResponseMetaInfo.Empty))
+    }
     if (turn != null && response.none { it is Message.Tool.Call }) {
         turn.finish(when {
+            saves.unresolved() -> TerminalOutcome.INCOMPLETE
             lines != null -> if (lines.verified(assistantText(response))) TerminalOutcome.ANSWER else TerminalOutcome.INCOMPLETE
             finalOnly != null || recovery?.finalLookup == true || limited !== modelResponses -> TerminalOutcome.INCOMPLETE
             exitResponse != null -> TerminalOutcome.EXIT
@@ -1027,8 +1043,10 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         })
     }
     appendableResponses(response, model.provider).forEach { appendPrompt { message(it) } }
-    if (stream && (lines != null || focused && response.none { it is Message.Tool.Call })) {
+    if (stream && (snapshot != null || lines != null || focused && response.none { it is Message.Tool.Call })) {
         events.onTextReceived(assistantText(response))
+    } else if (stream && footer.isNotEmpty() && exitResponse == null && limited === modelResponses) {
+        events.onTextReceived("\n\n" + footer)
     } else if (stream && (exitResponse != null || limited !== modelResponses)) {
         val streamedText = assistantText(modelResponses)
         val finalText = assistantText(response)
@@ -1073,6 +1091,7 @@ internal class ParentSearchProgress(
     private val permitFollow: (String) -> Boolean = { false },
     private val confirmedChanges: () -> Int = { 0 }
 ) {
+    val saves = ee.carlrobert.codegpt.agent.tools.SaveAudit(basePath)
     private var generation: Any? = null
 
     private fun refresh(): Boolean {

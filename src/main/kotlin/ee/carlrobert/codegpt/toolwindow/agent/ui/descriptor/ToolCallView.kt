@@ -47,7 +47,9 @@ class ToolCallView(
     }
 
     fun complete(success: Boolean, result: Any?) {
+        val save = ee.carlrobert.codegpt.agent.tools.SaveState.of(result)
         val completed = success && result !is ReadTool.Result.Error &&
+            (save == null || save == ee.carlrobert.codegpt.agent.tools.SaveState.VERIFIED) &&
             (result !is IntelliJSearchTool.Result || result.status == IntelliJSearchTool.Status.COMPLETE)
         headerPanel.updateCompletionStatus(completed, result)
         when (result) {

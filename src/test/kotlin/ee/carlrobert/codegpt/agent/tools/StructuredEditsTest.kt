@@ -240,7 +240,13 @@ class StructuredEditsTest : BasePlatformTestCase() {
         val run = ledger.startSession(session)
         val args = batch().copy(edits = batch().edits + MultiEditTool.Change("old", "new", "$session/other.txt"))
         val tool = MultiEditTool(editor { error("Not a single file") }) { setOf(1) }
-        val result = background { tool.execute(args) } as EditTool.Result.Success
+        val audit = SaveAudit(project.basePath)
+        val result = background { withContext(audit) { tool.execute(args) } } as EditTool.Result.Success
+        audit.record(args, result)
+        assertEquals(SaveState.PARTIAL, SaveState.of(result, args))
+        val report = background { audit.report() }!!
+        assertTrue(report, report.contains("verified=1 unresolved=1"))
+        assertTrue(report, report.contains("DECLINED") && report.contains("VERIFIED"))
         assertEquals(listOf(1), result.appliedIndices)
         assertEquals(original, Files.readString(path))
         assertEquals("new", Files.readString(other))
@@ -252,6 +258,59 @@ class StructuredEditsTest : BasePlatformTestCase() {
         assertEquals(1, ledger.getRunDiffs(run).size)
         background { ledger.rollbackRun(run) }
         assertEquals("old", Files.readString(other))
+    }
+
+    fun testEightEditsWithSixMismatchesAndOneFreshCorrection() {
+        file()
+        project.service<RollbackService>().startSession(session)
+        val audit = SaveAudit(project.basePath)
+        val tool = editor { true }
+        fun apply(n: Int, old: String): EditTool.Result {
+            val args = EditTool.Args("$session/$n.txt", old, "after", "Update")
+            val result = background { withContext(audit) { tool.execute(args) } }
+            audit.record(args, result)
+            return result
+        }
+        for (n in 1..8) {
+            val target = extra("$n.txt", "before")
+            val result = apply(n, if (n <= 2) "before" else "missing")
+            assertEquals(if (n <= 2) "after" else "before", Files.readString(target))
+            assertEquals(if (n <= 2) SaveState.VERIFIED else SaveState.TEXT_NOT_FOUND, SaveState.of(result))
+        }
+        val summary = background { audit.report() }!!
+        assertTrue(summary, summary.startsWith("Incomplete: File saves: verified=2 unresolved=6"))
+        assertEquals(6, summary.lines().count { it.startsWith("TEXT_NOT_FOUND ") })
+        assertTrue(apply(3,"before") is EditTool.Result.Success)
+        assertTrue(background { audit.report() }!!.contains("verified=3 unresolved=5"))
+        Files.writeString(Path.of(project.basePath!!, session, "1.txt"), "user revision")
+        val changed = background { audit.report() }!!
+        assertTrue(changed, changed.contains("verified=2 unresolved=6"))
+        assertTrue(changed, changed.contains("UNVERIFIED $session/1.txt"))
+    }
+
+    fun testToolCardErrorsAndRejectionDoNotComplete() {
+        file()
+        project.service<RollbackService>().startSession(session)
+        val args = EditTool.Args(relative, "int run()", "int start()", "Update")
+        val denied = background { editor { false }.execute(args) }
+        assertEquals(SaveState.DECLINED, SaveState.of(denied))
+        val stale = EditTool.Result.Error(relative, EditTool.Issue.STALE.hint)
+        assertEquals(SaveState.CONFLICT, SaveState.of(stale))
+        val missing = EditTool.Result.Error(relative, EditTool.Issue.MISSING.hint)
+        val write = WriteTool.Args(relative, original)
+        val writer = ConfirmingWriteTool(WriteTool(project, session, HookManager(project))) { _, _ ->
+            error("Identical text should never reach approval")
+        }
+        val same = background { writer.execute(write) }
+        assertEquals(SaveState.NO_CHANGE, SaveState.of(same))
+        for (result in listOf(denied, stale, missing, same)) {
+            val card = if (result is WriteTool.Result) ee.carlrobert.codegpt.toolwindow.agent.ui.ToolCallCard(project, "Write", write)
+                else ee.carlrobert.codegpt.toolwindow.agent.ui.ToolCallCard(project, "Edit", args)
+            card.complete(true, result)
+            val labels = com.intellij.util.ui.UIUtil.findComponentsOfType(card, javax.swing.JLabel::class.java)
+            assertTrue(labels.any { it.text == ee.carlrobert.codegpt.CodeGPTBundle.get("ui.tool.failed") })
+            assertFalse(labels.any { it.text == ee.carlrobert.codegpt.CodeGPTBundle.get("ui.tool.done") })
+        }
     }
 
     fun testMismatchRecoveryRequiresFreshApproval() {

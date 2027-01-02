@@ -500,6 +500,7 @@ class TaskTool(
 
     private fun normalizeSubagentOutput(output: String, subagentType: String): String {
         val normalized = output.trim()
+        if (normalized.startsWith("Change declined.")) return "Incomplete: $normalized"
         val genericMessages = setOf(
             "something went wrong",
             "something went wrong.",

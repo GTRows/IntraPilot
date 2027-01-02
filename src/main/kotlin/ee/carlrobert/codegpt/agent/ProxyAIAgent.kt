@@ -296,17 +296,21 @@ object ProxyAIAgent {
                 }
 
                 onAgentCompleted { context ->
+                    val incomplete = (context.result as? String)?.let {
+                        it.startsWith("Incomplete:") || it.startsWith("Change declined.")
+                    } == true
                     hookManager.executeHooksForEvent(
                         HookEventType.STOP,
                         mapOf(
-                            "status" to if ((context.result as? String)?.startsWith("Incomplete:") == true) {
+                            "status" to if (incomplete) {
                                 "incomplete"
                             } else "completed",
                             "agent_id" to context.agentId
                         ),
                         sessionId = sessionId
                     )
-                    events.onAgentCompleted(context.agentId)
+                    if (incomplete) events.onAgentIncomplete(context.agentId)
+                    else events.onAgentCompleted(context.agentId)
                 }
 
                 onAgentExecutionFailed {

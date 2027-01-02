@@ -295,20 +295,24 @@ class AgentEventHandler(
         currentRollbackRunId = runId
     }
 
-    override fun onAgentCompleted(agentId: String) {
+    override fun onAgentIncomplete(agentId: String) = finishAgent(false)
+
+    override fun onAgentCompleted(agentId: String) = finishAgent(true)
+
+    private fun finishAgent(successful: Boolean) {
         val body = currentResponseBody
         runInEdt {
             if (currentResponseBody !== body || project.isDisposed) return@runInEdt
-            completeRun()
+            completeRun(successful)
         }
     }
 
-    private fun completeRun() {
+    private fun completeRun(successful: Boolean) {
         runCatching {
             project.service<AgentToolWindowContentManager>().getTabbedPane()
                 .onAgentCompleted(sessionId)
         }
-        handleDone(successful = true)
+        handleDone(successful)
     }
 
     override fun onPlanReady(messageId: UUID, answer: String) = onPlanReadyCallback(messageId, answer)

@@ -424,8 +424,14 @@ internal class ToolRunProgress(
         val mutations = calls.map(::mutation)
         val batch = mutableSetOf<Pair<String, String>>()
         var repeatedMismatch = false
+        val saves = searches.saves
+        if (calls.any { it.tool == "TodoWrite" }) saves.report()
         val skipped = mutations.mapIndexed { index, key ->
             when {
+                calls[index].tool == "TodoWrite" && (saves.unresolved() || mutations.any { it != null }) &&
+                    (ToolSpecs.decodeArgsOrNull("TodoWrite", calls[index].content) as? ee.carlrobert.codegpt.agent.tools.TodoWriteTool.Args)
+                        ?.todos?.let { it.isNotEmpty() && it.all { task -> task.status.name == "COMPLETED" } } == true ->
+                    "Completion deferred. Verify pending file saves before marking the task complete."
                 key != null && key in mismatches -> {
                     val issue = mismatches.getValue(key)
                     if (!skippedEdits.add(key)) {
@@ -445,7 +451,7 @@ internal class ToolRunProgress(
         }
         val pending = calls.filterIndexed { index, _ -> skipped[index] == null }
         val executed = if (pending.isEmpty()) emptyList() else kotlinx.coroutines.withContext(timings) {
-            environment.executeCheckedTools(pending, readers)
+            environment.executeCheckedTools(pending, readers, saves)
         }
         currentCoroutineContext().ensureActive()
         val remaining = executed.iterator()

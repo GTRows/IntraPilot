@@ -241,7 +241,12 @@ internal fun prepareToolCall(response: Message.Response): Message.Response {
     return if (safe == response.content) response else Message.Tool.Call(response.id, response.tool, safe, response.metaInfo)
 }
 
-internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.Tool.Call>, readers: ReaderBatch? = null): List<ReceivedToolResult> {
+internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.Tool.Call>, readers: ReaderBatch? = null): List<ReceivedToolResult> =
+    executeCheckedTools(calls, readers, null)
+
+internal suspend fun AIAgentEnvironment.executeCheckedTools(
+    calls: List<Message.Tool.Call>, readers: ReaderBatch?, saves: ee.carlrobert.codegpt.agent.tools.SaveAudit?
+): List<ReceivedToolResult> {
     currentCoroutineContext().ensureActive()
     val prepared = calls.map { prepareToolCall(it) as Message.Tool.Call }
     val errors = prepared.map { call ->
@@ -253,6 +258,7 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.
             args is IntelliJSearchTool.Args -> args.validationError() ?: return@map null
             else -> return@map null
         }
+        saves?.invalid(call.tool)
         val empty = JSONObject(emptyMap())
         ReceivedToolResult(call.id, call.tool, empty, call.tool, reason,
             ToolResultKind.ValidationError(AIAgentError("Invalid tool arguments", reason, "")), empty)
@@ -260,7 +266,15 @@ internal suspend fun AIAgentEnvironment.executeCheckedTools(calls: List<Message.
     val valid = prepared.filterIndexed { index, _ -> errors[index] == null }
     val executed = (readers ?: ReaderBatch(1) { null }).dispatch(valid) { batch ->
         currentCoroutineContext().ensureActive()
-        executeTools(batch)
+        val call = batch.singleOrNull()
+        if (saves == null || call == null || call.tool !in setOf("Edit", "EditSymbol", "MultiEdit", "Write")) {
+            executeTools(batch)
+        } else {
+            val results = kotlinx.coroutines.withContext(saves) { executeTools(batch) }
+            val decoded = results.singleOrNull()?.result?.let { ToolSpecs.decodeResultOrNull(call.tool, it) }
+            saves.record(ToolSpecs.decodeArgsOrNull(call.tool, call.content), decoded)
+            results
+        }
     }
     val remaining = executed.iterator()
     return errors.map { it ?: remaining.next() }

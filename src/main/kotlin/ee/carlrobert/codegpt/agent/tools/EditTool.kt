@@ -438,6 +438,7 @@ class EditTool(
                 if (offset < 0) break
                 count++
             }
+            require(mutation.before != mutation.after) { Issue.SAME.hint }
             val document = requireNotNull(mutation.document)
             val first = ProjectFileAccess.onEdt {
                 WriteCommandAction.runWriteCommandAction(project) {
@@ -454,7 +455,7 @@ class EditTool(
                 val line = document.getLineNumber(firstOffset)
                 EditLocation(line + 1, firstOffset - document.getLineStartOffset(line), "")
             }
-            access.confirmSaved(mutation)
+            access.confirmSaved(mutation, ::checkTarget)
             Result.Success(mutation.path.toString(), count, "Successfully made $count replacement(s)",
                 match.old.take(200), match.replacement.take(200), listOf(first),
                 match.old.takeIf { match.adjusted }, match.replacement.takeIf { match.adjusted })

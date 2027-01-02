@@ -1197,7 +1197,7 @@ class SkillsTest : BasePlatformTestCase() {
             if (turn == 1) {
                 if (resume) assertThat(prompt.messages.last().content).contains("Resume the original task")
                 listOf(Message.Tool.Call("write-$resume", "Write",
-                    """{"file_path":"Report.md","content":"Verified result"}""", ResponseMetaInfo.Empty))
+                    """{"file_path":"ResumedChildReport.md","content":"Verified result"}""", ResponseMetaInfo.Empty))
             } else {
                 if (resume) assertThat(results.last().content).contains("Skipped duplicate")
                 listOf(Message.Assistant(if (resume) "Checked" else "Incomplete: paused", ResponseMetaInfo.Empty))
@@ -1207,7 +1207,7 @@ class SkillsTest : BasePlatformTestCase() {
         assertEquals(2, point.history().size)
         assertEquals("Checked", run(point.fork(), true))
         assertEquals(1, approvals)
-        assertEquals("Verified result", File(requireNotNull(project.basePath), "Report.md").readText())
+        assertEquals("Verified result", File(requireNotNull(project.basePath), "ResumedChildReport.md").readText())
     }
 
     fun testWritableChildHonorsRejectionAndSkipsRepeatedApprovedWrite() {
@@ -1569,7 +1569,8 @@ class SkillsTest : BasePlatformTestCase() {
                 else -> error("Unexpected retry")
             }
         }
-        assertEquals("Not applied", output)
+        assertThat(output).startsWith("Incomplete:").contains("UNVERIFIED <invalid Edit arguments>")
+            .doesNotContain("PRIVATE_VALUE", "Entry.java")
         assertEquals("before", File(requireNotNull(project.basePath), "Entry.java").readText())
     }
 

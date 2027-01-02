@@ -306,7 +306,8 @@ internal class ProjectFileAccess(basePath: String?) {
                 } ?: !mutation.disk.exists
             }
 
-    suspend fun confirmSaved(mutation: Mutation): Int = withContext(Dispatchers.IO) {
+    suspend fun confirmSaved(mutation: Mutation, allowed: (Path) -> Unit = {}): Int = withContext(Dispatchers.IO) {
+        allowed(mutation.path)
         val saved = revision(mutation.path, mutation.disk.charset)
         require(saved.exists &&
             normalizeText(decode(saved.bytes, saved.charset)).removePrefix("\uFEFF") == mutation.after.removePrefix("\uFEFF") &&
@@ -314,9 +315,36 @@ internal class ProjectFileAccess(basePath: String?) {
                 readNow {
                     val manager = FileDocumentManager.getInstance()
                     !manager.isDocumentUnsaved(document) && document.text == mutation.after &&
-                        manager.getFile(document)?.charset == mutation.disk.charset
+                        manager.getFile(document)?.let {
+                            it.isValid && it.toNioPath() == mutation.path && it.charset == mutation.disk.charset
+                        } == true
                 }
             } != false) { SAVE_FAILED }
+        require(matches(mutation.path, saved)) { SAVE_FAILED }
+        val audit = coroutineContext[SaveAudit]
+        if (audit != null) {
+            val file = mutation.path
+            val key = saved.key
+            val modified = saved.modified
+            val charset = saved.charset
+            fun digest(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val hash = digest(saved.bytes)
+            val document = mutation.document
+            val stamp = document?.let { readNow { it.modificationStamp } }
+            audit.verified(file) {
+                allowed(file)
+                val current = revision(file, charset)
+                current.exists && current.key == key && current.modified == modified &&
+                    hash.contentEquals(digest(current.bytes)) && readNow {
+                        val manager = FileDocumentManager.getInstance()
+                        val vf = LocalFileSystem.getInstance().findFileByNioFile(file)
+                        val editor = document ?: vf?.let { manager.getCachedDocument(it) }
+                        (document == null || document.modificationStamp == stamp && manager.getFile(document) == vf) &&
+                            (editor == null || !manager.isDocumentUnsaved(editor) &&
+                                manager.getFile(editor)?.let { it.isValid && it.toNioPath() == file && it.charset == charset } == true)
+                    }
+            }
+        }
         saved.bytes.size
     }
 

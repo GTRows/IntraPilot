@@ -203,7 +203,7 @@ internal class LessonPromotion(private val project: Project) {
                         }
                     }
                 }
-                result
+                if (!done && success(result)) refused else result
             } finally {
                 synchronized(step) {
                     step.busy = false

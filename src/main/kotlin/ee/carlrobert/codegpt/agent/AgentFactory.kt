@@ -518,8 +518,11 @@ object AgentFactory {
                           catch (_: Exception) { null }
                         Message.Assistant(stop.content + "\n" + summary.orEmpty(), stop.metaInfo)
                     } else stop
-                    appendPrompt { message(final) }
-                    return@writeSession listOf(final)
+                    val report = progress?.searches?.saves?.report()
+                    val stopped = if (report == null) final else Message.Assistant(
+                        stop.content + "\n" + report, final.metaInfo)
+                    appendPrompt { message(stopped) }
+                    return@writeSession listOf(stopped)
                 }
                 val responses =
                     requestResponses(
@@ -565,7 +568,10 @@ object AgentFactory {
         progress: ToolRunProgress?,
         configuredStop: Boolean = false
     ): List<Message.Response> {
-        val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(prompt, tools)
+        val report = progress?.searches?.saves?.report()
+        val request = if (report == null) prompt else prompt.copy(messages = prompt.messages +
+            Message.User(report, ai.koog.prompt.message.RequestMetaInfo.Empty))
+        val preparedPrompt = config.missingToolsConversionStrategy.convertPrompt(request, tools)
         if (explore != null || tokenCounter != null) {
             val input = countInput(preparedPrompt)
             val available = (model.contextLength ?: 128_000L) - (model.maxOutputTokens ?: 0L)
@@ -623,6 +629,15 @@ object AgentFactory {
         val prepared = appendableResponses.map(::prepareToolCall)
         val selected = if (explore != null && prepared.isEmpty()) listOf(explore.report("empty helper response"))
             else explore?.select(prepared, output) ?: progress?.searches?.select(prepared) ?: prepared
+        val saves = progress?.searches?.saves
+        if (saves != null && selected.none { it is Message.Tool.Call }) {
+            val report = saves.report()
+            if (report != null && saves.unresolved()) {
+                val incomplete = Message.Assistant(report, ai.koog.prompt.message.ResponseMetaInfo.Empty)
+                appendResponse(incomplete)
+                return listOf(incomplete)
+            }
+        }
         selected.forEach(appendResponse)
         return selected
     }

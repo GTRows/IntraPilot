@@ -4379,6 +4379,29 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals("preserve", Files.readString(original))
     }
 
+    fun testAgentRejectsInventedSuccessAndKeepsPerFileReceipts() {
+        val root = useSearchContentRoot()
+        for (n in 1..8) addSearchFile(root, "samples/$n.txt", "before")
+        var approvals = 0
+        val output = runParentFixture(approve = { approvals++; true }, maxSteps = 40) { turn, prompt ->
+            if (turn == 1) (1..8).map { n ->
+                val old = if (n <= 2) "before" else "missing"
+                PromptMessage.Tool.Call("edit-$n", "Edit",
+                    """{"file_path":"samples/$n.txt","old_string":"$old","new_string":"after","short_description":"Update"}""",
+                    ResponseMetaInfo.Empty)
+            } else {
+                assertEquals(2, turn)
+                val facts = prompt.messages.filterIsInstance<PromptMessage.User>().last().content
+                assertThat(facts).contains("verified=2 unresolved=6", "TEXT_NOT_FOUND samples/8.txt")
+                listOf(PromptMessage.Assistant("All eight files saved.", ResponseMetaInfo.Empty))
+            }
+        }
+        assertEquals(2, approvals)
+        assertThat(output).startsWith("Incomplete:").contains("verified=2 unresolved=6", "VERIFIED samples/1.txt")
+            .doesNotContain("All eight files saved.")
+        for (n in 1..8) assertEquals(if (n <= 2) "after" else "before", Files.readString(root.resolve("samples/$n.txt")))
+    }
+
     fun testNestedWriteFailurePreservesSuccessAndBoundsReads() {
         val root = useSearchContentRoot()
         addSearchFile(root, "reports/INDEX.md", "private marker")
@@ -7068,6 +7091,10 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         try {
             val output = runBlocking { withTimeout(15_000) { agent.run(input) } }
             if (requestAnotherTool) assertThat(output).startsWith("Incomplete: step budget")
+            else if (recall) assertThat(output).startsWith("Finished.").contains(
+                "listingRows=180 edges=180 children=180", "attempted=198", "denied=0 unknown=0")
+            else if (input.submittedLinks.size == 50) assertThat(output).startsWith("Finished.").contains(
+                "listingRows=50 edges=50 children=50", "attempted=100", "denied=0 unknown=0")
             else assertEquals("Finished.", output)
         } finally {
             runBlocking { agent.close() }
@@ -8397,7 +8424,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 else -> error("Unexpected retry")
             }
         }
-        assertEquals("Correction needed", output)
+        assertThat(output).startsWith("Incomplete:").contains("UNVERIFIED <invalid Edit arguments>")
+            .doesNotContain(marker, "example.md")
         assertEquals("before", Files.readString(root.resolve("docs/example.md")))
     }
 

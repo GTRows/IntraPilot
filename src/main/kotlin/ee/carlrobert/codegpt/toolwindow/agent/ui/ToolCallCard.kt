@@ -49,8 +49,12 @@ class ToolCallCard(
             overrideKind = overrideKind
         )
         view.refreshDescriptor(updated)
-        view.complete(success, result)
-        ToolCardGroups.register(this, view, args, result, success)
+        val outcome = ee.carlrobert.codegpt.agent.tools.SaveState.of(result, args)
+        val mutation = updated.kind == ToolKind.EDIT || updated.kind == ToolKind.WRITE
+        val completed = success && (outcome == null && !mutation ||
+            outcome == ee.carlrobert.codegpt.agent.tools.SaveState.VERIFIED)
+        view.complete(completed, result)
+        ToolCardGroups.register(this, view, args, result, completed)
         ToolCardGroups.refresh(parent)
     }
 
