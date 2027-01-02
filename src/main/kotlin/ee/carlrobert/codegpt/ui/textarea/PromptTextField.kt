@@ -147,6 +147,9 @@ class PromptTextField(
     private var slashLookupJob: Job? = null
     private var slashPrefix = ""
     private var commandExpansionJob: Job? = null
+    private val submittedPrompts = kotlin.collections.ArrayDeque<String>()
+    private var historyIndex = -1
+    private var recallingPrompt = false
     private var insertingProjectCommandDraft = false
     internal val isExpandingProjectCommand: Boolean
         get() = commandExpansionJob?.isActive == true
@@ -171,12 +174,71 @@ class PromptTextField(
         dispatcherInstalled = true
         if (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT) {
             installEnterShortcut()
+            installHistoryShortcut(KeyEvent.VK_UP)
+            installHistoryShortcut(KeyEvent.VK_DOWN)
         }
         val dispatcher = PromptTextFieldEventDispatcher(dispatcherId, onBackSpace, slashMenu, ::handleEnter)
         val manager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
         val handler = java.awt.KeyEventDispatcher { !it.isConsumed && dispatcher.dispatch(it) }
         manager.addKeyEventDispatcher(handler)
         com.intellij.openapi.util.Disposer.register(this) { manager.removeKeyEventDispatcher(handler) }
+    }
+
+    internal fun rememberPrompt(prompt: String) {
+        if (isFieldDisposed || prompt.isBlank()) return
+        historyIndex = -1
+        val value = com.intellij.openapi.util.text.StringUtil.convertLineSeparators(prompt)
+        if (submittedPrompts.firstOrNull() == value) return
+        submittedPrompts.addFirst(value)
+        while (submittedPrompts.size > 50 ||
+            submittedPrompts.size > 1 && submittedPrompts.sumOf { it.length } > 256 * 1024) {
+            submittedPrompts.removeLast()
+        }
+    }
+
+    private fun installHistoryShortcut(code: Int) {
+        val shortcut = KeyboardShortcut(KeyStroke.getKeyStroke(code, 0), null)
+        object : DumbAwareAction() {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+            override fun update(e: AnActionEvent) {
+                e.presentation.isEnabled = canBrowsePrompts(code)
+            }
+
+            override fun actionPerformed(e: AnActionEvent) {
+                (e.inputEvent as? KeyEvent)?.let(::handleHistoryKey)
+            }
+        }.registerCustomShortcutSet(CustomShortcutSet(shortcut), this, this)
+    }
+
+    private fun canBrowsePrompts(code: Int): Boolean {
+        if (isFieldDisposed || project.isDisposed || submittedPrompts.isEmpty() ||
+            isExpandingProjectCommand || hasActiveLookup() || slashMenu?.isVisible == true) return false
+        val current = editor ?: return false
+        if (current.isDisposed || current.selectionModel.hasSelection() || current.caretModel.caretCount != 1 ||
+            current.caretModel.offset != document.textLength) return false
+        if (document.textLength == 0) return code == KeyEvent.VK_UP
+        return historyIndex >= 0 && submittedPrompts[historyIndex].contentEquals(document.charsSequence)
+    }
+
+    internal fun handleHistoryKey(event: KeyEvent) {
+        if (event.modifiersEx != 0 || !canBrowsePrompts(event.keyCode)) return
+        val current = editor ?: return
+        event.consume()
+        val index = if (document.textLength == 0) -1 else historyIndex
+        val next = if (event.keyCode == KeyEvent.VK_UP) index + 1 else index - 1
+        if (next > submittedPrompts.lastIndex) return
+        recallingPrompt = true
+        try {
+            clearPlaceholders()
+            val value = submittedPrompts.getOrNull(next).orEmpty()
+            runUndoTransparentWriteAction { document.setText(value) }
+            current.caretModel.moveToOffset(document.textLength)
+            current.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.MAKE_VISIBLE)
+            historyIndex = next
+        } finally {
+            recallingPrompt = false
+        }
     }
 
     private fun installEnterShortcut() {
@@ -551,6 +613,7 @@ class PromptTextField(
 
     override fun dispose() {
         isFieldDisposed = true
+        submittedPrompts.clear()
         coroutineScope.cancel()
         hideLookupIfShown()
         dismissSlashCommands()
@@ -749,6 +812,7 @@ class PromptTextField(
 
                 override fun documentChanged(event: DocumentEvent) {
                     if (isFieldDisposed || project.isDisposed || editor.isDisposed) return
+                    historyIndex = -1
                     if (event.document.isInBulkUpdate) {
                         prunePlaceholders(event)
                         return
@@ -769,7 +833,7 @@ class PromptTextField(
 
     private fun handleDocumentChange(event: DocumentEvent) {
         prunePlaceholders(event)
-        if (insertingProjectCommandDraft) return
+        if (insertingProjectCommandDraft || recallingPrompt) return
         val text = event.document.text
         val caretOffset = event.offset + event.newLength
 

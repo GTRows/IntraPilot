@@ -1,3 +1,5 @@
+// Modified by the IntraPilot contributors.
+
 package ee.carlrobert.codegpt.toolwindow
 
 import ee.carlrobert.codegpt.conversations.Conversation
@@ -10,4 +12,7 @@ data class ToolWindowInitialState @JvmOverloads constructor(
     val chatMode: ChatMode? = null,
     val tabModelSelectionId: String? = null,
     val initialRequestModelSelectionId: String? = null,
-)
+) {
+    @Transient
+    var firstPrompt: String? = null
+}

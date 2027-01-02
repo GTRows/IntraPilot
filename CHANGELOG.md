@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Recall submitted text with Up and Down in the empty Agent and Chat composer. History stays in the open tab and leaves drafts and suggestion menus alone.
+
 ## [0.13.2] - 2027-01-02
 
 - Sign the offline build under the distribution exception for 0.13.2. See [compatibility and outstanding acceptance checks](docs/STATUS.md#0132-distribution).

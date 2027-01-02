@@ -22,7 +22,9 @@ internal class PromptTextFieldEventDispatcher(
 ) : IdeEventQueue.EventDispatcher {
 
     override fun dispatch(e: AWTEvent): Boolean {
-        if ((e is KeyEvent || e is MouseEvent) && findParent() is PromptTextField) {
+        if (e !is KeyEvent && e !is MouseEvent) return false
+        val field = findParent()
+        if (field is PromptTextField) {
             if (e is KeyEvent) {
                 if (e.id == KeyEvent.KEY_PRESSED) {
                     if (slashMenu?.handleKey(e) == true) return true
@@ -43,6 +45,7 @@ internal class PromptTextFieldEventDispatcher(
                             }
                         }
 
+                        KeyEvent.VK_UP, KeyEvent.VK_DOWN -> field.handleHistoryKey(e)
                         KeyEvent.VK_ENTER -> onEnter(e)
                     }
                 }

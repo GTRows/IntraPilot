@@ -213,6 +213,9 @@ public class ChatToolWindowTabPanel implements Disposable {
   public void restoreDraftState(@NotNull ToolWindowInitialState initialState) {
     tagManager.clear();
     initialState.getTags().forEach(userInputPanel::addTag);
+    if (initialState.getFirstPrompt() != null) {
+      userInputPanel.rememberPrompt(initialState.getFirstPrompt());
+    }
 
     if (initialState.getChatMode() != null) {
       userInputPanel.setChatMode(initialState.getChatMode());

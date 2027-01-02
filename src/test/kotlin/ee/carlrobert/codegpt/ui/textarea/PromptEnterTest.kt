@@ -107,6 +107,162 @@ class PromptEnterTest : BasePlatformTestCase() {
         }
     }
 
+    fun testChatSubmissionRemembersOnlyAcceptedTextInItsOwnPanel() {
+        val owner = testRootDisposable
+        val sent = mutableListOf<String>()
+        fun panel(): UserInputPanel {
+            val tags = TagManager()
+            val repository = ee.carlrobert.codegpt.toolwindow.chat.structure.data.PsiStructureRepository(
+                owner, project, tags, ee.carlrobert.codegpt.psistructure.PsiStructureProvider(),
+                ee.carlrobert.codegpt.util.coroutines.CoroutineDispatchers())
+            val tokens = ee.carlrobert.codegpt.toolwindow.chat.ui.textarea.TotalTokensPanel(
+                ee.carlrobert.codegpt.conversations.Conversation(), null, owner, repository)
+            return UserInputPanel(project, tokens, owner, FeatureType.CHAT, tags, { sent.add(it) }, {})
+        }
+        fun field(panel: UserInputPanel): PromptTextField {
+            val field = panel.getPreferredFocusedComponent() as PromptTextField
+            field.setDisposedWith(owner)
+            requireNotNull(field.getEditor(true))
+            return field
+        }
+        fun recall(field: PromptTextField): Boolean {
+            val key = KeyEvent(requireNotNull(field.editor).contentComponent, KeyEvent.KEY_PRESSED, 1L,
+                0, KeyEvent.VK_UP, KeyEvent.CHAR_UNDEFINED)
+            field.handleHistoryKey(key)
+            return key.isConsumed
+        }
+        val input = panel()
+        val first = field(input)
+        input.setSubmitEnabled(true)
+        input.submitEditedPrompt("first message")
+        assertEquals("", first.text)
+        assertFalse(recall(field(panel())))
+        input.setSubmitEnabled(false)
+        input.submitEditedPrompt("unsent")
+        assertFalse(recall(first))
+        assertEquals("unsent", first.text)
+        input.clearText()
+        assertTrue(recall(first))
+        assertEquals("first message", first.text)
+        assertEquals(listOf("first message"), sent)
+    }
+
+    fun testFirstChatPromptMovesToNewTabOnly() {
+        var initial: ee.carlrobert.codegpt.toolwindow.ToolWindowInitialState? = null
+        val landing = ee.carlrobert.codegpt.toolwindow.chat.ChatLandingPanel(project) { _, _, state, _ ->
+            initial = state
+        }
+        fun input(component: javax.swing.JComponent) = com.intellij.util.ui.UIUtil.uiTraverser(component)
+            .filter(UserInputPanel::class.java).toList().single()
+        fun recall(panel: UserInputPanel): String {
+            val field = panel.getPreferredFocusedComponent() as PromptTextField
+            if (field.editor == null) field.setDisposedWith(testRootDisposable)
+            val editor = requireNotNull(field.getEditor(true))
+            field.handleHistoryKey(KeyEvent(editor.contentComponent, KeyEvent.KEY_PRESSED, 1L,
+                0, KeyEvent.VK_UP, KeyEvent.CHAR_UNDEFINED))
+            return field.getExpandedText()
+        }
+        try {
+            val composer = input(landing)
+            assertEquals("", recall(composer))
+            composer.setSubmitEnabled(true)
+            composer.submitEditedPrompt("initial request")
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (initial == null && System.nanoTime() < deadline) {
+                com.intellij.testFramework.PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                if (initial == null) Thread.sleep(10)
+            }
+            val state = requireNotNull(initial)
+            assertEquals("", recall(composer))
+            val tab = ee.carlrobert.codegpt.toolwindow.chat.ChatToolWindowTabPanel(project, state)
+            try {
+                tab.restoreDraftState(state)
+                assertEquals("initial request", recall(input(tab.content)))
+            } finally {
+                Disposer.dispose(tab)
+            }
+        } finally {
+            Disposer.dispose(landing)
+            initial?.let {
+                ee.carlrobert.codegpt.conversations.ConversationService.getInstance().deleteConversation(it.conversation)
+            }
+        }
+    }
+
+    fun testAgentPromptHistory() = checkHistory(FeatureType.AGENT)
+
+    fun testChatPromptHistory() = checkHistory(FeatureType.CHAT)
+
+    private fun checkHistory(feature: FeatureType) {
+        val field = PromptTextField(project, TagManager(), {}, {}, {}, onSubmit = { fail("Unexpected send") },
+            featureType = feature)
+        field.setDisposedWith(field)
+        try {
+            val editor = requireNotNull(field.getEditor(true))
+            fun arrow(code: Int, expected: Boolean = true) {
+                val key = KeyEvent(editor.contentComponent, KeyEvent.KEY_PRESSED, 1L, 0, code, KeyEvent.CHAR_UNDEFINED)
+                val shortcut = KeyboardShortcut(KeyStroke.getKeyStrokeForEvent(key), null)
+                val action = ActionUtil.getActions(field).single { shortcut in it.shortcutSet.shortcuts }
+                val event = AnActionEvent.createEvent(action, DataContext.EMPTY_CONTEXT,
+                    action.templatePresentation.clone(), "Test", ActionUiKind.NONE, key)
+                action.update(event)
+                assertEquals(expected, event.presentation.isEnabled)
+                if (expected) action.actionPerformed(event)
+                assertEquals(expected, key.isConsumed)
+            }
+
+            val up = KeyEvent.VK_UP
+            val down = KeyEvent.VK_DOWN
+            arrow(up, false)
+            field.rememberPrompt("/help")
+            val pasted = "sample line\r\n".repeat(40) + "end"
+            field.insertPlaceholderFor(pasted)
+            field.rememberPrompt(field.getExpandedText())
+            field.clear()
+            field.rememberPrompt(pasted)
+            field.rememberPrompt(" ")
+            arrow(down, false)
+            arrow(up)
+            assertEquals(pasted.replace("\r\n", "\n"), field.getExpandedText())
+            assertEquals(field.document.textLength, editor.caretModel.offset)
+            arrow(up)
+            assertEquals("/help", field.text)
+            assertFalse(requireNotNull(field.slashMenu).isVisible)
+            arrow(up)
+            assertEquals("/help", field.text)
+            arrow(down)
+            assertTrue(field.text.endsWith("end"))
+            arrow(down)
+            assertEquals("", field.text)
+            arrow(down, false)
+            val key = KeyEvent(editor.contentComponent, KeyEvent.KEY_PRESSED, 1L, InputEvent.SHIFT_DOWN_MASK,
+                up, KeyEvent.CHAR_UNDEFINED)
+            field.handleHistoryKey(key)
+            assertFalse(key.isConsumed)
+            assertEquals("", field.text)
+            arrow(up)
+            editor.caretModel.moveToOffset(2)
+            arrow(up, false)
+            editor.caretModel.moveToOffset(field.document.textLength)
+            editor.selectionModel.setSelection(0, 2)
+            arrow(down, false)
+            editor.selectionModel.removeSelection()
+            field.insertPlaceholderFor(" changed")
+            arrow(up, false)
+            arrow(down, false)
+            assertTrue(field.getExpandedText().endsWith(" changed"))
+            field.clear()
+            field.text = " "
+            arrow(up, false)
+            field.clear()
+            repeat(55) { field.rememberPrompt("prompt $it") }
+            repeat(51) { arrow(up) }
+            assertEquals("prompt 5", field.text)
+        } finally {
+            Disposer.dispose(field)
+        }
+    }
+
     fun testAgentEnterAfterPaste() = checkEnter(FeatureType.AGENT)
 
     fun testChatEnterAfterPaste() = checkEnter(FeatureType.CHAT)

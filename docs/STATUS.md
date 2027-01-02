@@ -1,5 +1,9 @@
 # Project status
 
+## Unreleased composer changes
+
+Agent and Chat support per-tab prompt recall with Up and Down. The first Chat submission transfers to the new tab. All 20 focused headless tests passed on macOS and Windows with the changed classes compiled against the 0.13.2 validation package. This covers editor shortcuts and the landing panel handoff. Full desktop keyboard routing and a new distribution have not been tested.
+
 ## 0.13.2 distribution
 
 A separate 0.13.2-only exception authorizes signing and normal distribution through GitHub and JetBrains Marketplace Stable. This does not constitute deployment acceptance. The signed archive has SHA-256 `0bc96159e3bb845aea90acea6c03bde85e7ae0782bbcd8c621b2aecefb496319`. Its signature verified against the author certificate. All 167 ZIP entries match the validation archive byte for byte after extraction. Plugin Verifier checked the signed ZIP again on the five builds below with the same verdicts. The signed ZIP also passed all 149 network-disabled tests and one isolated HTTPS fixture.

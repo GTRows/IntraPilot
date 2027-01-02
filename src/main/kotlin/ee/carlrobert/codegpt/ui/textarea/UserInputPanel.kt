@@ -611,6 +611,10 @@ class UserInputPanel @JvmOverloads constructor(
         promptTextField.setTextAndFocus(text)
     }
 
+    internal var rememberSubmissions = true
+
+    fun rememberPrompt(text: String) = promptTextField.rememberPrompt(text)
+
     internal fun currentPromptText(): String = promptTextField.getExpandedText()
 
     internal fun quotePrompt(prompt: String) {
@@ -871,6 +875,9 @@ class UserInputPanel @JvmOverloads constructor(
                 return
             }
             onSubmit(if (excerpt.isEmpty()) prompt else "$prompt\n\n$excerpt")
+            if (rememberSubmissions && (featureType == FeatureType.AGENT || featureType == FeatureType.CHAT)) {
+                rememberPrompt(text)
+            }
             clearImage()
             excerpt = ""
             siteChip.isVisible = false

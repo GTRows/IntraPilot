@@ -68,6 +68,7 @@ class ChatLandingPanel(
     )
 
     init {
+        userInputPanel.rememberSubmissions = false
         addToCenter(createScrollPaneWithSmartScroller(toolWindowScrollablePanel))
         addToBottom(createSouthPanel())
         toolWindowScrollablePanel.displayLandingView(getLandingView())
@@ -85,12 +86,16 @@ class ChatLandingPanel(
     override fun dispose() = Unit
 
     private fun handleSubmit(text: String) {
-        submitInitialMessage(text, userInputPanel.submittedImage())
+        submitInitialMessage(text, userInputPanel.submittedImage(), userInputPanel.currentPromptText())
     }
 
     private fun handleCancel(): Unit = Unit
 
-    private fun submitInitialMessage(text: String, image: ee.carlrobert.codegpt.completions.ImageDetails? = null) {
+    private fun submitInitialMessage(
+        text: String,
+        image: ee.carlrobert.codegpt.completions.ImageDetails? = null,
+        originalPrompt: String? = null
+    ) {
         if (text.isBlank()) {
             return
         }
@@ -105,7 +110,7 @@ class ChatLandingPanel(
             val initialState =
                 ToolWindowInitialState(
                     conversation, selectedTags, userInputPanel.getChatMode(), tabSelectionId, requestSelectionId
-                )
+                ).apply { firstPrompt = originalPrompt }
             val message = ChatContextSupport.buildMessage(project, text, selectedTags)
             val psiStructure = currentPsiStructure()
 
