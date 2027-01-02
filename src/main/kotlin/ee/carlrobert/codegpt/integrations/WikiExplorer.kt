@@ -11,11 +11,29 @@ import java.util.Locale
 
 internal enum class WikiFeature { RESEARCH, TREE, LINKS, FILES, VISION, INDEX, BACKGROUND, REVIEW }
 
+internal enum class WikiMode(val label: String) {
+    AUTO("Auto"), DIRECT("Direct"), RESEARCH("Research"), DEEP("Deep Research");
+    override fun toString() = label
+}
+
 internal data class WikiOptions(
     var enabled: Boolean = false, var tree: Boolean = false, var links: Boolean = false,
     var files: Boolean = false, var vision: Boolean = false, var index: Boolean = false,
-    var background: Boolean = false, var review: Boolean = false, var binding: String = ""
+    var background: Boolean = false, var review: Boolean = false, var binding: String = "",
+    var mode: WikiMode = WikiMode.AUTO, var topics: Boolean = false,
+    var maxDepth: Int = 24, var maxPages: Int = 4096, var maxCalls: Int = 96
 ) {
+    fun depth() = when {
+        !tree || mode == WikiMode.DIRECT -> 0
+        mode == WikiMode.RESEARCH -> minOf(1, maxDepth)
+        else -> maxDepth
+    }
+
+    fun interactive() = enabled && topics && mode != WikiMode.DIRECT
+
+    fun scopeSuffix(): String = if (mode == WikiMode.AUTO && !topics && maxDepth == 24 &&
+        maxPages == 4096 && maxCalls == 96) "" else "|$mode|$topics|$maxDepth|$maxPages|$maxCalls"
+
     fun features() = buildSet {
         if (enabled) add(WikiFeature.RESEARCH)
         if (tree) add(WikiFeature.TREE)
@@ -28,6 +46,7 @@ internal data class WikiOptions(
     }
 
     fun verify(grant: ApprovedIntegration) {
+        require(maxDepth in 1..24 && maxPages in 1..4096 && maxCalls in 1..512)
         require(grant.provider == IntegrationProvider.CONFLUENCE && enabled)
         require(!grant.local || (grant.digest.isEmpty() && grant.research == IntegrationPolicy.localResearch))
         require((!vision || files) && (!background || index) && grant.research.containsAll(features()))

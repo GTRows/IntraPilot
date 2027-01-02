@@ -12,7 +12,7 @@ internal class WikiScopeProblem(val reason: String = "Check the selected spaces,
 
 internal data class WikiBinding(val connection: IntegrationConnection, val grants: List<ApprovedIntegration>, val digest: String) {
     val summary get() = grants.first().base.toASCIIString() + " / " + if (grants.first().local)
-        "Token access, restricted by space filters and project permissions. Only submitted roots and verified descendants."
+        "Token access restricted by space filters, project permissions and selected research features."
         else grants.joinToString { it.scope } +
         " (" + grants.sumOf { it.pageIds.size } + " pages, " + grants.sumOf { it.treeRootIds.size } + " subtree roots)"
 }
@@ -49,7 +49,7 @@ internal fun researchBinding(key: String, options: WikiOptions, connection: Inte
     }
     val snapshot = connection.bindingSnapshot()
     return WikiBinding(connection, grants, fingerprint(listOf(key, snapshot, grant.digest,
-        grant.credentialVersion, options.features().sortedBy { it.name }).joinToString("\n")))
+        grant.credentialVersion, options.features().sortedBy { it.name }).joinToString("\n") + options.scopeSuffix()))
 }
 
 @Service
@@ -112,13 +112,27 @@ internal class WikiConfigurable(private val project: Project) {
     private val index = JBCheckBox("Keep a project index and resume tree scans across sessions")
     private val background = JBCheckBox("Refresh indexed pages every 15 minutes while open, without a model")
     private val review = JBCheckBox("Include Confluence evidence in assigned Bitbucket reviews")
+    private val mode = JComboBox(WikiMode.entries.toTypedArray())
+    private val topics = JBCheckBox("Allow Agent to select pages from approved topic results")
+    private val depth = JSpinner(SpinnerNumberModel(24, 1, 24, 1))
+    private val pages = JSpinner(SpinnerNumberModel(4096, 1, 4096, 1))
+    private val calls = JSpinner(SpinnerNumberModel(96, 1, 512, 1))
+    private val limits = FormBuilder.createFormBuilder()
+        .addLabeledComponent("Maximum descendant depth", depth)
+        .addLabeledComponent("Pages per root or topic session", pages)
+        .addLabeledComponent("Topic requests per Agent run", calls).panel.apply { isVisible = false }
     private val status = JLabel()
 
     fun createComponent(): JComponent {
         reset()
         val panel = FormBuilder.createFormBuilder()
             .addComponent(JLabel("Research for this project. Leave Space key blank for all permitted spaces."))
-            .addComponent(enabled).addComponent(tree).addComponent(links).addComponent(files).addComponent(vision)
+            .addComponent(enabled).addLabeledComponent("Research mode", mode)
+            .addComponent(topics).addComponent(tree).addComponent(links).addComponent(files).addComponent(vision)
+            .addComponent(com.intellij.ui.components.JBCheckBox("Show research limits").apply {
+                addActionListener { limits.isVisible = isSelected }
+            })
+            .addComponent(limits)
             .addComponent(JLabel("Agent accepts 64 tree roots. Enable Search pages for title links."))
             .addComponent(JLabel("Token access supports pages, descendants and index. Other features need a managed grant."))
             .addSeparator().addComponent(index).addComponent(background).addComponent(status)
@@ -144,6 +158,11 @@ internal class WikiConfigurable(private val project: Project) {
 
     fun reset() {
         val o = library.get(key)
+        mode.selectedItem = o.mode
+        topics.isSelected = o.topics
+        depth.value = o.maxDepth
+        pages.value = o.maxPages
+        calls.value = o.maxCalls
         enabled.isSelected = o.enabled
         tree.isSelected = o.tree
         links.isSelected = o.links
@@ -156,7 +175,9 @@ internal class WikiConfigurable(private val project: Project) {
     }
 
     private fun value() = WikiOptions(enabled.isSelected,tree.isSelected,links.isSelected,files.isSelected,
-        vision.isSelected,index.isSelected,background.isSelected,review.isSelected)
+        vision.isSelected,index.isSelected,background.isSelected,review.isSelected,
+        mode = mode.selectedItem as WikiMode, topics = topics.isSelected, maxDepth = depth.value as Int,
+        maxPages = pages.value as Int, maxCalls = calls.value as Int)
 
     fun isModified() = library.get(key).copy(binding = "") != value()
 
@@ -168,7 +189,12 @@ internal class WikiConfigurable(private val project: Project) {
             val binding = resolveBinding(token)
             if (!binding.grants.first().local && binding.grants.first().credentialVersion != token)
                 throw ConfigurationException("Disable Research while changing the managed token. Save, have its new binding approved, then enable Research.")
-            val details = binding.summary + "\n" + o.features().joinToString() +
+            if (library.get(key) == o.copy(binding = binding.digest) && token == binding.grants.first().credentialVersion)
+                return { id ->
+                    if (resolveBinding(id).digest != binding.digest) throw ConfigurationException("Research binding changed. Apply again.")
+                }
+            val details = binding.summary + "\nMode: ${o.mode}. Topic page selection: ${o.interactive()}. " +
+                "Depth: ${o.depth()}, pages: ${o.maxPages}, topic requests: ${o.maxCalls}." + "\n" + o.features().joinToString() +
                 "\nResearch may send excerpts to the selected internal model. The local index keeps IDs, versions, hashed keywords and traversal progress, without bodies." +
                 if (o.vision) "\nImage evidence will be sent to the selected vision model." else ""
             if (Messages.showOkCancelDialog(project, details, "Enable Confluence Research", "Enable", "Cancel",

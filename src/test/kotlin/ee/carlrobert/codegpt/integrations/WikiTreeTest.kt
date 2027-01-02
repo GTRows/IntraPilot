@@ -192,6 +192,192 @@ class WikiTreeTest {
         assertEquals(3, slices)
     }
 
+    private val topicOptions = options.copy(topics = true)
+    private var stopped = false
+    private var unavailable = false
+    private val traffic = mutableListOf<String>()
+    private var searchRows = (100..124).map(Int::toString)
+    private fun topic(o: WikiOptions = topicOptions, managed: List<ApprovedIntegration>? = null): WikiResearch {
+        val c = connection.copy(searchSpace = true)
+        val binding = WikiBinding(c, managed ?: listOf(IntegrationPolicy.research(c, "opaque").single()), o.binding)
+        return WikiResearch(o, binding) { grant, get, route ->
+            if (stopped) throw CancellationException()
+            assertEquals("docs.invalid", get.uri.host)
+            val path = get.uri.path.substringAfter("/rest/api/content/")
+            val query = get.uri.rawQuery
+            traffic.add(path)
+            fun listing(all: List<String>, limit: Int): ByteArray {
+                val start = query.substringAfter("start=").substringBefore("&").toInt()
+                val rows = all.drop(start).take(limit)
+                return mapper.writeValueAsBytes(mapOf("start" to start, "size" to rows.size,
+                    "results" to rows.map { node(it) }, "totalSize" to all.size,
+                    "_links" to if (start + rows.size < all.size) mapOf("next" to "https://outside.invalid") else emptyMap()))
+            }
+            if (path == "search") {
+                if (unavailable && grant.scope == "DOC") throw IntegrationIssue("httpError",403)
+                assertTrue(query.contains("expand=space,ancestors,version"))
+                listing(searchRows, 20)
+            } else {
+                val actual = requireNotNull(route)
+                assertTrue(actual.permits(grant, path, query))
+                if (path.endsWith("/child/page")) listing(children[actual.id].orEmpty(), 25)
+                else {
+                    if (restricted == path) throw IntegrationIssue("httpError",403)
+                    val body = mapOf("value" to (text[path] ?: "Value $path"), "truncated" to (path == truncated))
+                    mapper.writeValueAsBytes(node(path,true) + mapOf("body" to mapOf("storage" to body)))
+                }
+            }
+        }
+    }
+
+    private suspend fun WikiResearch.ask(action: String, handle: String = "", offset: Int = 0) =
+        request(action, if (action == "search" && handle.isEmpty()) "demo terms" else "", handle, offset)
+
+    private fun ResearchResult.handle(n: Int = 0) =
+        Regex("handle=([a-z0-9-]+)").findAll(evidence).toList()[n].groupValues[1]
+    private fun ResearchResult.next() = Regex("next=([a-z0-9-]+)").find(status)!!.groupValues[1]
+
+    @Test fun topicSelectionReachesThirdResultAndLastSectionUnderOnePageBudget() = runBlocking {
+        val session = topic(topicOptions.copy(maxPages = 1))
+        text["102"] = "x".repeat(12500) + "LAST-CODE"
+        val first = session.ask("search")
+        assertEquals(listOf("search"), traffic)
+        assertTrue(first.status.contains("0/1"))
+        val later = session.ask("search", first.next())
+        assertTrue(later.evidence.contains("page=124"))
+        assertEquals(later.handle(), session.ask("search", first.next()).handle())
+        val handle = first.handle(2)
+        assertTrue(session.ask("handles").evidence.contains(handle))
+        val page = session.ask("page", handle)
+        assertTrue(page.status.contains("offset=5000"))
+        val middle = session.ask("section", handle, 5000)
+        val last = session.ask("section", handle, 10000)
+        assertTrue(last.evidence.endsWith("LAST-CODE") && last.status.contains("Page 102 v1"))
+        assertEquals(text["102"], listOf(page,middle,last).joinToString("") { it.evidence.substringAfter('\n') })
+        assertTrue(runCatching { session.ask("page", first.handle()) }.exceptionOrNull() is WikiScopeProblem)
+        assertFalse("100" in traffic)
+        Unit
+    }
+
+    @Test fun topicListsPastUnrelatedParentAndPreservesReferenceBoundary() = runBlocking {
+        searchRows = listOf("1")
+        children["1"] = (100..124).map(Int::toString).onEach { parents[it] = listOf("1") } + "2"
+        children["3"] = listOf("1")
+        text["3"] = "nested-evidence"
+        val session = topic()
+        val parent = session.ask("search").handle()
+        val childList = session.ask("children", parent)
+        val child = session.ask("children",childList.next()).handle()
+        val leaf = session.ask("children",child).handle()
+        assertFalse(traffic.contains("1"))
+        assertTrue(session.ask("page",leaf).evidence.endsWith("nested-evidence"))
+        assertTrue(session.ask("children",leaf).status.contains("PARTIAL"))
+        val o = topicOptions.copy(links = true)
+        val managed = topic(o, listOf(grants().first().copy(research = o.features())))
+        text["1"] = """<ri:page ri:content-id="2"/><a href="https://other.invalid/3">other</a>"""
+        val report = managed.ask("page", managed.ask("search").handle())
+        assertTrue(report.evidence.contains("Reference from 1 to 2"))
+        assertFalse(report.evidence.contains("child="))
+    }
+
+    @Test fun interactivePolicyChecksDenyAncestorsAndRejectStaleOrInventedHandles() = runBlocking {
+        searchRows = listOf("1","2","9","8")
+        parents["2"] = listOf("9")
+        val session = topic(topicOptions.copy(tree = false), grants())
+        val first = session.ask("search")
+        assertTrue(first.status.contains("PARTIAL") && !first.evidence.contains("page=2"))
+        val count = traffic.size
+        assertTrue(runCatching { session.ask("page","1") }.isFailure)
+        assertTrue(runCatching { session.ask("children", first.handle()) }.isFailure)
+        assertEquals(count,traffic.size)
+        versions["1"] = 2
+        assertTrue(runCatching { session.ask("page",first.handle()) }.exceptionOrNull() is WikiScopeProblem)
+        val updated = session.ask("search").handle()
+        assertNotEquals(updated, first.handle())
+        parents["1"] = listOf("9")
+        assertTrue(runCatching { session.ask("page",updated) }.isFailure)
+        unavailable = true
+        val next = topic(topicOptions,grants())
+        assertTrue(next.ask("search", next.ask("search").next()).evidence.contains("page=8"))
+        stopped = true
+        assertTrue(runCatching { topic().ask("search") }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test fun directAndShallowModesStopBeforeFurtherNetworkCalls() = runBlocking {
+        val direct = options.copy(mode = WikiMode.DIRECT, tree = false)
+        assertEquals(1, engine(direct).explore(listOf(link("1"))).pages.size)
+        assertTrue(starts.isEmpty())
+        val shallow = engine(options.copy(mode = WikiMode.RESEARCH)).explore(listOf(link("1")))
+        assertEquals(listOf("1","2"), shallow.pages.map { it.id })
+        assertTrue(shallow.partial)
+        assertEquals(listOf(0),starts)
+        starts.clear()
+        assertTrue(engine(options.copy(maxPages = 1)).explore(listOf(link("1"))).partial)
+        assertTrue(starts.isEmpty())
+        val bounded = topic(topicOptions.copy(maxCalls = 1))
+        val h = bounded.ask("search").handle()
+        assertTrue(runCatching { bounded.ask("page",h) }.exceptionOrNull() is WikiScopeProblem)
+        val legacy = mapper.readValue("""{"enabled":true,"tree":true}""", WikiOptions::class.java)
+        assertFalse(legacy.interactive())
+        assertEquals("",legacy.scopeSuffix())
+        assertEquals(24,legacy.depth())
+        Unit
+    }
+
+    @Test fun overlappingTreesKeepBothRelationsWithoutDuplicatingEvidence() = runBlocking {
+        val delivery = WikiDelivery()
+        delivery.bind {}
+        val grant = listOf(IntegrationPolicy.research(connection,"opaque").single())
+        val result = WikiBatch.scan(listOf(link("1"), link("2")),index,base,10000,
+            { engine(options, grant) }, {}, {}, {}, delivery) { _, _ -> error("unexpected analysis") }
+        assertEquals(3, delivery.count)
+        val actual = requireNotNull(delivery.take())
+        assertEquals(1, Regex("Value 3").findAll(actual).count())
+        assertTrue(actual.contains("Root 1 | parent 2 | page 3") && actual.contains("Root 2 | parent 2 | page 3"))
+        assertTrue(result.contains("shared=2"))
+    }
+
+    @Test fun overlappingLongBodiesKeepUniqueCharactersAcrossUnequalSliceBoundaries() = runBlocking {
+        text["1"] = "p".repeat(8200)
+        text["2"] = "Z".repeat(70000)
+        val local = listOf(IntegrationPolicy.research(connection,"opaque").single())
+        val actual = StringBuilder()
+        val result = WikiBatch.scan(listOf(link("1"), link("2")),index,base,4096,
+            { engine(options, local) }, {}, {}, {}) { _, part ->
+            actual.append(part)
+            "OK"
+        }
+        assertEquals(70000, actual.count { it == 'Z' })
+        assertTrue(actual.contains("Root 2 | parent - | page 2"))
+        assertTrue(result.contains("shared="))
+    }
+
+    @Test fun deepTraversalVisitsGrandchildrenOfAllEighteenRoots() = runBlocking {
+        val roots = (100..117).map(Int::toString)
+        val expected = mutableSetOf<String>()
+        for (root in roots) {
+            expected.add(root)
+            children[root] = (1..10).map { root + "0" + it }.onEach { child ->
+                parents[child] = listOf(root)
+                children[child] = listOf(child + "8")
+                parents[child + "8"] = listOf(root, child)
+                expected.add(child)
+                expected.add(child + "8")
+            }
+        }
+        val local = listOf(IntegrationPolicy.research(connection,"opaque").single())
+        val actual = StringBuilder()
+        val result = WikiBatch.scan(roots.map(::link),index,base,4096,
+            { engine(options.copy(mode = WikiMode.DEEP),local) }, {}, {}, {}) { _, part ->
+            actual.append(part)
+            "OK"
+        }
+        val seen = Regex("""Value (\d+)""").findAll(actual).map { it.groupValues[1] }.toList()
+        assertEquals(378, seen.size)
+        assertEquals(expected, seen.toSet())
+        assertTrue(result.contains("Root 18/18") && result.contains("Traversal complete."))
+    }
+
     @Test fun managedSpacesAndRootsAreExplicit() {
         assertEquals(listOf("DOC","OPS"), grants().map { it.scope })
         assertEquals("DOC",grants(key = "DOC").single().scope)

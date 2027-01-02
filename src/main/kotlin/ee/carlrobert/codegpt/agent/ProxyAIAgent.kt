@@ -373,7 +373,18 @@ object ProxyAIAgent {
                 tool(ee.carlrobert.codegpt.agent.tools.IdeTool(project, sessionId, hookManager, events::approveToolCall))
             }
             if (linkReader != null) tool(linkReader)
-            val sources = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
+            val wiki = ee.carlrobert.codegpt.integrations.wikiOptions(project)
+            val confluence = ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE
+            val available = ee.carlrobert.codegpt.integrations.IntegrationReader.searchSources()
+            val topics = permitted == null && linkReader != null && wiki.interactive() &&
+                available[confluence]?.readResource == true
+            if (topics) {
+                val research = ConfluenceResearchTool(project, sessionId, hookManager, parentModelSelection, wiki)
+                requireNotNull(linkReader).research = research
+                tool(research)
+            }
+            val sources = if (topics || wiki.enabled && wiki.mode == ee.carlrobert.codegpt.integrations.WikiMode.DIRECT)
+                available - confluence else available
             if (permitted == null && sources.isNotEmpty()) tool(SearchInternalTool(project, sessionId, hookManager, sources, scoped = {
                     provider, connection, query, repository, options ->
                 val temporary = project.getService(ee.carlrobert.codegpt.toolwindow.agent.AgentToolWindowContentManager::class.java)

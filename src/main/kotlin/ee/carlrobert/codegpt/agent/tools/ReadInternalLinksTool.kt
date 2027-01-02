@@ -33,7 +33,8 @@ internal class ReadInternalLinksTool(
     data class Args(val requestId: String)
 
     private var delivery = WikiDelivery()
-    fun takeEvidence() = delivery.take()
+    var research: ConfluenceResearchTool? = null
+    fun takeEvidence() = listOfNotNull(research?.take(), delivery.take()).takeIf { it.isNotEmpty() }?.joinToString("\n")
     fun acknowledge() = delivery.acknowledge()
 
     private val wikiProject = project
@@ -43,6 +44,7 @@ internal class ReadInternalLinksTool(
     // Only the composer supplies targets. Model arguments cannot choose a URL or expand the scope.
     fun prepare(links: List<IntegrationLink>, goal: String = ""): Message.Tool.Call? {
         delivery = WikiDelivery()
+        research?.reset()
         if (links.isEmpty()) {
             pending.set(null)
             return null
@@ -64,7 +66,7 @@ internal class ReadInternalLinksTool(
         if (request.links.size > 1 && request.links.any { it.url == "resume confluence" })
             return "Resume must be submitted as a separate message."
         val resume = request.links.singleOrNull()?.url == "resume confluence"
-        val trees = research.enabled && research.tree && traversal != null
+        val trees = research.enabled && (research.tree || research.mode == ee.carlrobert.codegpt.integrations.WikiMode.DIRECT) && traversal != null
         if (resume && (!trees || !research.index)) return "Resume requires Research, descendants and the project index."
         if (request.links.size > 64 || request.links.size > IntegrationReader.MAX_LINKS &&
             (!trees || request.links.any { it.provider != ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE })) {
@@ -79,7 +81,7 @@ internal class ReadInternalLinksTool(
                 it.provider == ee.carlrobert.codegpt.integrations.IntegrationProvider.CONFLUENCE
             }) {
             "\nConfluence research: " + research.features().joinToString() +
-                if (research.tree) ". Include authorized descendants and process successive sections with the selected internal model." else ""
+                if (research.depth() > 0) ". Include authorized descendants to depth ${research.depth()} and process successive sections with the selected internal model." else ". Direct pages only."
         } else ""
         val requestAccess = ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalRequest(
             ee.carlrobert.codegpt.toolwindow.agent.ui.approval.ToolApprovalType.GENERIC,

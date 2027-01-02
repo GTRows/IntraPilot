@@ -32,7 +32,7 @@ internal class WikiRoute private constructor(val grant: ApprovedIntegration, val
 
     companion object {
         fun seed(grant: ApprovedIntegration, id: String): WikiRoute {
-            require(grant.provider == IntegrationProvider.CONFLUENCE && WikiFeature.TREE in grant.research)
+            require(grant.provider == IntegrationProvider.CONFLUENCE && WikiFeature.RESEARCH in grant.research)
             require(grant.permitsPage(id))
             return WikiRoute(grant, listOf(id))
         }
@@ -49,6 +49,7 @@ internal class WikiRoute private constructor(val grant: ApprovedIntegration, val
     }
 
     fun child(row: JsonNode): WikiRoute? {
+        if (WikiFeature.TREE !in grant.research) return null
         val next = row.path("id").asText()
         if (!IntegrationPolicy.identifier.matches(next) || next in path || next in grant.deniedPageIds ||
             (!grant.local && path.first() !in grant.treeRootIds && next !in grant.pageIds)) return null
@@ -58,7 +59,7 @@ internal class WikiRoute private constructor(val grant: ApprovedIntegration, val
     fun permits(approval: ApprovedIntegration, relative: String, query: String?): Boolean =
         approval === grant && when (relative) {
             id -> query == "expand=space,ancestors,version,body.storage"
-            "$id/child/page" -> query?.matches(Regex("expand=space,ancestors,version&start=[0-9]{1,6}&limit=25")) == true
+            "$id/child/page" -> WikiFeature.TREE in grant.research && query?.matches(Regex("expand=space,ancestors,version&start=[0-9]{1,6}&limit=25")) == true
             else -> false
         }
 }
@@ -127,10 +128,12 @@ internal class WikiTree(
         private set
     var gaps = 0
         private set
+    data class Span(val digest: String, val start: Int, val length: Int)
+    val spans = mutableListOf<Span>()
     val relations = mutableListOf<String>()
 
     suspend fun explore(links: List<IntegrationLink>, automatic: Boolean = false): WikiReport {
-        require(options.tree && grants.isNotEmpty() && links.size in 1..IntegrationReader.MAX_LINKS)
+        require((options.tree || options.mode == WikiMode.DIRECT) && grants.isNotEmpty() && links.size in 1..IntegrationReader.MAX_LINKS)
         grants.forEach(options::verify)
         var rejected = 0
         val roots = links.mapNotNull { link ->
@@ -190,7 +193,7 @@ internal class WikiTree(
 
     private suspend fun visit(route: WikiRoute) {
         val depth = route.path.lastIndex
-        if (depth > 24 || walk.completed.size >= 4096) {
+        if (depth > options.depth() || walk.completed.size >= options.maxPages) {
             missing("depth or page capacity reached. Select smaller roots")
             return
         }
@@ -236,6 +239,7 @@ internal class WikiTree(
                     val end = minOf(text.length, frame.position + remaining - 768)
                     val section = text.substring(frame.position, if (text[end - 1].isHighSurrogate()) end - 1 else end)
                     val url = route.grant.base.toASCIIString() + "/pages/viewpage.action?pageId=" + route.id
+                    spans.add(Span(digest, frame.position, text.length))
                     relations.add("Root $rootId | parent " + (route.path.dropLast(1).lastOrNull() ?: "-") +
                         " | page ${route.id} v$version | chars ${frame.position + 1}-${frame.position + section.length}/${text.length}")
                     pages.add(WikiPage(route.id, version, title, url, section))
@@ -253,7 +257,11 @@ internal class WikiTree(
             val pinned = if (route.grant.local && route.grant.scope.isEmpty())
                 WikiRoute.seed(route.grant.copy(scope = node.path("space").path("key").asText()), route.id)
             else route
-            children(pinned, frame)
+            if (options.mode != WikiMode.DIRECT) {
+                if (depth >= options.depth() || walk.completed.size >= options.maxPages)
+                    missing("child listing not inspected at depth or page limit", route.id)
+                else children(pinned, frame)
+            }
         } catch (_: Missing) {
             index.entries.remove(route.id)
             missing("page or listing inaccessible, moved or invalid", route.id)
@@ -292,6 +300,10 @@ internal class WikiTree(
                 trim(route.path.size)
             }
             for (row in rows) {
+                if (walk.completed.size >= options.maxPages) {
+                    missing("page limit. Remaining children not inspected", route.id)
+                    return
+                }
                 val child = route.child(row)
                 when {
                     child == null -> missing("unverified child. Check subtree permissions, space and ancestors")
@@ -306,6 +318,10 @@ internal class WikiTree(
             frame.listing = signature
             if (!data.path("_links").hasNonNull("next")) {
                 if (data.path("totalSize").asInt(frame.offset) > frame.offset) throw Missing()
+                break
+            }
+            if (walk.completed.size >= options.maxPages) {
+                missing("page limit. Further listings not inspected", route.id)
                 break
             }
             if (rows.isEmpty) throw Missing()

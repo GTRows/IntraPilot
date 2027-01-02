@@ -226,7 +226,7 @@ internal class WikiService(private val project: Project, private val scope: Coro
         val search = connection.searchSpace && !background && !citation && (query.isNotBlank() || lookupTitles ||
             access.allows(AgentOperation.INTERNAL_SEARCH, "CONFLUENCE"))
         val config = when {
-            background || citation -> options.copy(tree=false,links=false,files=false,vision=false,
+            background || citation || options.mode == WikiMode.DIRECT && !review && treeLinks.isEmpty() -> options.copy(tree=false,links=false,files=false,vision=false,
                 index=background,background=background,review=false)
             temporary || revalidate -> options.copy(index=false,background=false)
             else -> options

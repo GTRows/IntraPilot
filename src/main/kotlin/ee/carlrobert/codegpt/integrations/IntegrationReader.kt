@@ -167,6 +167,11 @@ internal object IntegrationReader {
         }
     }
 
+    internal fun verifyResearchText(grant: ApprovedIntegration, text: String) {
+        val token = CredentialsStore.getApprovedCredential(CONFLUENCE.credentialKey, grant.credentialVersion)
+        require(token !in text)
+    }
+
     internal fun verifyWikiText(grant: ApprovedIntegration, report: WikiReport) {
         val token = CredentialsStore.getApprovedCredential(CONFLUENCE.credentialKey,grant.credentialVersion)
         require(report.pages.none { token in it.text || token in it.title || token in it.url })

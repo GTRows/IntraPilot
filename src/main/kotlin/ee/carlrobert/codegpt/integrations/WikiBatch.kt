@@ -41,6 +41,8 @@ internal object WikiBatch {
         val buffer = StringBuilder()
         var notes = ""
         var calls = 0
+        data class Receipt(val start: Int, val end: Int, val source: String)
+        val evidence = mutableMapOf<String, MutableList<Receipt>>()
         var slices = 0
         var partial = false
         suspend fun flush() {
@@ -80,23 +82,55 @@ internal object WikiBatch {
                     val engine = tree()
                     val report = engine.explore(listOf(link), automatic = true)
                     checkReport(report)
-                    delivery?.record(report, engine.relations, limit)
+                    val shared = mutableListOf<String>()
+                    val distinct = report.pages.mapIndexed { idx, page ->
+                        val relation = engine.relations[idx]
+                        val span = engine.spans[idx]
+                        val previous = evidence.getOrPut(fingerprint("${page.url}|${page.version}|${span.digest}")) { mutableListOf() }
+                        val end = span.start + page.text.length
+                        var start = span.start
+                        val added = mutableListOf<Receipt>()
+                        val content = StringBuilder()
+                        fun deliver(until: Int) {
+                            if (until <= start) return
+                            val range = relation.substringBefore(" | chars ") + " | chars ${start + 1}-$until/${span.length}"
+                            val text = page.text.substring(start - span.start, until - span.start)
+                            val first = (delivery?.count ?: 0) + 1
+                            val slice = WikiPage(page.id, page.version, page.title, page.url, text)
+                            delivery?.record(WikiReport(listOf(slice), report.warnings, ""), listOf(range), limit)
+                            val source = "root $number" + if (delivery == null) "" else " sections $first-${delivery.count}"
+                            added.add(Receipt(start, until, source))
+                            if (range != relation) content.appendLine(range)
+                            content.appendLine("[Page ${page.id} v${page.version}](${page.url}) ${page.title}").appendLine(text)
+                        }
+                        for (receipt in previous) {
+                            if (receipt.start >= end) break
+                            if (receipt.end <= start) continue
+                            deliver(receipt.start)
+                            shared.add("${page.id} v${page.version} via ${receipt.source}")
+                            start = receipt.end
+                        }
+                        deliver(end)
+                        previous.addAll(added)
+                        if (added.isNotEmpty()) previous.sortBy { it.start }
+                        content
+                    }
                     val range = if (delivery == null || delivery.count < rootStart) "" else
                         " sections=$rootStart-${delivery.count}"
                     val root = engine.rootId.ifEmpty { "unresolved" }
                     val gap = engine.gaps + if (engine.rootId.isEmpty()) 1 else 0
                     val line = "Root $number/${roots.size} [$root] unique=${engine.completed} missing/excluded=$gap pending=${engine.pending}$range"
                     val reason = report.warnings.joinToString()
-                    progress("Group ${group + 1}. " + line + (if (reason.isEmpty()) "" else " $reason") +
+                    val aliases = if (shared.isEmpty()) "" else " Shared pages: " + shared.joinToString()
+                    progress("Group ${group + 1}. " + line + aliases + (if (reason.isEmpty()) "" else " $reason") +
                         "\n" + engine.relations.joinToString("\n"))
                     val signature = engine.relations.joinToString()
                     stalled = if (engine.pending && (signature.isEmpty() || signature == last)) stalled + 1 else 0
                     last = signature
                     if (stalled == 0) {
-                        buffer.appendLine(line).appendLine(reason)
-                        report.pages.forEachIndexed { idx, page ->
-                            buffer.appendLine(engine.relations[idx])
-                                .appendLine("[Page ${page.id} v${page.version}](${page.url}) ${page.title}").appendLine(page.text)
+                        buffer.appendLine(line).appendLine(reason).appendLine(aliases)
+                        distinct.forEachIndexed { idx, content ->
+                            buffer.appendLine(engine.relations[idx]).append(content)
                         }
                     }
                     if (engine.pending || buffer.length > limit || notes.isNotEmpty() && position == batch.lastIndex) flush()
@@ -107,7 +141,7 @@ internal object WikiBatch {
                             partial = true
                             if (path != null) backlog.add(path)
                         }
-                        ledger.add(line + if (engine.pending) " stalled" else "")
+                        ledger.add(line + (if (shared.isEmpty()) "" else " shared=${shared.size}") + if (engine.pending) " stalled" else "")
                         break
                     }
                     if (stalled == 0) save()
