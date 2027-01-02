@@ -77,7 +77,7 @@ class WikiTreeTest {
             }
         }
 
-    internal suspend fun manyRoots(links: List<IntegrationLink>, count: Int, width: Int, persistent: Boolean, delivery: WikiDelivery = WikiDelivery()): String {
+    internal suspend fun manyRoots(links: List<IntegrationLink>, count: Int, width: Int, persistent: Boolean, delivery: WikiDelivery = WikiDelivery(), failNote: Boolean = false): String {
         delivery.bind {}
         val roots = (100 until 100 + count).map(Int::toString)
         roots.forEach { id ->
@@ -87,6 +87,7 @@ class WikiTreeTest {
         val local = listOf(IntegrationPolicy.research(connection, "opaque").single())
         val result = WikiBatch.scan(links, index, base, 4096,
             { engine(options.copy(index = persistent), local) }, {}, {}, {}, delivery) { _, evidence ->
+                if (failNote && evidence.contains("Value 10601\n")) throw SectionProblem(NoteIssue.TIMEOUT)
                 seen.add(evidence)
                 "CITATION " + seen.size
             }
@@ -96,6 +97,11 @@ class WikiTreeTest {
             assertTrue(requireNotNull(delivery.take()).contains("Value " + attempts[n - 1]))
         }
         assertFalse(delivery.select("$prefix:0"))
+        if (failNote) {
+            assertTrue(result.contains("PARTIAL") && result.contains("TIMEOUT") && result.contains("Root 18/18"))
+            assertEquals(listOf(link("106")), WikiBatch.resume(base,index))
+            return result
+        }
         val body = seen.joinToString("")
         val all = roots.flatMap { listOf(it) + children.getValue(it) }
         assertEquals(count * (width + 1), all.size)
@@ -104,6 +110,169 @@ class WikiTreeTest {
         assertTrue(index.pendingRoots.isEmpty() && index.walks.isEmpty())
         assertTrue(result.contains("Root $count/$count") && result.contains("unique=" + (width + 1)))
         return result
+    }
+
+    @Test fun sectionProblemsAreBoundedDistinctAndDoNotLeakInputs() = runBlocking {
+        val events = mutableListOf<String>()
+        for (reason in listOf(NoteIssue.EMPTY, NoteIssue.THINKING_ONLY, NoteIssue.TIMEOUT, NoteIssue.TRANSIENT)) {
+            var count = 0
+            val notes = WikiSectionNotes({ events.add(it) }, null) { _, _ ->
+                if (++count == 2) "ok" else when (reason) {
+                    NoteIssue.EMPTY -> " "
+                    NoteIssue.THINKING_ONLY -> "<think>hidden-text</think>"
+                    NoteIssue.TIMEOUT -> throw java.net.SocketTimeoutException("hidden-text")
+                    else -> throw java.io.IOException("hidden-text")
+                }
+            }
+            assertTrue(notes.submit("hidden-text", "fixture"))
+            assertEquals(2, count)
+            assertTrue(events.any { it.contains("reason=$reason ") })
+        }
+        val delivery = WikiDelivery().apply { bind {} }
+        val pieces = mutableListOf<String>()
+        val notes = WikiSectionNotes({ events.add(it) }, delivery) { _, text ->
+            if (text.length > 600) "x".repeat(4001) else {
+                pieces.add(text)
+                "citation-${pieces.size}"
+            }
+        }
+        val input = "x".repeat(511) + "\uD834\uDD1E" + "y".repeat(511)
+        assertTrue(notes.submit(input, "fixture"))
+        assertEquals(3, notes.calls)
+        assertEquals(input, pieces.joinToString(""))
+        assertTrue(pieces.none { it.last().isHighSurrogate() })
+        assertTrue(events.none { it.contains("hidden-text") })
+        val receipts = mutableSetOf<String>()
+        val split = WikiSectionNotes({}, null) { _, part ->
+            if (part.length > 600) throw SectionProblem(NoteIssue.CONTEXT)
+            if (part.startsWith("b")) throw SectionProblem(NoteIssue.TIMEOUT)
+            "valid"
+        }
+        val pair = "a".repeat(512) + "b".repeat(512)
+        assertFalse(split.submit(pair, "fixture", key = "receipt", receipts = receipts))
+        val resumed = WikiSectionNotes({}, null) { _, part ->
+            assertEquals("b".repeat(512), part)
+            "recovered"
+        }
+        assertTrue(resumed.submit(pair, "fixture", key = "receipt", receipts = receipts))
+        assertEquals(1, resumed.calls)
+        val permanent = WikiSectionNotes({}, null) { _, _ -> "" }
+        assertFalse(permanent.submit("z".repeat(5000), "fixture"))
+        assertEquals(8, permanent.calls)
+        fun http(code: Int) = ai.koog.http.client.KoogHttpClientException(clientName = "fixture",
+            statusCode = code, errorBody = null, message = "hidden-text", cause = null)
+        assertEquals(WikiGap.AUTH, (sectionFailure(http(403)) as WikiScopeProblem).gap)
+        assertEquals(NoteIssue.TRANSIENT, (sectionFailure(http(503)) as SectionProblem).issue)
+        assertEquals(NoteIssue.TIMEOUT, (sectionFailure(http(504)) as SectionProblem).issue)
+        assertTrue(sectionFailure(CancellationException()) is CancellationException)
+    }
+
+    @Test fun failedNotesKeepOnlyAffectedRootAndRecoverAfterLegacyResume() = runBlocking {
+        val roots = (100..117).map(Int::toString)
+        roots.forEach { root ->
+            children[root] = (1..10).map { root + "0" + it }.onEach { parents[it] = listOf(root) }
+        }
+        val local = listOf(IntegrationPolicy.research(connection, "opaque").single())
+        val store = WikiLibrary()
+        store.save("fixture", options)
+        index.pendingRoots = roots.map { requireNotNull(WikiBatch.savedPath(base,link(it))) }.toMutableList()
+        store.remember("fixture", options, store.revision("fixture"), index)
+        index = store.index("fixture", options)
+        val events = mutableListOf<String>()
+        val delivery = WikiDelivery().apply { bind {} }
+        val accepted = mutableListOf<String>()
+        fun save() = store.remember("fixture", options, store.revision("fixture"), index)
+        val result = WikiBatch.scan(WikiBatch.resume(base, index), index, base, 1600,
+            { engine(options, local) }, {}, ::save, { events.add(it) }, delivery) { _, part ->
+            if (part.contains("Value 10101\n")) throw SectionProblem(NoteIssue.TIMEOUT)
+            accepted.add(part)
+            "ok"
+        }
+        assertTrue(result, result.startsWith("PARTIAL"))
+        assertTrue(result, result.contains("missingNotes=1") && result.contains("TIMEOUT"))
+        assertTrue(accepted.any { "Value 117010" in it })
+        assertEquals(198, delivery.count)
+        assertTrue(delivery.summary()!!.contains("attempted=198"))
+        val token = delivery.manifest().substringAfter("requestId=").substringBefore(":N")
+        assertTrue(delivery.select("$token:note:1"))
+        assertTrue(delivery.take()!!.contains("ok"))
+        delivery.acknowledge()
+        assertTrue(delivery.summary()!!.contains("mainModelReceipts=1"))
+        assertTrue(delivery.interrupted().contains("attempted=198"))
+        val fresh = WikiLibrary().also { it.loadState(store.state) }
+        index = fresh.index("fixture", options)
+        assertEquals(listOf(link("101")), WikiBatch.resume(base, index))
+        assertFalse(store.state.indexes.values.single().contains("Value "))
+        val retry = mutableListOf<String>()
+        val tail = WikiBatch.scan(WikiBatch.resume(base,index),index,base,1600,
+            { engine(options,local) }, {}, {}, {}) { _, part -> retry.add(part); "restored" }
+        assertEquals(1, retry.size)
+        assertTrue(tail.contains("Traversal complete."))
+        assertTrue(index.pendingRoots.isEmpty() && index.walks.isEmpty())
+        assertTrue(events.any { it.contains("stage=notes") })
+    }
+
+    @Test fun cancellationBetweenBufferedRootsKeepsTheUnconfirmedRootOnly() = runBlocking {
+        val store = WikiLibrary().also { it.save("fixture", options) }
+        var calls = 0
+        text["1"] = "A".repeat(350)
+        text["8"] = "B".repeat(350)
+        val error = runCatching {
+            WikiBatch.scan(listOf(link("1"), link("8")), index, base, 1024, { engine() }, {},
+                { store.remember("fixture",options,store.revision("fixture"),index) }, {}) { _, part ->
+                if (part.contains("Value 7")) throw CancellationException()
+                calls++
+                "acknowledged"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is CancellationException)
+        assertEquals(1, calls)
+        assertEquals(listOf(link("8")), WikiBatch.resume(base,store.index("fixture", options)))
+    }
+
+    @Test fun interruptedRangeRetainsPriorReceiptAndRejectsStaleEvidence() = runBlocking {
+        text["1"] = "body".repeat(2000)
+        val store = WikiLibrary().also { it.save("fixture", options) }
+        fun save() = store.remember("fixture", options, store.revision("fixture"), index)
+        var requests = 0
+        val error = runCatching {
+            WikiBatch.scan(listOf(link("1")), index, base, 2000, { engine() }, {}, ::save, {}) { _, _ ->
+                if (++requests == 2) throw CancellationException()
+                "notes"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is CancellationException)
+        val saved = store.state.indexes.values.single()
+        assertFalse(saved.contains("bodybody") || saved.contains("notes"))
+        index = store.index("fixture", options)
+        val firstResume = WikiBatch.scan(WikiBatch.resume(base, index), index, base, 2000,
+            { engine() }, {}, ::save, {}) { _, _ -> throw SectionProblem(NoteIssue.TIMEOUT) }
+        assertTrue(firstResume.contains("PARTIAL"))
+        assertEquals(listOf(link("1")), WikiBatch.resume(base, index))
+        index = store.index("fixture", options)
+        versions["1"] = 2
+        val recovered = mutableListOf<String>()
+        WikiBatch.scan(WikiBatch.resume(base, index), index, base, 2000,
+            { engine() }, {}, ::save, {}) { _, part -> recovered.add(part); "ok" }
+        assertTrue(recovered.first().contains("Page 1 v2"))
+        assertTrue(index.pendingRoots.isEmpty())
+    }
+
+    @Test fun invalidTopicHandlesDoNotIssueRequestsOrReplaceTreeResults() = runBlocking {
+        searchRows = (100..139).map(Int::toString)
+        val session = topic()
+        val hits = session.ask("search")
+        val n = traffic.size
+        assertTrue(session.accepts("search", hits.next(), 0))
+        assertFalse(session.accepts("page", hits.next(), 0))
+        assertFalse(session.accepts("search", hits.handle(), 0))
+        assertFalse(session.accepts("children", "expired:5", 0))
+        assertFalse(session.accepts("section", hits.handle(), -1))
+        assertEquals(n, traffic.size)
+        val links = (100..116).map { link(it.toString()) }
+        val input = links.joinToString("\n") { it.url } + "\n" + links.first().url + "\nhttps://external.invalid/unapproved"
+        assertTrue(IntegrationReader.linkCounts(input, links).contains(
+            "submitted=19 accepted=17 duplicate=1 unsupportedOrExcluded=1"))
     }
 
     @Test fun fiftyRootsAcrossGroups() = runBlocking {
@@ -121,7 +290,7 @@ class WikiTreeTest {
         assertTrue(result.contains("PARTIAL") && result.contains("Root 3/3") && result.contains("unique=3"))
         assertTrue(received.contains("parent 2 | page 3 v1"))
         assertEquals(12000, Regex("abcdefghij").findAll(received.toString().substringAfter("Page 2\n")
-            .replace(Regex("(?s)\nRoot 2/3.*?Page 2\n"), "")).count())
+            .replace(Regex("(?s)\nRoot 1 [|].*?Page 2\n"), "")).count())
         assertTrue(index.walks.isEmpty())
     }
 

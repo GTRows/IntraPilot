@@ -36,8 +36,13 @@ internal class ReadInternalLinksTool(
     var research: ConfluenceResearchTool? = null
     fun takeEvidence() = listOfNotNull(research?.take(), delivery.take()).takeIf { it.isNotEmpty() }?.joinToString("\n")
     fun acknowledge() = delivery.acknowledge()
-    fun coverage() = listOfNotNull(delivery.summary()?.let { "Link scan: $it" },
-        research?.coverage()?.let { "Topic: $it" }).takeIf { it.isNotEmpty() }?.joinToString("\n")
+    private var inputs = ""
+    private var invalidSelection = false
+    fun incompleteTree() = delivery.partial || delivery.count > 0 && (invalidSelection || research?.invalidHandle == true)
+    fun coverage() = listOfNotNull(delivery.summary()?.let { "Link scan: $inputs $it" },
+        if (invalidSelection) "INVALID_HANDLE: use the issued ReadInternalLinks section ID." else null,
+        if (research?.invalidHandle == true) "Topic: INVALID_HANDLE. No scope inference. Keep tree results." else
+            research?.coverage()?.let { "Topic: $it" }).takeIf { it.isNotEmpty() }?.joinToString("\n")
 
     private val wikiProject = project
     private data class Pending(val id: String, val links: List<IntegrationLink>, val goal: String)
@@ -46,6 +51,8 @@ internal class ReadInternalLinksTool(
     // Only the composer supplies targets. Model arguments cannot choose a URL or expand the scope.
     fun prepare(links: List<IntegrationLink>, goal: String = ""): Message.Tool.Call? {
         delivery = WikiDelivery()
+        invalidSelection = false
+        inputs = IntegrationReader.linkCounts(goal, links)
         research?.reset()
         if (links.isEmpty()) {
             pending.set(null)
@@ -58,7 +65,13 @@ internal class ReadInternalLinksTool(
     }
 
     override suspend fun doExecute(args: Args): String {
-        if (delivery.select(args.requestId)) return "Section selected for this model request only."
+        if (delivery.select(args.requestId)) {
+            invalidSelection = false
+            return "Section selected for this model request only."
+        }
+        invalidSelection = delivery.count > 0
+        if (delivery.count > 0) return "PARTIAL reason=INVALID_HANDLE. Do not retry. " +
+            (delivery.summary()?.let { delivery.manifest() } ?: "Evidence unavailable.")
         val request = pending.get()
         if (request == null || request.id != args.requestId || !pending.compareAndSet(request, null)) {
             return "No pending user-submitted links. Use existing results and do not retry."
@@ -113,24 +126,26 @@ internal class ReadInternalLinksTool(
                 check(research == ee.carlrobert.codegpt.integrations.wikiOptions(wikiProject))
                 if (resume) {
                     val library = com.intellij.openapi.components.service<ee.carlrobert.codegpt.integrations.WikiLibrary>()
+                    delivery.approvedQueue = resumePreview
                     check(resumePreview == library.index(wikiProject.locationHash, research).pendingRoots)
                 }
                 val other = request.links - wiki.toSet()
                 val evidence = if (trees) {
                     val selected = if (denied) wiki - titles.toSet() else wiki
+                    delivery.partial = denied
                     (if (denied) "PARTIAL: title lookup denied for ${titles.size} links.\n" else "") +
-                        requireNotNull(traversal).invoke(selected, research, request.goal, delivery)
+                        requireNotNull(traversal).invoke(selected, research, request.goal, delivery) + "\n$inputs"
                 } else scoped.invoke(wiki, research)
                 if (other.isEmpty()) evidence else evidence + "\n\n" + IntegrationReader.previewLinks(other, read)
             } else IntegrationReader.previewLinks(request.links, read)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: ee.carlrobert.codegpt.integrations.WikiScopeProblem) {
-            delivery = WikiDelivery()
-            "Confluence research blocked. " + error.reason
+            "PARTIAL tree stage=scan reason=${error.gap}. " + error.reason + " " + delivery.interrupted()
         } catch (error: Exception) {
-            delivery = WikiDelivery()
-            "The IDE could not retrieve the requested content. " + IntegrationReader.diagnostic(error)
+            if (error is com.intellij.openapi.progress.ProcessCanceledException) throw error
+            if (delivery.coverage != null) "PARTIAL tree stage=scan reason=UNKNOWN. " + delivery.interrupted()
+            else "The IDE could not retrieve the requested content. " + IntegrationReader.diagnostic(error)
         }
     }
 

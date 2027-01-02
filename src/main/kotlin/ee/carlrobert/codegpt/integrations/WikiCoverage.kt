@@ -55,6 +55,8 @@ internal class WikiCoverage {
     private val children = mutableSetOf<String>()
     private val results = mutableSetOf<String>()
     private val blocked = mutableSetOf<String>()
+    fun denials() = blocked.filter { it.substringBefore('/').all(Char::isDigit) }
+    fun restoreDenials(operations: Set<String>) { blocked.addAll(operations) }
     private val ancestry = mutableMapOf<String, Set<String>>()
     private val listingRows = mutableSetOf<Triple<String, Int, String>>()
     private var requests = 0

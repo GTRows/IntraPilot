@@ -4379,6 +4379,26 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals("preserve", Files.readString(original))
     }
 
+    fun testMalformedFourthCallDoesNotCreateAFourthFileReceipt() {
+        val root = useSearchContentRoot()
+        for (n in 1..3) addSearchFile(root, "samples/$n.txt", "before")
+        var approvals = 0
+        val output = runParentFixture(approve = { approvals++; true }, maxSteps = 40) { turn, _ ->
+            when (turn) {
+                1 -> (1..3).map { n ->
+                    PromptMessage.Tool.Call("edit-$n", "Edit",
+                        """{"file_path":"samples/$n.txt","old_string":"before","new_string":"after","short_description":"Update"}""",
+                        ResponseMetaInfo.Empty)
+                }
+                2 -> listOf(PromptMessage.Tool.Call("invalid", "Edit", "{}", ResponseMetaInfo.Empty))
+                else -> listOf(PromptMessage.Assistant("All four saved.", ResponseMetaInfo.Empty))
+            }
+        }
+        assertEquals(3, approvals)
+        assertThat(output).startsWith("Incomplete:").contains("verified=3 unresolved=0", "NOT_EXECUTED Edit")
+            .doesNotContain("UNVERIFIED <", "All four saved.")
+    }
+
     fun testAgentRejectsInventedSuccessAndKeepsPerFileReceipts() {
         val root = useSearchContentRoot()
         for (n in 1..8) addSearchFile(root, "samples/$n.txt", "before")
@@ -6933,6 +6953,13 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
             assertThat(messages.filterIsInstance<PromptMessage.Tool.Result>().single().content)
                 .contains("Root 18/18", "CITATION", "unique=11")
 
+            val failed = ReadInternalLinksTool(project, "partial", approvedLinkHooks(), traversal = { batch, _, _, delivery ->
+                ee.carlrobert.codegpt.integrations.WikiTreeTest().manyRoots(batch, 18, 10, true, delivery, true)
+            }, scoped = { _, _ -> error("Unexpected ordinary read") })
+            val partial = captureAgentTurn(message, false, failed, recall = true, treeGap = true)
+            assertThat(partial.filterIsInstance<PromptMessage.Tool.Result>().single().content)
+                .contains("missingNotes=1", "TIMEOUT", "Root 18/18")
+
             val fifty = submitConfluenceMessage(base, "Inspect trees\n" + (100..149).joinToString("\n") {
                 "$base/pages/viewpage.action?pageId=$it"
             })
@@ -7013,7 +7040,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
 
     private fun captureAgentTurn(
         input: MessageWithContext, resume: Boolean = true, linkReader: ReadInternalLinksTool? = null,
-        requestAnotherTool: Boolean = false, recall: Boolean = false
+        requestAnotherTool: Boolean = false, recall: Boolean = false, treeGap: Boolean = false
     ): List<PromptMessage> {
         val session = "selection-continuation-fixture"
         val continuations = java.util.concurrent.ConcurrentHashMap<String, PendingRunContinuation>()
@@ -7091,6 +7118,8 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         try {
             val output = runBlocking { withTimeout(15_000) { agent.run(input) } }
             if (requestAnotherTool) assertThat(output).startsWith("Incomplete: step budget")
+            else if (treeGap) assertThat(output).startsWith("Incomplete:").contains("attempted=198", "TIMEOUT", "pending=1")
+                .doesNotContain("Finished.")
             else if (recall) assertThat(output).startsWith("Finished.").contains(
                 "listingRows=180 edges=180 children=180", "attempted=198", "denied=0 unknown=0")
             else if (input.submittedLinks.size == 50) assertThat(output).startsWith("Finished.").contains(
@@ -8389,6 +8418,17 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
         assertEquals("widget", Files.readString(root.resolve("webapp/example.txt")))
     }
 
+    fun testMalformedEditBatchesNeverReachApproval() {
+        val change = """{"old_string":"a","new_string":"b"}"""
+        val duplicate = """{"file_path":"x","file_path":"y","old_string":"a","new_string":"b","short_description":"test"}"""
+        for ((tool, data) in listOf("Edit" to duplicate, "Edit" to "", "MultiEdit" to "{}",
+            "MultiEdit" to """{"file_path":"x","edits":[$change,$change],"short_description":"test"}""",
+            "MultiEdit" to """{"file_path":"x","edits":[$change,{"old_string":"","new_string":"z"}],"short_description":"test"}""")) {
+            val call = PromptMessage.Tool.Call("invalid", tool, data, ResponseMetaInfo.Empty)
+            assertEquals("{}", ee.carlrobert.codegpt.agent.prepareToolCall(call).content)
+        }
+    }
+
     fun testInvalidEditIsSafeInGraphAndCard() {
         val root = useSearchContentRoot()
         addSearchFile(root, "docs/example.md", "before")
@@ -8424,7 +8464,7 @@ class FunctionalEdgeCasesTest : BasePlatformTestCase() {
                 else -> error("Unexpected retry")
             }
         }
-        assertThat(output).startsWith("Incomplete:").contains("UNVERIFIED <invalid Edit arguments>")
+        assertThat(output).startsWith("Incomplete:").contains("NOT_EXECUTED Edit invalid arguments")
             .doesNotContain(marker, "example.md")
         assertEquals("before", Files.readString(root.resolve("docs/example.md")))
     }

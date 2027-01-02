@@ -775,7 +775,8 @@ internal class SingleRunStrategyProvider(
                         }
                         val guidance = queuedMessages.filter { it.steer }.map { it.uiText }
                         if (guidance.isNotEmpty()) events.onSteeringAccepted(guidance)
-                        linkReader?.prepare(queuedMessages.flatMap { it.submittedLinks }, queuedMessages.joinToString("\n") { it.uiText })?.let { call ->
+                        val submitted = queuedMessages.flatMap { it.submittedLinks }
+                        if (submitted.isNotEmpty()) linkReader?.prepare(submitted, queuedMessages.joinToString("\n") { it.uiText })?.let { call ->
                             appendPrompt { message(call) }
                             return@writeSession listOf(call)
                         }
@@ -858,6 +859,7 @@ private suspend fun AIAgentLLMWriteSession.requestResponses(
         return responses
             .map {
                 if (it is Message.Tool.Call && it.tool != ExitTool.name) {
+                    if (it.tool == "Edit" || it.tool == "MultiEdit") return@map prepareToolCall(it)
                     val normalizedArgs = normalizeToolArgumentsJson(it.content) ?: "{}"
                     if (normalizedArgs == it.content) {
                         it
@@ -976,12 +978,14 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     if (pinned) rewritePrompt { original.copy(messages = outgoing) }
     val modelResponses = try {
         discardPrematureAgentExit(requestResponses(stream, executor, config, events,
-            answerOnly || contextOnly, recovery, lines != null || focused || snapshot != null, focused)).map(::prepareToolCall)
+            answerOnly || contextOnly, recovery, lines != null || focused || snapshot != null || wikiReader?.incompleteTree() == true, focused)).map(::prepareToolCall)
     } finally {
         if (pinned) rewritePrompt { original }
     }
     currentCoroutineContext().ensureActive()
-    if (wikiEvidence != null && modelResponses.isNotEmpty()) wikiReader.acknowledge()
+    if (wikiEvidence != null && modelResponses.any {
+            it is Message.Tool.Call || it is Message.Assistant && it.content.isNotBlank()
+        }) wikiReader.acknowledge()
     val limited = if (focused) {
         val call = modelResponses.filterIsInstance<Message.Tool.Call>().singleOrNull()
         val args = call?.takeIf { it.tool == EditTool.NAME }?.let {
@@ -1026,15 +1030,17 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
     val terminal = candidate.none { it is Message.Tool.Call }
     val report = if (terminal) saves.report() else null
     val coverage = if (terminal) wikiReader?.coverage() else null
-    val footer = listOfNotNull(report?.takeIf { saves.unresolved() || saves.multiple() }, coverage).joinToString("\n\n")
+    val treeGap = terminal && wikiReader?.incompleteTree() == true
+    val footer = listOfNotNull(if (treeGap) "Incomplete: review open research items. Topic errors do not erase link scan results." else null,
+        report?.takeIf { saves.unresolved() || saves.multiple() }, coverage).joinToString("\n\n")
     val response = if (footer.isBlank()) candidate else {
-        val summary = if (saves.unresolved()) footer else listOf(assistantText(candidate), footer)
+        val summary = if (saves.unresolved() || treeGap) footer else listOf(assistantText(candidate), footer)
             .filter { it.isNotBlank() }.joinToString("\n\n")
         listOf(Message.Assistant(summary, ai.koog.prompt.message.ResponseMetaInfo.Empty))
     }
     if (turn != null && response.none { it is Message.Tool.Call }) {
         turn.finish(when {
-            saves.unresolved() -> TerminalOutcome.INCOMPLETE
+            saves.unresolved() || treeGap -> TerminalOutcome.INCOMPLETE
             lines != null -> if (lines.verified(assistantText(response))) TerminalOutcome.ANSWER else TerminalOutcome.INCOMPLETE
             finalOnly != null || recovery?.finalLookup == true || limited !== modelResponses -> TerminalOutcome.INCOMPLETE
             exitResponse != null -> TerminalOutcome.EXIT
@@ -1043,7 +1049,7 @@ private suspend fun AIAgentLLMWriteSession.requestAndPublish(
         })
     }
     appendableResponses(response, model.provider).forEach { appendPrompt { message(it) } }
-    if (stream && (snapshot != null || lines != null || focused && response.none { it is Message.Tool.Call })) {
+    if (stream && (treeGap || snapshot != null || lines != null || focused && response.none { it is Message.Tool.Call })) {
         events.onTextReceived(assistantText(response))
     } else if (stream && footer.isNotEmpty() && exitResponse == null && limited === modelResponses) {
         events.onTextReceived("\n\n" + footer)

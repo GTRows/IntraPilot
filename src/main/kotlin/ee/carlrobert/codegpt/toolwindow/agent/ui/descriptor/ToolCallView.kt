@@ -260,8 +260,10 @@ private class ToolCallHeaderPanel(
     }
 
     fun updateCompletionStatus(success: Boolean, result: Any?) {
-        status.text = CodeGPTBundle.get(if (success) "ui.tool.done" else "ui.tool.failed")
-        status.icon = if (success) PilotIcon.DONE else PilotIcon.ERROR
+        val partial = result is String && (result.startsWith("PARTIAL") ||
+            result.startsWith("Source coverage") && result.contains("PARTIAL"))
+        status.text = if (partial) "Partial" else CodeGPTBundle.get(if (success) "ui.tool.done" else "ui.tool.failed")
+        status.icon = if (success && !partial) PilotIcon.DONE else PilotIcon.ERROR
         descriptor.fileLink?.let { fileLink ->
             if (success && !fileLink.enabled && fileLink.path.isNotBlank() && result != null) {
                 this.fileLink?.isEnabled = true

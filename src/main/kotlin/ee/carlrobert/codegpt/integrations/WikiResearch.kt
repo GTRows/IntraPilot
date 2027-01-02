@@ -56,6 +56,18 @@ internal class WikiResearch(
         return requireNotNull(IntegrationPolicy.mapper.readTree(data))
     }
 
+    fun accepts(action: String, ref: String, offset: Int): Boolean {
+        if (offset < 0 || offset != 0 && action !in setOf("handles", "section")) return false
+        val next = cursors[ref]
+        return when (action) {
+            "handles" -> ref.isEmpty() && offset in handles.indices
+            "search" -> ref.isEmpty() || next?.parent == ""
+            "page", "section" -> ref in pages
+            "children" -> ref in pages || next?.parent in pages
+            else -> false
+        }
+    }
+
     suspend fun checked(action: String, query: String, ref: String, offset: Int): ResearchResult =
         try {
             request(action, query, ref, offset)
@@ -70,6 +82,7 @@ internal class WikiResearch(
             binding.connection.enabled && binding.connection.searchSpace)
         binding.grants.forEach(options::verify)
         require(offset >= 0 && (action in setOf("section", "handles") || offset == 0))
+        if (!accepts(action, ref, offset)) invalid()
         val key = listOf(action, query.lowercase(), ref, offset)
         if ((attempts[key] ?: 0) >= 2) throw WikiScopeProblem("Repeated request stopped. Use an issued next handle or report gaps.", WikiGap.LIMIT)
         if (attempts.size >= 512) throw WikiScopeProblem("Action limit reached. Report remaining work.", WikiGap.LIMIT)

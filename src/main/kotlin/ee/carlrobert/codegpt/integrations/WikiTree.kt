@@ -24,6 +24,8 @@ internal class WikiWalk {
     var completed = linkedMapOf<String, Int>()
     var missing = 0
     var skipped = mutableListOf<String>()
+    var noteReceipts = linkedSetOf<String>()
+    var denied = linkedSetOf<String>()
 }
 
 // Construct a route only from an approved seed and fresh, ordered parent listings. Never deserialize it.
@@ -78,6 +80,8 @@ internal class WikiTree(
     private val pages = mutableListOf<WikiPage>()
     private val warnings = linkedSetOf<String>()
     private lateinit var walk: WikiWalk
+    var checkpoint: Pair<String, WikiWalk>? = null
+        private set
 
     private suspend fun get(grant: ApprovedIntegration, path: String, route: WikiRoute? = null): JsonNode {
         currentCoroutineContext().ensureActive()
@@ -159,6 +163,10 @@ internal class WikiTree(
         val key = fingerprint(options.binding + "|" + grants.first().digest + "|" + roots.joinToString { it.grant.scope + "/" + it.id })
         rootId = roots.first().id
         walk = if (options.index || automatic) index.walks.remove(key) ?: WikiWalk() else WikiWalk()
+        if (automatic) {
+            checkpoint = key to IntegrationPolicy.mapper.convertValue(walk, WikiWalk::class.java)
+            coverage.restoreDenials(walk.denied)
+        }
         require(walk.root in roots.indices && walk.frames.size <= 25 && walk.completed.size <= 4096)
         val before = walk.completed.size
         var paused = false
@@ -172,6 +180,11 @@ internal class WikiTree(
             paused = true
         }
         currentCoroutineContext().ensureActive()
+        if (automatic) {
+            val blocked = coverage.denials()
+            walk.denied.addAll(blocked)
+            checkpoint?.second?.denied?.addAll(blocked)
+        }
         pending = paused
         completed = walk.completed.size
         gaps = walk.missing + rejected

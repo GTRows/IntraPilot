@@ -566,6 +566,21 @@ internal object IntegrationReader {
     private val resourceLink = Regex("""(?i)(?<![^\s(<"])https://[^\s<>"]+""")
 
     // Recognition is local. Preview independently checks the policy and credentials for each request.
+    internal fun linkCounts(text: String, links: List<IntegrationLink>): String {
+        if (links.singleOrNull()?.url == "resume confluence") return "Resume from indexed roots."
+        val accepted = links.map { it.url }.toSet()
+        val seen = mutableSetOf<String>()
+        var duplicates = 0
+        var other = 0
+        for (match in resourceLink.findAll(text)) {
+            val url = match.value.trimEnd('.', ',', ';', ')', '!', '?')
+            val key = if (url in accepted) url else url.substringBefore('#')
+            if (key !in accepted) other++ else if (!seen.add(key)) duplicates++
+        }
+        return "Input links submitted=${accepted.size + duplicates + other} accepted=${accepted.size} " +
+            "duplicate=$duplicates unsupportedOrExcluded=$other. Counts precede root resolution."
+    }
+
     internal fun agentLinks(text: String): List<IntegrationLink> {
         if (text.trim().equals("resume confluence", true)) return listOf(IntegrationLink(CONFLUENCE, "resume confluence"))
         if (!text.contains("https://", ignoreCase = true)) return emptyList()

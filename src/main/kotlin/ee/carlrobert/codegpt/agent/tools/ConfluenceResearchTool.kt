@@ -46,12 +46,15 @@ internal class ConfluenceResearchTool(
     private val library get() = service<WikiLibrary>()
     private val lock = Mutex()
     private var engine: WikiResearch? = null
+    var invalidHandle = false
+        private set
     private val permissions = mutableMapOf<String, Boolean>()
     private var revision = -1L
     private var pending: Pair<Boolean, String>? = null
     private val provider = IntegrationProvider.CONFLUENCE
 
     fun reset() {
+        invalidHandle = false
         engine = null
         permissions.clear()
         pending = null
@@ -106,6 +109,15 @@ internal class ConfluenceResearchTool(
             if (action !in setOf("search", "page", "children", "section", "handles") ||
                 (args.handle.isEmpty() && action != "handles" && (read || !IntegrationReader.validTerms(query))) ||
                 (args.handle.isNotEmpty() && query.isNotEmpty())) return@withLock "Use search keywords or one issued handle."
+            if ((args.handle.isNotEmpty() || action == "handles") &&
+                engine?.accepts(action, args.handle, args.offset) != true) {
+                invalidHandle = true
+                return@withLock "PARTIAL reason=INVALID_HANDLE. No request made. Do not repeat. " +
+                    "Use ReadInternalLinks for tree requestId:N. For topics use handles for pages, " +
+                    "search next for search and children next for children, in this task only."
+            }
+            if (args.offset != 0 && action !in setOf("section", "handles"))
+                return@withLock "PARTIAL reason=INVALID_HANDLE. Use the issued next cursor instead of offset."
             try {
                 val binding = verify(read)
                 val target = binding.connection.baseUrl
@@ -136,6 +148,7 @@ internal class ConfluenceResearchTool(
                     IntegrationReader.verifyResearchText(binding.grants.first(), result.evidence)
                     pending = read to result.evidence
                 }
+                invalidHandle = result.status.contains("reason=INVALID_HANDLE")
                 result.status
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -52,6 +52,21 @@ class ToolCardGroupsTest : BasePlatformTestCase() {
         assertTrue(links(parent).isEmpty())
     }
 
+    fun testTreeGapIsNeverRenderedAsDone() {
+        val card = ToolCallCard(project, "ReadInternalLinks",
+            ee.carlrobert.codegpt.agent.tools.ReadInternalLinksTool.Args("fixture"))
+        card.complete(true, "PARTIAL tree stage=notes reason=TIMEOUT")
+        fun labels(panel: Container): List<String> = panel.components.flatMap {
+            when (it) {
+                is JLabel -> listOf(it.text.orEmpty())
+                is Container -> labels(it)
+                else -> emptyList()
+            }
+        }
+        assertTrue("Partial" in labels(card))
+        assertFalse("Done" in labels(card))
+    }
+
     fun testTimeoutWriteAndApprovalStayOutsideSearchGroups() {
         val parent = JPanel()
         fun search(status: IntelliJSearchTool.Status) {
